@@ -162,11 +162,27 @@ func startTelegramBots(
 	registry *indexer.Registry,
 	store *database.Store,
 ) *telegrambot.Manager {
+	return startTelegramBotsWithMedia(ctx, logger, runtime, search, registry, store, nil)
+}
+
+// startTelegramBotsWithMedia 启动入站轮询管理器并接入完整媒体搜索/订阅/选种下单交互闭环。
+func startTelegramBotsWithMedia(
+	ctx context.Context,
+	logger *slog.Logger,
+	runtime *notificationRuntime,
+	search *indexer.Coordinator,
+	registry *indexer.Registry,
+	store *database.Store,
+	media telegrambot.MediaServices,
+) *telegrambot.Manager {
 	if ctx == nil || logger == nil || runtime == nil {
 		return nil
 	}
 	services := newTelegramServices(search, registry, store, telegramOwnerUsername(ctx, store))
 	router := telegrambot.NewRouter(logger, services)
+	if media != nil {
+		router.SetMediaServices(media)
+	}
 	manager := telegrambot.NewManager(logger, router)
 	go manager.Run(ctx, func(ctx context.Context) []telegrambot.Config {
 		configs := runtime.Telegrams()

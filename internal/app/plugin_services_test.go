@@ -340,3 +340,36 @@ func TestNewPluginRegistryWarnsOnStaleConfig(t *testing.T) {
 		t.Fatalf("应当记录告警: %s", logs.String())
 	}
 }
+
+func TestWorkflowRuntimeInvokesGoPluginActions(t *testing.T) {
+	ctx := context.Background()
+	queue := &fakePluginQueue{}
+	reg, err := pluginengine.NewBuiltinRegistry(ctx, pluginengine.NewMemoryStore(), newPluginServices(queue))
+	if err != nil {
+		t.Fatalf("NewBuiltinRegistry() error = %v", err)
+	}
+	if err := reg.Install(ctx, pluginengine.PluginSiteSignIn); err != nil {
+		t.Fatalf("Install() error = %v", err)
+	}
+	if err := reg.Enable(ctx, pluginengine.PluginSiteSignIn); err != nil {
+		t.Fatalf("Enable() error = %v", err)
+	}
+
+	rt := newWorkflowRuntime(nil, nil, nil, nil, nil)
+	rt.SetPluginRegistry(reg)
+
+	actions := rt.ListPluginActions("")
+	if len(actions) != 1 || actions[0]["plugin_id"] != pluginengine.PluginSiteSignIn {
+		t.Fatalf("ListPluginActions() = %#v", actions)
+	}
+	if filtered := rt.ListPluginActions("nonexistent"); len(filtered) != 0 {
+		t.Fatalf("ListPluginActions(nonexistent) = %#v", filtered)
+	}
+
+	if _, err := pluginDataStore(nil); err == nil {
+		t.Fatal("pluginDataStore(nil) should fail")
+	}
+	if ds, err := pluginDataStore(&database.Store{}); err != nil || ds == nil {
+		t.Fatalf("pluginDataStore() = (%v, %v)", ds, err)
+	}
+}

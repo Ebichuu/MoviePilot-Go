@@ -34,6 +34,19 @@ func (r *mediaServerRuntime) FindExistingMovie(
 	// broadcasts it across the configured servers in order.
 	cachedItemID := r.cachedMovieItemID(ctx, tmdbID, title)
 	for _, entry := range r.entriesSnapshot("") {
+		if entry.trime != nil || entry.ugreen != nil || entry.zspace != nil {
+			found, err := findDomesticExistingMovie(ctx, entry, title, year, tmdbID)
+			if err != nil {
+				if contextErr := mediaServerSubscriptionContextError(ctx, err); contextErr != nil {
+					return false, contextErr
+				}
+				continue
+			}
+			if found {
+				return true, nil
+			}
+			continue
+		}
 		if cachedItemID != "" {
 			userID := r.entryUserID(ctx, entry)
 			if userID != "" {
@@ -137,6 +150,19 @@ func (r *mediaServerRuntime) FindExistingEpisodes(
 	}
 	tmdbID := subscriptionTMDBID(query.MediaSource, query.MediaID)
 	for _, entry := range r.entriesSnapshot("") {
+		if entry.trime != nil || entry.ugreen != nil || entry.zspace != nil {
+			episodes, err := findDomesticExistingEpisodes(ctx, entry, title, strings.TrimSpace(query.Year), tmdbID)
+			if err != nil {
+				if contextErr := mediaServerSubscriptionContextError(ctx, err); contextErr != nil {
+					return nil, contextErr
+				}
+				continue
+			}
+			if len(episodes) > 0 {
+				return episodes, nil
+			}
+			continue
+		}
 		series, found, err := findEmbySeries(ctx, entry.client, title, strings.TrimSpace(query.Year), tmdbID)
 		if err != nil {
 			if contextErr := mediaServerSubscriptionContextError(ctx, err); contextErr != nil {

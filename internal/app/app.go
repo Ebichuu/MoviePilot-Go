@@ -140,12 +140,6 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		return fmt.Errorf("初始化通知运行时: %w", err)
 	}
 	notificationRegistry := notificationRuntime.Registry()
-	// Telegram 入站：按通知配置里的机器人 Token 起 getUpdates 轮询，
-	// 命令与按钮回调由 telegrambot.Router 处理；无 Token 时什么都不做。
-	telegramBots := startTelegramBots(ctx, logger, notificationRuntime, searchCoordinator, siteRegistry, store)
-	if telegramBots != nil {
-		defer telegramBots.Stop()
-	}
 	notificationSchedule, err := newNotificationScheduleRuntime(
 		ctx, store, database.NotificationSendTimeSettingKey,
 	)
@@ -212,14 +206,15 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	notificationBinder := &notificationHandlerBinder{}
 	notificationSweepBinder := &notificationSweepHandlerBinder{}
 	siteUserDataRefreshBinder := &siteUserDataRefreshBinder{}
-	if err := siteUserDataRefreshBinder.Bind(&siteUserDataRefresher{
+	siteRefresher := &siteUserDataRefresher{
 		store:         store,
 		search:        searchCoordinator,
 		buildAdapter:  buildSiteAdapter,
 		effects:       siteUserDataEffects,
 		fetchMessages: cfg.SiteMessage,
 		logger:        logger,
-	}); err != nil {
+	}
+	if err := siteUserDataRefreshBinder.Bind(siteRefresher); err != nil {
 		return fmt.Errorf("绑定站点用户数据批量刷新处理器: %w", err)
 	}
 	mediaServerSyncBinder := &mediaServerSyncHandlerBinder{}
@@ -243,6 +238,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	// 不需要在完成路径上再加依赖。
 	eventBus := events.New(logger, 256)
 	defer eventBus.Close()
+	siteRefresher.bus = eventBus
 	eventBus.Subscribe("statistics", func(ctx context.Context, event events.Event) {
 		if err := store.RecordEventStatistic(ctx, event.At, event.Type, event.Username); err != nil {
 			logger.Warn("事件统计写入失败", "type", event.Type, "error", err)
@@ -523,6 +519,23 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	if dataStore, dsErr := pluginDataStore(store); dsErr == nil {
+		pluginRegistry.SetDataStore(dataStore)
+	}
+	eventBus.Subscribe("plugin-engine", func(evCtx context.Context, ev events.Event) {
+		for _, dispatchErr := range pluginRegistry.DispatchEvent(evCtx, ev.Type, ev.Username, ev.Payload) {
+			logger.Warn("插件事件处理失败", "event", ev.Type, "error", dispatchErr)
+		}
+	})
+	workflowRT := newWorkflowRuntime(store, eventBus, searchCoordinator, siteRegistry, logger)
+	workflowRT.SetPluginRegistry(pluginRegistry)
+	workflowRT.SetActionServices(workflowActionServices{
+		Downloads:       downloadRuntime,
+		Subscriptions:   store,
+		Notifications:   notificationRegistry,
+		DefaultUsername: cfg.BootstrapUsername,
+	})
+	workflowRT.Start(ctx)
 	dirMonitor := newDirectoryMonitor(store, namingTemplatesFn, logger)
 	if dirMonitor != nil {
 		dirMonitor.Start(ctx)
@@ -572,6 +585,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		Dashboard: newDashboardRuntime(store, downloadRuntime, time.Now()),
 		Scheduler: newSchedulerRuntime(jobManager, cookieCloud, mediaServerRuntime, dirMonitor, cfg.Location),
 		Plugins:   pluginRegistry,
+		Workflows: workflowRT,
 		Sites:     store, SiteStatistics: store, SiteValidator: validateSite, BuildSiteAdapter: buildSiteAdapter, ReloadSites: siteReloader.Reload,
 		SiteCookieUpdater: siteflow.NewCookieUpdater(store, buildSiteAdapter),
 		SiteCatalog:       newCookieCloudSiteDirectory(store), SiteIcons: store,
@@ -616,6 +630,21 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		Subtitle:                   subtitleCoordinator,
 		TransferTracker:            httpapi.NewTransferTracker(),
 	})
+	telegramMedia := newTelegramMediaServices(
+		metadataCoordinator,
+		mediaServerRuntime,
+		searchCoordinator,
+		siteRegistry,
+		store,
+		submissionService,
+		telegramOwnerUsername(ctx, store),
+	)
+	telegramBots := startTelegramBotsWithMedia(
+		ctx, logger, notificationRuntime, searchCoordinator, siteRegistry, store, telegramMedia,
+	)
+	if telegramBots != nil {
+		defer telegramBots.Stop()
+	}
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           handler,

@@ -20,6 +20,10 @@ const (
 	TypeDownloadCompleted     = "download.completed"
 	TypeOrganizationCompleted = "organization.completed"
 	TypeSubscribeCompleted    = "subscribe.completed"
+	TypeWebhookMessage        = "webhook.message"
+	TypeSiteRefreshed         = "site.refreshed"
+	TypeWorkflowExecute       = "workflow.execute"
+	TypeWorkflowExecution     = "workflow.execution"
 )
 
 // Event 是一条业务事实。Payload 只放完成时需要展示或统计的字段。

@@ -3,8 +3,8 @@ package pluginengine
 import "context"
 
 // 5 个原生插件的 ID。这些功能本身已经在 Go 侧实现（站点签到、自动备份、RSS、
-// 订阅、媒体库同步），本包补的是「插件形态」：清单、安装/启停、配置与统一动作入口，
-// 不复制第二套业务逻辑。
+// 订阅、媒体库同步），本包补的是「Go 原生插件形态」：清单、安装/启停、配置、
+// 仪表板、详情页、事件钩子、工作流动作、KV 持久化与自定义 API 入口。
 const (
 	PluginSiteSignIn            = "site_signin"
 	PluginCloudBackup           = "cloud_backup"
@@ -30,8 +30,7 @@ type Services struct {
 	SyncMediaServers   Capability
 }
 
-// BuiltinDefinitions 返回 5 个原生插件的定义。清单只声明真正会读取的配置项，
-// 避免出现「表单里能填、代码里没人读」的假开关。
+// BuiltinDefinitions 返回 5 个原生插件的完整定义（含配置表单、工作流动作、事件监听、仪表板与详情页）。
 func BuiltinDefinitions(services Services) []Definition {
 	return []Definition{
 		{
@@ -49,6 +48,19 @@ func BuiltinDefinitions(services Services) []Definition {
 				},
 			},
 			Actions: map[string]ActionFunc{ActionRun: services.SignInAll},
+			WorkflowActions: []WorkflowActionSpec{
+				{ID: ActionRun, Name: "执行站点签到", Description: "触发一轮全站点自动签到任务", Action: ActionRun},
+			},
+			Events: map[string]EventHandler{
+				"site.refreshed": builtinEventRecorder(PluginSiteSignIn),
+			},
+			Dashboards: []DashboardSpec{
+				{Key: "status", Name: "站点自动签到", Render: func(_ context.Context, in DashboardInput) (*DashboardWidget, error) {
+					return builtinDashboardWidget(in)
+				}},
+			},
+			Page: builtinStatusPage,
+			APIs: []APIEndpoint{builtinStatusAPI(PluginSiteSignIn)},
 		},
 		{
 			Manifest: Manifest{
@@ -67,6 +79,16 @@ func BuiltinDefinitions(services Services) []Definition {
 				},
 			},
 			Actions: map[string]ActionFunc{ActionRun: services.Backup},
+			WorkflowActions: []WorkflowActionSpec{
+				{ID: ActionRun, Name: "执行系统备份", Description: "按插件配置触发一次数据库与配置备份", Action: ActionRun},
+			},
+			Dashboards: []DashboardSpec{
+				{Key: "status", Name: "自动备份", Render: func(_ context.Context, in DashboardInput) (*DashboardWidget, error) {
+					return builtinDashboardWidget(in)
+				}},
+			},
+			Page: builtinStatusPage,
+			APIs: []APIEndpoint{builtinStatusAPI(PluginCloudBackup)},
 		},
 		{
 			Manifest: Manifest{
@@ -85,6 +107,16 @@ func BuiltinDefinitions(services Services) []Definition {
 				},
 			},
 			Actions: map[string]ActionFunc{ActionRun: services.EnhanceRSS},
+			WorkflowActions: []WorkflowActionSpec{
+				{ID: ActionRun, Name: "触发 RSS 增量扫描", Description: "立即执行一次 RSS 增量轮询与过滤增强", Action: ActionRun},
+			},
+			Dashboards: []DashboardSpec{
+				{Key: "status", Name: "RSS 增强", Render: func(_ context.Context, in DashboardInput) (*DashboardWidget, error) {
+					return builtinDashboardWidget(in)
+				}},
+			},
+			Page: builtinStatusPage,
+			APIs: []APIEndpoint{builtinStatusAPI(PluginRSSEnhance)},
 		},
 		{
 			Manifest: Manifest{
@@ -102,6 +134,19 @@ func BuiltinDefinitions(services Services) []Definition {
 				},
 			},
 			Actions: map[string]ActionFunc{ActionRun: services.AssistSubscription},
+			WorkflowActions: []WorkflowActionSpec{
+				{ID: ActionRun, Name: "触发订阅精准搜索", Description: "对活动订阅执行一次精准搜种与补全", Action: ActionRun},
+			},
+			Events: map[string]EventHandler{
+				"download.completed": builtinEventRecorder(PluginSubscriptionAssistant),
+			},
+			Dashboards: []DashboardSpec{
+				{Key: "status", Name: "订阅助手", Render: func(_ context.Context, in DashboardInput) (*DashboardWidget, error) {
+					return builtinDashboardWidget(in)
+				}},
+			},
+			Page: builtinStatusPage,
+			APIs: []APIEndpoint{builtinStatusAPI(PluginSubscriptionAssistant)},
 		},
 		{
 			Manifest: Manifest{
@@ -120,17 +165,35 @@ func BuiltinDefinitions(services Services) []Definition {
 				},
 			},
 			Actions: map[string]ActionFunc{ActionRun: services.SyncMediaServers},
+			WorkflowActions: []WorkflowActionSpec{
+				{ID: ActionRun, Name: "触发媒体库同步", Description: "将媒体服务器最新条目同步至本地缓存", Action: ActionRun},
+			},
+			Events: map[string]EventHandler{
+				"organization.completed": builtinEventRecorder(PluginMediaLibrarySync),
+				"webhook.message":        builtinEventRecorder(PluginMediaLibrarySync),
+			},
+			Dashboards: []DashboardSpec{
+				{Key: "status", Name: "媒体库同步", Render: func(_ context.Context, in DashboardInput) (*DashboardWidget, error) {
+					return builtinDashboardWidget(in)
+				}},
+			},
+			Page: builtinStatusPage,
+			APIs: []APIEndpoint{builtinStatusAPI(PluginMediaLibrarySync)},
 		},
 	}
 }
 
-// NewBuiltinRegistry 注册 5 个原生插件并恢复持久化状态。
+// NewBuiltinRegistry 注册 5 个内置原生插件及外部通过 RegisterModule 注册的 Go 模块，并恢复持久化状态。
 //
 // 返回的 error 非 nil 时注册表依然可用：它表示部分插件的历史配置与当前清单不符，
 // 已经回退到默认值。调用方应当把这种情况记为告警并继续启动，而不是中断服务。
 func NewBuiltinRegistry(ctx context.Context, store StateStore, services Services) (*Registry, error) {
 	registry := NewRegistry(store)
-	if err := registry.RegisterAll(BuiltinDefinitions(services)); err != nil {
+	defs := BuiltinDefinitions(services)
+	if extras := RegisteredModules(); len(extras) > 0 {
+		defs = append(defs, extras...)
+	}
+	if err := registry.RegisterAll(defs); err != nil {
 		return nil, err
 	}
 	if err := registry.Restore(ctx); err != nil {

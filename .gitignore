@@ -1,6 +1,7 @@
 .cache/
 web/dist/
-bin/
+# 运行时目录都锚在仓库根：不加前导 / 会连 internal/config 这类源码目录一起忽略。
+/bin/
 coverage.out
 artifacts/
 /config/
@@ -13,7 +14,7 @@ artifacts/
 backup-before-v2-import-*.tar.gz
 .backup-tmp/
 .gocache/
-downloads/
-media/
+/downloads/
+/media/
 cov
 docs/

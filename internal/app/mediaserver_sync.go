@@ -164,6 +164,12 @@ func (r *mediaServerRuntime) syncServerItems(
 	store mediaserver.ItemStore,
 	entry *mediaServerEntry,
 ) error {
+	if entry == nil {
+		return errMediaServerItemSyncFailed
+	}
+	if entry.trime != nil || entry.ugreen != nil || entry.zspace != nil {
+		return syncDomesticServerItems(ctx, store, entry, r.currentTime().Format(mediaServerSyncTimeLayout))
+	}
 	userID := r.entryUserID(ctx, entry)
 	if strings.TrimSpace(userID) == "" {
 		// V2 cannot enumerate user-scoped items without a resolved user and

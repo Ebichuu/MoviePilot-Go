@@ -22,4 +22,10 @@ var (
 	ErrUnknownAction = errors.New("插件动作不存在")
 	// ErrServiceUnavailable 表示动作已在清单里声明，但后端能力尚未接线。
 	ErrServiceUnavailable = errors.New("插件能力未接线")
+	// ErrDashboardNotFound 表示插件未声明对应的仪表板。
+	ErrDashboardNotFound = errors.New("插件仪表板不存在")
+	// ErrPageNotFound 表示插件未声明数据/状态页面。
+	ErrPageNotFound = errors.New("插件页面不存在")
+	// ErrAPINotFound 表示插件未声明对应的自定义接口。
+	ErrAPINotFound = errors.New("插件接口不存在")
 )
