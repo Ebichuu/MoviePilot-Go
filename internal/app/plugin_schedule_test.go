@@ -107,7 +107,7 @@ func TestNewPluginRegistrySurvivesScheduleFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("启动不应失败: %v", err)
 	}
-	if registry == nil || len(registry.List()) != 5 {
+	if registry == nil || len(registry.List()) != 7 {
 		t.Fatalf("注册表 = %#v", registry)
 	}
 	// 未安装的插件用的是默认间隔，回调会去调 manager；manager 没启用 worker，

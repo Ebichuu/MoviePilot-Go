@@ -17,6 +17,8 @@ func TestBuiltinDefinitionsShape(t *testing.T) {
 		PluginRSSEnhance,
 		PluginSubscriptionAssistant,
 		PluginMediaLibrarySync,
+		PluginSiteStatistic,
+		PluginAutoSubscribe,
 	}
 	if len(defs) != len(want) {
 		t.Fatalf("插件数量 = %d, 期望 %d", len(defs), len(want))
@@ -89,6 +91,8 @@ func TestBuiltinPluginsDispatchToServices(t *testing.T) {
 		EnhanceRSS:         record(PluginRSSEnhance),
 		AssistSubscription: record(PluginSubscriptionAssistant),
 		SyncMediaServers:   record(PluginMediaLibrarySync),
+		SiteStatistic:      record(PluginSiteStatistic),
+		AutoSubscribe:      record(PluginAutoSubscribe),
 	}
 	registry, err := NewBuiltinRegistry(ctx, nil, services)
 	if err != nil {
@@ -101,6 +105,8 @@ func TestBuiltinPluginsDispatchToServices(t *testing.T) {
 		PluginRSSEnhance,
 		PluginSubscriptionAssistant,
 		PluginMediaLibrarySync,
+		PluginSiteStatistic,
+		PluginAutoSubscribe,
 	} {
 		if err := registry.Install(ctx, id); err != nil {
 			t.Fatalf("安装 %s 失败: %v", id, err)
@@ -116,8 +122,8 @@ func TestBuiltinPluginsDispatchToServices(t *testing.T) {
 			t.Fatalf("插件 %s 分派到了错误的能力: %s", id, result.Message)
 		}
 	}
-	if len(calls) != 5 {
-		t.Fatalf("调用次数 = %d, 期望 5: %#v", len(calls), calls)
+	if len(calls) != 7 {
+		t.Fatalf("调用次数 = %d, 期望 7: %#v", len(calls), calls)
 	}
 
 	// 每个插件拿到的必须是自己的默认配置，不能被别的插件串味。

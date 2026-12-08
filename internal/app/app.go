@@ -519,13 +519,22 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	pluginRegistry, err := newPluginRegistry(ctx, pluginState, jobManager, logger)
+	pluginRegistry, err := newPluginRegistryWithDeps(ctx, pluginState, jobManager, pluginExtraDeps{
+		Store:           store,
+		Discover:        mediaDiscover,
+		MediaServers:    mediaServerRuntime,
+		JobManager:      jobManager,
+		Notifier:        notificationSender,
+		DefaultUsername: cfg.BootstrapUsername,
+		Logger:          logger,
+	})
 	if err != nil {
 		return err
 	}
 	if dataStore, dsErr := pluginDataStore(store); dsErr == nil {
 		pluginRegistry.SetDataStore(dataStore)
 	}
+	startAutoSubscribeTicker(ctx, pluginRegistry, logger)
 	eventBus.Subscribe("plugin-engine", func(evCtx context.Context, ev events.Event) {
 		for _, dispatchErr := range pluginRegistry.DispatchEvent(evCtx, ev.Type, ev.Username, ev.Payload) {
 			logger.Warn("插件事件处理失败", "event", ev.Type, "error", dispatchErr)

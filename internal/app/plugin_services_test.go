@@ -296,7 +296,7 @@ func TestNewPluginRegistryWithoutManager(t *testing.T) {
 	if registry == nil {
 		t.Fatalf("注册表不应为空")
 	}
-	if plugins := registry.List(); len(plugins) != 5 {
+	if plugins := registry.List(); len(plugins) != 7 {
 		t.Fatalf("插件数量 = %d", len(plugins))
 	}
 	// 没有 JobManager 时能力留空：运行动作要如实报「未接线」，不能假装成功。

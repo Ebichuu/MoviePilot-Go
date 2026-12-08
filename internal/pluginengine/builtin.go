@@ -2,15 +2,17 @@ package pluginengine
 
 import "context"
 
-// 5 个原生插件的 ID。这些功能本身已经在 Go 侧实现（站点签到、自动备份、RSS、
-// 订阅、媒体库同步），本包补的是「Go 原生插件形态」：清单、安装/启停、配置、
-// 仪表板、详情页、事件钩子、工作流动作、KV 持久化与自定义 API 入口。
+// 内置 Go 原生插件 ID。这些功能本身已经在 Go 侧实现（站点签到、自动备份、RSS、
+// 订阅、媒体库同步、站点数据统计、自动订阅助手），本包提供完整 Go 原生插件形态：
+// 清单、安装/启停、配置、仪表板、详情页、事件钩子、工作流动作、KV 持久化与自定义 API 入口。
 const (
 	PluginSiteSignIn            = "site_signin"
 	PluginCloudBackup           = "cloud_backup"
 	PluginRSSEnhance            = "rss_enhance"
 	PluginSubscriptionAssistant = "subscription_assistant"
 	PluginMediaLibrarySync      = "media_library_sync"
+	PluginSiteStatistic         = "site_statistic"
+	PluginAutoSubscribe         = "auto_subscribe"
 )
 
 // ActionRun 是本包约定的统一动作名：执行一次完整流程（手工触发或定时触发）。
@@ -20,14 +22,17 @@ const ActionRun = "run"
 // 它与 ActionFunc 是同一个类型，只是名字在「注册」与「实现」两个语境下更好读。
 type Capability = ActionFunc
 
-// Services 注入 5 个原生插件背后的真实能力。字段为 nil 表示尚未接线，
+// Services 注入内置原生插件背后的真实能力。字段为 nil 表示尚未接线，
 // 对应动作返回 ErrServiceUnavailable：如实上报「还没接」，而不是假装执行成功。
 type Services struct {
-	SignInAll          Capability
-	Backup             Capability
-	EnhanceRSS         Capability
-	AssistSubscription Capability
-	SyncMediaServers   Capability
+	SignInAll             Capability
+	Backup                Capability
+	EnhanceRSS            Capability
+	AssistSubscription    Capability
+	SyncMediaServers      Capability
+	SiteStatistic         Capability
+	SiteStatisticSnapshot SiteStatisticProvider
+	AutoSubscribe         Capability
 }
 
 // BuiltinDefinitions 返回 5 个原生插件的完整定义（含配置表单、工作流动作、事件监听、仪表板与详情页）。
@@ -190,6 +195,8 @@ func BuiltinDefinitions(services Services) []Definition {
 			Page: builtinStatusPage,
 			APIs: []APIEndpoint{builtinStatusAPI(PluginMediaLibrarySync)},
 		},
+		siteStatisticDefinition(services),
+		autoSubscribeDefinition(services),
 	}
 }
 

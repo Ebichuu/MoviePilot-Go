@@ -105,7 +105,7 @@ func TestNewBuiltinRegistryReportsRestoreProblem(t *testing.T) {
 	if registry == nil {
 		t.Fatalf("读取失败时仍应返回可用的注册表")
 	}
-	if len(registry.List()) != 5 {
+	if len(registry.List()) != 7 {
 		t.Fatalf("插件数量 = %d", len(registry.List()))
 	}
 }

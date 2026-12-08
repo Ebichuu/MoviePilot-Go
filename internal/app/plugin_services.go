@@ -47,13 +47,25 @@ func newPluginRegistry(
 	manager *jobs.Manager,
 	logger *slog.Logger,
 ) (*pluginengine.Registry, error) {
+	return newPluginRegistryWithDeps(ctx, stateStore, manager, pluginExtraDeps{JobManager: manager, Logger: logger})
+}
+
+func newPluginRegistryWithDeps(
+	ctx context.Context,
+	stateStore pluginengine.StateStore,
+	manager *jobs.Manager,
+	extra pluginExtraDeps,
+) (*pluginengine.Registry, error) {
+	logger := extra.Logger
 	// 显式判空再赋给接口：nil 的 *jobs.Manager 装进接口后不是 nil，
 	// 只有在这里挡住，服务层才能用 queue == nil 统一短路。
 	var queue pluginJobs
 	if manager != nil {
 		queue = manager
 	}
-	registry, err := pluginengine.NewBuiltinRegistry(ctx, stateStore, newPluginServices(queue))
+	services := newPluginServices(queue)
+	attachExtraPluginServices(&services, extra)
+	registry, err := pluginengine.NewBuiltinRegistry(ctx, stateStore, services)
 	if registry == nil {
 		return nil, fmt.Errorf("初始化插件注册表: %w", err)
 	}
@@ -67,13 +79,18 @@ func newPluginRegistry(
 	if manager != nil {
 		scheduler = manager
 	}
-	listener := pluginScheduleListener(scheduler, logger)
-	registry.SetConfigListener(listener)
-	if listener != nil {
+	schedListener := pluginScheduleListener(scheduler, logger)
+	registry.SetConfigListener(func(cbCtx context.Context, id string, config pluginengine.Config) {
+		if schedListener != nil {
+			schedListener(cbCtx, id, config)
+		}
+		triggerPluginRunOnce(registry, id, config, logger)
+	})
+	if schedListener != nil {
 		// 启动时按已存配置应用一次：否则重启后周期会退回硬编码的 24 小时，
 		// 与界面上显示的间隔对不上，用户只会觉得「配置没生效」。
 		for _, plugin := range registry.List() {
-			listener(ctx, plugin.ID, plugin.Config)
+			schedListener(ctx, plugin.ID, plugin.Config)
 		}
 	}
 	return registry, nil

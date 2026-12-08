@@ -59,7 +59,7 @@ func TestPluginListStateFiltering(t *testing.T) {
 		recorder := httptest.NewRecorder()
 		deps.listPlugins(recorder, httptest.NewRequest(http.MethodGet, "/plugin/", nil))
 		plugins := decodePluginList(t, recorder.Body.Bytes())
-		if len(plugins) != 5 {
+		if len(plugins) != 7 {
 			t.Fatalf("插件数量 = %d", len(plugins))
 		}
 		// V2 前端按这些键渲染卡片，键名错了卡片就是空白。
@@ -93,7 +93,7 @@ func TestPluginListStateFiltering(t *testing.T) {
 		deps.listPlugins(recorder, httptest.NewRequest(http.MethodGet, "/plugin/?state=market", nil))
 		plugins := decodePluginList(t, recorder.Body.Bytes())
 		// 市场为空会让前端插件页连「安装」按钮都没有；内置插件就是可安装项。
-		if len(plugins) != 5 {
+		if len(plugins) != 7 {
 			t.Fatalf("插件数量 = %d", len(plugins))
 		}
 		installed := 0
