@@ -22,7 +22,7 @@ func TestInferSiteAdapter(t *testing.T) {
 		{"海胆站点名", "https://unknown.example.com", "海胆", "Haidan"},
 		{"HDDolby 域名", "https://hddolby.example.com", "", "HDDolby"},
 		{"Rousi 域名", "https://rousi.example.com", "", "RousiPro"},
-		{"未知来源", "https://unknown.example.com", "未知站", ""},
+		{"未知来源默认NexusPHP", "https://unknown.example.com", "未知站", "nexusphp"},
 		{"非法 URL", "://bad url", "", ""},
 	}
 	for _, testCase := range cases {

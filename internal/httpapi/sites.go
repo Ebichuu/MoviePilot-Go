@@ -25,31 +25,31 @@ type SiteStore interface {
 }
 
 type siteRequest struct {
-	ID            int            `json:"id"`
-	Name          string         `json:"name"`
-	Domain        string         `json:"domain"`
-	URL           string         `json:"url"`
-	Adapter       string         `json:"adapter"`
-	Parser        string         `json:"parser"`
-	Pri           *int           `json:"pri"`
-	RSS           *string        `json:"rss"`
-	Cookie        *string        `json:"cookie"`
-	UA            *string        `json:"ua"`
-	APIKey        *string        `json:"apikey"`
-	Token         *string        `json:"token"`
-	Proxy         siteFlag       `json:"proxy"`
-	Filter        *string        `json:"filter"`
-	Render        siteFlag       `json:"render"`
-	Public        siteFlag       `json:"public"`
-	Note          any            `json:"note"`
-	Timeout       *int           `json:"timeout"`
-	LimitInterval *int           `json:"limit_interval"`
-	LimitCount    *int           `json:"limit_count"`
-	LimitSeconds  *int           `json:"limit_seconds"`
-	IsActive      *bool          `json:"is_active"`
-	Enabled       *bool          `json:"enabled"`
-	Downloader    *string        `json:"downloader"`
-	Config        map[string]any `json:"config"`
+	ID            int             `json:"id"`
+	Name          string          `json:"name"`
+	Domain        string          `json:"domain"`
+	URL           string          `json:"url"`
+	Adapter       string          `json:"adapter"`
+	Parser        string          `json:"parser"`
+	Pri           siteOptionalInt `json:"pri"`
+	RSS           *string         `json:"rss"`
+	Cookie        *string         `json:"cookie"`
+	UA            *string         `json:"ua"`
+	APIKey        *string         `json:"apikey"`
+	Token         *string         `json:"token"`
+	Proxy         siteFlag        `json:"proxy"`
+	Filter        *string         `json:"filter"`
+	Render        siteFlag        `json:"render"`
+	Public        siteFlag        `json:"public"`
+	Note          any             `json:"note"`
+	Timeout       siteOptionalInt `json:"timeout"`
+	LimitInterval siteOptionalInt `json:"limit_interval"`
+	LimitCount    siteOptionalInt `json:"limit_count"`
+	LimitSeconds  siteOptionalInt `json:"limit_seconds"`
+	IsActive      *bool           `json:"is_active"`
+	Enabled       *bool           `json:"enabled"`
+	Downloader    *string         `json:"downloader"`
+	Config        map[string]any  `json:"config"`
 }
 
 func (d Dependencies) siteStore() SiteStore {
@@ -277,9 +277,10 @@ func (input siteRequest) toSite(create bool, current database.Site) (database.Si
 		adapter = configString(input.Config, "adapter")
 	}
 	if adapter == "" && create {
-		adapter = inferSiteAdapter(input.URL, input.Name)
-		if adapter == "" && configString(input.Config, "format") != "" {
+		if configString(input.Config, "format") != "" {
 			adapter = "declarative"
+		} else {
+			adapter = inferSiteAdapter(input.URL, input.Name)
 		}
 	}
 	if adapter != "" {
@@ -350,8 +351,8 @@ func siteView(site database.Site) map[string]any {
 }
 
 func applySiteConfigFields(config map[string]any, input siteRequest) {
-	if input.Pri != nil {
-		config["pri"] = *input.Pri
+	if input.Pri.Set {
+		config["pri"] = input.Pri.Value
 	}
 	applySiteString(config, "rss", input.RSS)
 	applySiteString(config, "ua", input.UA)
@@ -371,17 +372,17 @@ func applySiteConfigFields(config map[string]any, input siteRequest) {
 	if input.Note != nil {
 		config["note"] = input.Note
 	}
-	if input.Timeout != nil {
-		config["timeout"] = *input.Timeout
+	if input.Timeout.Set {
+		config["timeout"] = input.Timeout.Value
 	}
-	if input.LimitInterval != nil {
-		config["limit_interval"] = *input.LimitInterval
+	if input.LimitInterval.Set {
+		config["limit_interval"] = input.LimitInterval.Value
 	}
-	if input.LimitCount != nil {
-		config["limit_count"] = *input.LimitCount
+	if input.LimitCount.Set {
+		config["limit_count"] = input.LimitCount.Value
 	}
-	if input.LimitSeconds != nil {
-		config["limit_seconds"] = *input.LimitSeconds
+	if input.LimitSeconds.Set {
+		config["limit_seconds"] = input.LimitSeconds.Value
 	}
 	applySiteString(config, "downloader", input.Downloader)
 }

@@ -28,7 +28,12 @@ func inferSiteAdapter(rawURL, name string) string {
 			return "HDDolby"
 		case strings.Contains(value, "rousi"):
 			return "RousiPro"
+		case strings.Contains(value, "torznab"), strings.Contains(value, "jackett"), strings.Contains(value, "prowlarr"):
+			return "torznab"
 		}
+	}
+	if normalizedSiteDomain(rawURL) != "" {
+		return "nexusphp"
 	}
 	return ""
 }
