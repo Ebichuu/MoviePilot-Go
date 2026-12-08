@@ -136,11 +136,24 @@ type Action struct {
 	ConcurrencyKey string         `json:"concurrency_key"`
 	Timeout        int            `json:"timeout"`
 	Retry          map[string]any `json:"retry"`
+
+	// VueFlow GraphNode fields so MoviePilot-Frontend v2.15.6 renders nodes
+	// cleanly even when WorkflowActionsDialog assigns actions directly to nodes.value.
+	Dimensions       map[string]any `json:"dimensions,omitempty"`
+	ComputedPosition map[string]any `json:"computedPosition,omitempty"`
+	HandleBounds     map[string]any `json:"handleBounds,omitempty"`
+	Events           map[string]any `json:"events,omitempty"`
+	Selected         *bool          `json:"selected,omitempty"`
+	Dragging         *bool          `json:"dragging,omitempty"`
+	Resizing         *bool          `json:"resizing,omitempty"`
+	Initialized      *bool          `json:"initialized,omitempty"`
+	IsParent         *bool          `json:"isParent,omitempty"`
 }
 
 // ActionFlow is one DAG edge.
 type ActionFlow struct {
 	ID           string         `json:"id"`
+	Type         string         `json:"type,omitempty"`
 	Source       string         `json:"source"`
 	Target       string         `json:"target"`
 	Animated     bool           `json:"animated"`
@@ -148,6 +161,8 @@ type ActionFlow struct {
 	Condition    string         `json:"condition"`
 	JoinPolicy   string         `json:"join_policy"`
 	BranchPolicy string         `json:"branch_policy"`
+	Events       map[string]any `json:"events,omitempty"`
+	Selected     *bool          `json:"selected,omitempty"`
 }
 
 // ActionContext is the global workflow context shared (by copy) between nodes.

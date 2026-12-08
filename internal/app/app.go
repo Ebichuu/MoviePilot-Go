@@ -548,6 +548,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		Downloads:       downloadRuntime,
 		Subscriptions:   store,
 		Notifications:   notificationRegistry,
+		Discover:        mediaDiscover,
 		DefaultUsername: cfg.BootstrapUsername,
 		ProxyHost:       cfg.ProxyHost,
 	})

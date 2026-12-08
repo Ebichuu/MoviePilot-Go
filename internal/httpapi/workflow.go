@@ -110,6 +110,85 @@ func (d Dependencies) requireWorkflowManage(next http.Handler) http.Handler {
 	})
 }
 
+func hydrateWorkflowForCanvas(wf workflow.Workflow) workflow.Workflow {
+	falseVal := false
+	if len(wf.Actions) > 0 {
+		actions := make([]workflow.Action, len(wf.Actions))
+		copy(actions, wf.Actions)
+		for i := range actions {
+			a := &actions[i]
+			if a.Position == nil {
+				a.Position = map[string]any{"x": 0, "y": 0}
+			}
+			if a.Data == nil {
+				a.Data = map[string]any{}
+			}
+			if a.Dimensions == nil {
+				a.Dimensions = map[string]any{"width": 0, "height": 0}
+			}
+			if a.ComputedPosition == nil {
+				a.ComputedPosition = map[string]any{
+					"x": a.Position["x"],
+					"y": a.Position["y"],
+					"z": 0,
+				}
+			}
+			if a.HandleBounds == nil {
+				a.HandleBounds = map[string]any{
+					"source": []any{},
+					"target": []any{},
+				}
+			}
+			if a.Events == nil {
+				a.Events = map[string]any{}
+			}
+			if a.Selected == nil {
+				v := falseVal
+				a.Selected = &v
+			}
+			if a.Dragging == nil {
+				v := falseVal
+				a.Dragging = &v
+			}
+			if a.Resizing == nil {
+				v := falseVal
+				a.Resizing = &v
+			}
+			if a.Initialized == nil {
+				v := falseVal
+				a.Initialized = &v
+			}
+			if a.IsParent == nil {
+				v := falseVal
+				a.IsParent = &v
+			}
+		}
+		wf.Actions = actions
+	}
+	if len(wf.Flows) > 0 {
+		flows := make([]workflow.ActionFlow, len(wf.Flows))
+		copy(flows, wf.Flows)
+		for i := range flows {
+			f := &flows[i]
+			if strings.TrimSpace(f.Type) == "" {
+				f.Type = "animation"
+			}
+			if f.Data == nil {
+				f.Data = map[string]any{}
+			}
+			if f.Events == nil {
+				f.Events = map[string]any{}
+			}
+			if f.Selected == nil {
+				v := falseVal
+				f.Selected = &v
+			}
+		}
+		wf.Flows = flows
+	}
+	return wf
+}
+
 func (d Dependencies) listWorkflows(w http.ResponseWriter, r *http.Request) {
 	if d.Workflows == nil {
 		writeJSON(w, http.StatusOK, []workflow.Workflow{})
@@ -123,7 +202,11 @@ func (d Dependencies) listWorkflows(w http.ResponseWriter, r *http.Request) {
 	if list == nil {
 		list = []workflow.Workflow{}
 	}
-	writeJSON(w, http.StatusOK, list)
+	hydrated := make([]workflow.Workflow, len(list))
+	for i := range list {
+		hydrated[i] = hydrateWorkflowForCanvas(list[i])
+	}
+	writeJSON(w, http.StatusOK, hydrated)
 }
 
 func (d Dependencies) createWorkflow(w http.ResponseWriter, r *http.Request) {
@@ -405,7 +488,7 @@ func (d Dependencies) getWorkflow(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, nil)
 		return
 	}
-	writeJSON(w, http.StatusOK, wf)
+	writeJSON(w, http.StatusOK, hydrateWorkflowForCanvas(wf))
 }
 
 func (d Dependencies) updateWorkflow(w http.ResponseWriter, r *http.Request) {

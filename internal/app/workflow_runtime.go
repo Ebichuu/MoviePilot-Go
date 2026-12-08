@@ -21,6 +21,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/events"
 	"github.com/moviepilot-go/moviepilot-go/internal/httpapi"
 	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/notification"
 	"github.com/moviepilot-go/moviepilot-go/internal/pluginengine"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
@@ -51,6 +52,7 @@ type workflowActionServices struct {
 	Downloads       *downloadRuntime
 	Subscriptions   *database.Store
 	Notifications   *notification.Registry
+	Discover        *metadata.Discover
 	DefaultUsername string
 	ProxyHost       string
 }
@@ -111,6 +113,9 @@ func newWorkflowRuntime(
 		lastTickMin: make(map[int]int64),
 	}
 	deps := &workflow.ActionDependencies{
+		FetchMedias: func(env *workflow.ActionEnv) ([]any, error) {
+			return rt.fetchWorkflowMedias(context.Background(), env)
+		},
 		FetchTorrents: func(env *workflow.ActionEnv) ([]any, error) {
 			if search == nil || siteRegistry == nil {
 				return nil, errors.New("站点搜索服务不可用")
@@ -830,6 +835,158 @@ func (r *workflowRuntime) ForkWorkflowNotify(_ context.Context, shareID int) {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 	}()
+}
+
+func (r *workflowRuntime) fetchWorkflowMedias(ctx context.Context, env *workflow.ActionEnv) ([]any, error) {
+	if r.services.Discover == nil {
+		return nil, errors.New("媒体发现服务未配置")
+	}
+	sourceType := strings.ToLower(strings.TrimSpace(env.ParamString("source_type")))
+	if sourceType == "" {
+		sourceType = "ranking"
+	}
+
+	var sources []string
+	if raw, ok := env.Action.Data["sources"]; ok && raw != nil {
+		switch t := raw.(type) {
+		case []string:
+			sources = append(sources, t...)
+		case []any:
+			for _, item := range t {
+				if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+					sources = append(sources, strings.TrimSpace(s))
+				}
+			}
+		case string:
+			for _, p := range strings.Split(t, ",") {
+				if s := strings.TrimSpace(p); s != "" {
+					sources = append(sources, s)
+				}
+			}
+		}
+	}
+
+	if sourceType == "api" {
+		apiPath := strings.TrimSpace(env.ParamString("api_path"))
+		if apiPath == "" {
+			return []any{}, nil
+		}
+		if strings.HasPrefix(apiPath, "http://") || strings.HasPrefix(apiPath, "https://") {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiPath, nil)
+			if err != nil {
+				return nil, err
+			}
+			resp, err := r.workflowShareHTTPClient(15 * time.Second).Do(req)
+			if err != nil {
+				return nil, err
+			}
+			defer func() { _ = resp.Body.Close() }()
+			raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+			if err != nil {
+				return nil, err
+			}
+			var list []any
+			if err := json.Unmarshal(raw, &list); err == nil {
+				return list, nil
+			}
+			return []any{}, nil
+		}
+		sources = append(sources, strings.TrimLeft(apiPath, "/"))
+	}
+
+	out := make([]any, 0, 32)
+	seen := make(map[string]bool)
+	appendMedias := func(items []metadata.Media) {
+		for _, m := range items {
+			key := m.Source + ":" + m.ID
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			mtype := normalizePluginMediaType(m.Type)
+			if mtype == "" {
+				mtype = "电影"
+			}
+			yearStr := ""
+			if m.Year > 0 {
+				yearStr = strconv.Itoa(m.Year)
+			}
+			entry := map[string]any{
+				"title":        strings.TrimSpace(m.Title),
+				"type":         mtype,
+				"media_type":   mtype,
+				"year":         yearStr,
+				"vote_average": m.VoteAverage,
+				"vote":         m.VoteAverage,
+				"poster_path":  m.PosterURL,
+				"overview":     m.Overview,
+				"source":       m.Source,
+				"media_source": m.Source,
+				"media_id":     m.ID,
+			}
+			if strings.EqualFold(m.Source, "themoviedb") || strings.EqualFold(m.Source, "tmdb") {
+				if tid, err := strconv.Atoi(strings.TrimSpace(m.ID)); err == nil && tid > 0 {
+					entry["tmdb_id"] = tid
+					entry["tmdbid"] = tid
+				}
+			} else if strings.EqualFold(m.Source, "douban") {
+				entry["douban_id"] = strings.TrimSpace(m.ID)
+				entry["doubanid"] = strings.TrimSpace(m.ID)
+			} else if strings.EqualFold(m.Source, "bangumi") {
+				if bid, err := strconv.Atoi(strings.TrimSpace(m.ID)); err == nil && bid > 0 {
+					entry["bangumi_id"] = bid
+					entry["bangumiid"] = bid
+				}
+			}
+			out = append(out, entry)
+		}
+	}
+
+	var lastErr error
+	for _, src := range sources {
+		key := strings.TrimPrefix(strings.Trim(strings.ToLower(src), "/"), "api/v1/")
+		var (
+			medias []metadata.Media
+			err    error
+		)
+		switch key {
+		case "recommend/tmdb_trending", "tmdb/trending":
+			medias, err = r.services.Discover.TMDBTrending(ctx, 1)
+		case "recommend/tmdb_movies", "tmdb/movies":
+			medias, err = r.services.Discover.TMDBDiscover(ctx, "movie", metadata.TMDBListQuery{Page: 1})
+		case "recommend/tmdb_tvs", "tmdb/tvs":
+			medias, err = r.services.Discover.TMDBDiscover(ctx, "tv", metadata.TMDBListQuery{Page: 1})
+		case "recommend/douban_showing", "douban/showing":
+			medias, err = r.services.Discover.DoubanCollection(ctx, "movie_showing", 1, 30)
+		case "recommend/douban_movies", "recommend/douban_movie_hot", "douban/movies":
+			medias, err = r.services.Discover.DoubanCollection(ctx, "movie_hot_gaia", 1, 30)
+		case "recommend/douban_tvs", "recommend/douban_tv_hot", "douban/tvs":
+			medias, err = r.services.Discover.DoubanCollection(ctx, "tv_hot", 1, 30)
+		case "recommend/douban_movie_top250", "douban/movie_top250":
+			medias, err = r.services.Discover.DoubanCollection(ctx, "movie_top250", 1, 30)
+		case "recommend/douban_tv_animation", "douban/tv_animation":
+			medias, err = r.services.Discover.DoubanCollection(ctx, "tv_animation", 1, 30)
+		case "recommend/douban_tv_variety_show", "douban/tv_variety_show":
+			medias, err = r.services.Discover.DoubanCollection(ctx, "show_hot", 1, 30)
+		case "recommend/bangumi_calendar", "bangumi/calendar":
+			medias, err = r.services.Discover.BangumiCalendar(ctx, 1, 30)
+		case "recommend/anilist_trending", "anilist/trending":
+			medias, err = r.services.Discover.AniListTrending(ctx, 1)
+		case "recommend/anilist_popular", "anilist/popular":
+			medias, err = r.services.Discover.AniListPopularThisSeason(ctx, 1)
+		default:
+			medias, err = r.services.Discover.TMDBTrending(ctx, 1)
+		}
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		appendMedias(medias)
+	}
+	if len(out) == 0 && lastErr != nil {
+		return nil, lastErr
+	}
+	return out, nil
 }
 
 func structToMap(v any) map[string]any {
