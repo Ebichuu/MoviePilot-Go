@@ -21,6 +21,10 @@ type shareResponse struct {
 }
 
 func TestSubscribeShareStoreIntegration(t *testing.T) {
+	prevServer := subscribeShareServerBaseURL
+	subscribeShareServerBaseURL = ""
+	t.Cleanup(func() { subscribeShareServerBaseURL = prevServer })
+
 	deps := newHTTPAPIIntegrationDeps(t)
 	seedHTTPAPIUser(t, deps, "alice", false)
 	seedHTTPAPIUser(t, deps, "bob", false)
@@ -93,11 +97,11 @@ func TestSubscribeShareStoreIntegration(t *testing.T) {
 	}
 	recorder = httptest.NewRecorder()
 	deps.subscribeShareStatistics(recorder, httpapiClaimsRequest(http.MethodGet, "/subscribe/share/statistics", nil, aliceClaims))
-	var statistics map[string]any
+	var statistics []map[string]any
 	if err := json.Unmarshal(recorder.Body.Bytes(), &statistics); err != nil {
 		t.Fatalf("解析统计: %v", err)
 	}
-	if statistics["total"] != float64(1) || statistics["follow_total"] != float64(0) || statistics["follow_count"] != float64(0) {
+	if len(statistics) != 1 || statistics[0]["share_user"] != "alice" || statistics[0]["share_count"] != float64(1) || statistics[0]["total_reuse_count"] != float64(0) {
 		t.Fatalf("统计 = %#v", statistics)
 	}
 
@@ -120,7 +124,7 @@ func TestSubscribeShareStoreIntegration(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &statistics); err != nil {
 		t.Fatalf("解析统计: %v", err)
 	}
-	if statistics["follow_total"] != float64(1) {
+	if len(statistics) != 1 || statistics[0]["total_reuse_count"] != float64(1) {
 		t.Fatalf("关注后的统计 = %#v", statistics)
 	}
 	recorder = httptest.NewRecorder()

@@ -549,6 +549,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		Subscriptions:   store,
 		Notifications:   notificationRegistry,
 		DefaultUsername: cfg.BootstrapUsername,
+		ProxyHost:       cfg.ProxyHost,
 	})
 	workflowRT.Start(ctx)
 	var manualScraper httpapi.ManualScraper

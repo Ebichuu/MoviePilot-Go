@@ -1,11 +1,16 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -47,6 +52,12 @@ type workflowActionServices struct {
 	Subscriptions   *database.Store
 	Notifications   *notification.Registry
 	DefaultUsername string
+	ProxyHost       string
+}
+
+type workflowShareCacheEntry struct {
+	items     []workflow.WorkflowShare
+	fetchedAt time.Time
 }
 
 type workflowRuntime struct {
@@ -57,12 +68,14 @@ type workflowRuntime struct {
 	bus      *events.Bus
 	logger   *slog.Logger
 
-	stopMu      sync.RWMutex
-	stoppedIDs  map[int]bool
-	eventMu     sync.RWMutex
-	eventRoutes map[string][]int // event_type -> workflow IDs
-	timerMu     sync.Mutex
-	lastTickMin map[int]int64 // workflow ID -> unix minute last triggered
+	stopMu       sync.RWMutex
+	stoppedIDs   map[int]bool
+	eventMu      sync.RWMutex
+	eventRoutes  map[string][]int // event_type -> workflow IDs
+	timerMu      sync.Mutex
+	lastTickMin  map[int]int64 // workflow ID -> unix minute last triggered
+	shareCacheMu sync.Mutex
+	shareCache   map[string]workflowShareCacheEntry
 }
 
 func (r *workflowRuntime) SetPluginRegistry(plugins *pluginengine.Registry) {
@@ -600,19 +613,224 @@ func (r *workflowRuntime) ListPluginActions(pluginID string) []map[string]any {
 	return r.plugins.ListWorkflowActions(pluginID)
 }
 
-func (r *workflowRuntime) ListShares(context.Context, string, int, int) ([]workflow.WorkflowShare, error) {
-	return []workflow.WorkflowShare{}, nil
+const (
+	defaultWorkflowShareBaseURL = "https://movie-pilot.org"
+	workflowShareCacheTTL       = 30 * time.Minute
+	workflowShareMaxBytes       = 4 << 20
+)
+
+func (r *workflowRuntime) workflowShareHTTPClient(timeout time.Duration) *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if raw := strings.TrimSpace(r.services.ProxyHost); raw != "" {
+		if parsed, err := url.Parse(raw); err == nil && parsed.Scheme != "" && parsed.Host != "" {
+			transport.Proxy = http.ProxyURL(parsed)
+		}
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+	}
 }
 
-func (r *workflowRuntime) ShareWorkflow(context.Context, workflow.WorkflowShare) (bool, string) {
-	return false, "远端工作流分享服务未配置"
+func (r *workflowRuntime) clearWorkflowShareCache() {
+	r.shareCacheMu.Lock()
+	r.shareCache = nil
+	r.shareCacheMu.Unlock()
 }
 
-func (r *workflowRuntime) DeleteShare(context.Context, int) (bool, string) {
-	return false, "远端工作流分享服务未配置"
+func (r *workflowRuntime) ListShares(ctx context.Context, name string, page, count int) ([]workflow.WorkflowShare, error) {
+	if page <= 0 {
+		page = 1
+	}
+	if count <= 0 {
+		count = 30
+	}
+	params := url.Values{}
+	params.Set("page", strconv.Itoa(page))
+	params.Set("count", strconv.Itoa(count))
+	if trimmed := strings.TrimSpace(name); trimmed != "" {
+		params.Set("name", trimmed)
+	}
+	cacheKey := params.Encode()
+	now := time.Now()
+
+	r.shareCacheMu.Lock()
+	if entry, ok := r.shareCache[cacheKey]; ok && now.Sub(entry.fetchedAt) < workflowShareCacheTTL {
+		out := append([]workflow.WorkflowShare(nil), entry.items...)
+		r.shareCacheMu.Unlock()
+		return out, nil
+	}
+	r.shareCacheMu.Unlock()
+
+	endpoint := defaultWorkflowShareBaseURL + "/workflow/shares?" + cacheKey
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return []workflow.WorkflowShare{}, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := r.workflowShareHTTPClient(15 * time.Second).Do(req)
+	if err != nil {
+		return []workflow.WorkflowShare{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return []workflow.WorkflowShare{}, fmt.Errorf("movie-pilot.org 返回 HTTP %d", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, workflowShareMaxBytes))
+	if err != nil {
+		return []workflow.WorkflowShare{}, err
+	}
+	var shares []workflow.WorkflowShare
+	if err := json.Unmarshal(raw, &shares); err != nil {
+		return []workflow.WorkflowShare{}, err
+	}
+	if shares == nil {
+		shares = []workflow.WorkflowShare{}
+	}
+	if len(shares) > 0 {
+		r.shareCacheMu.Lock()
+		if r.shareCache == nil {
+			r.shareCache = make(map[string]workflowShareCacheEntry)
+		}
+		if len(r.shareCache) >= 32 {
+			r.shareCache = make(map[string]workflowShareCacheEntry)
+		}
+		r.shareCache[cacheKey] = workflowShareCacheEntry{
+			items:     append([]workflow.WorkflowShare(nil), shares...),
+			fetchedAt: now,
+		}
+		r.shareCacheMu.Unlock()
+	}
+	return shares, nil
 }
 
-func (r *workflowRuntime) ForkWorkflowNotify(context.Context, int) {}
+func (r *workflowRuntime) ShareWorkflow(ctx context.Context, share workflow.WorkflowShare) (bool, string) {
+	if r.store == nil {
+		return false, "工作流存储未配置"
+	}
+	wf, found, err := r.store.GetWorkflow(ctx, share.ID)
+	if err != nil || !found {
+		return false, "工作流不存在"
+	}
+	if len(wf.Actions) == 0 || len(wf.Flows) == 0 {
+		return false, "请分享有动作和流程的工作流"
+	}
+	actionsRaw, _ := json.Marshal(wf.Actions)
+	flowsRaw, _ := json.Marshal(wf.Flows)
+	ctxRaw, _ := json.Marshal(wf.Context)
+	evCondRaw, _ := json.Marshal(wf.EventConditions)
+	shareUID := strings.TrimSpace(share.ShareUID)
+	if shareUID == "" {
+		shareUID = strings.TrimSpace(r.services.DefaultUsername)
+	}
+	payload := map[string]any{
+		"share_title":      strings.TrimSpace(share.ShareTitle),
+		"share_comment":    strings.TrimSpace(share.ShareComment),
+		"share_user":       strings.TrimSpace(share.ShareUser),
+		"share_uid":        shareUID,
+		"name":             wf.Name,
+		"description":      wf.Description,
+		"timer":            wf.Timer,
+		"trigger_type":     wf.TriggerType,
+		"event_type":       wf.EventType,
+		"event_conditions": string(evCondRaw),
+		"actions":          string(actionsRaw),
+		"flows":            string(flowsRaw),
+		"context":          string(ctxRaw),
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return false, "序列化工作流失败"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, defaultWorkflowShareBaseURL+"/workflow/share", bytes.NewReader(body))
+	if err != nil {
+		return false, err.Error()
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := r.workflowShareHTTPClient(10 * time.Second).Do(req)
+	if err != nil {
+		return false, "连接工作流分享服务器失败：" + err.Error()
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	var parsed struct {
+		Success bool   `json:"success"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err == nil && (parsed.Success || parsed.Message != "") {
+		if parsed.Success {
+			r.clearWorkflowShareCache()
+		}
+		return parsed.Success, parsed.Message
+	}
+	if resp.StatusCode == http.StatusOK {
+		r.clearWorkflowShareCache()
+		return true, ""
+	}
+	return false, fmt.Sprintf("分享服务器返回 HTTP %d", resp.StatusCode)
+}
+
+func (r *workflowRuntime) DeleteShare(ctx context.Context, shareID int) (bool, string) {
+	if shareID <= 0 {
+		return false, "share_id 无效"
+	}
+	shareUID := strings.TrimSpace(r.services.DefaultUsername)
+	endpoint := fmt.Sprintf("%s/workflow/share/%d?share_uid=%s", defaultWorkflowShareBaseURL, shareID, url.QueryEscape(shareUID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint, nil)
+	if err != nil {
+		return false, err.Error()
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Accept", "application/json")
+	resp, err := r.workflowShareHTTPClient(10 * time.Second).Do(req)
+	if err != nil {
+		return false, "连接工作流分享服务器失败：" + err.Error()
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	var parsed struct {
+		Success bool   `json:"success"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err == nil && (parsed.Success || parsed.Message != "") {
+		if parsed.Success {
+			r.clearWorkflowShareCache()
+		}
+		return parsed.Success, parsed.Message
+	}
+	if resp.StatusCode == http.StatusOK {
+		r.clearWorkflowShareCache()
+		return true, ""
+	}
+	return false, fmt.Sprintf("分享服务器返回 HTTP %d", resp.StatusCode)
+}
+
+func (r *workflowRuntime) ForkWorkflowNotify(_ context.Context, shareID int) {
+	if shareID <= 0 {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		endpoint := fmt.Sprintf("%s/workflow/fork/%d", defaultWorkflowShareBaseURL, shareID)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+		resp, err := r.workflowShareHTTPClient(5 * time.Second).Do(req)
+		if err != nil {
+			return
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
+}
 
 func structToMap(v any) map[string]any {
 	if v == nil {

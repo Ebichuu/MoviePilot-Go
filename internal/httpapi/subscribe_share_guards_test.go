@@ -46,10 +46,6 @@ func TestSubscribeShareHandlerGuards(t *testing.T) {
 			item.call(recorder, request)
 			body := strings.TrimSpace(recorder.Body.String())
 			switch {
-			case item.noStoreRaw && item.name == "分享统计":
-				if !strings.Contains(body, `"total":0`) {
-					t.Fatalf("统计降级响应 = %s", body)
-				}
 			case item.noStoreRaw:
 				if body != "[]" {
 					t.Fatalf("列表降级响应 = %s", body)
