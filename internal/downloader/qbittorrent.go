@@ -446,7 +446,8 @@ func inspectedQBTorrent(torrent qbittorrent.Torrent, label, fallbackHash string)
 	return taskFromQBTorrent(torrent, hash, label), true
 }
 
-// ListDownloading returns only qBittorrent tasks owned by MoviePilot.
+// ListDownloading returns currently downloading qBittorrent tasks managed by MoviePilot
+// (carrying either a deterministic mp-* label or V2's MOVIEPILOT tag).
 func (q *QBittorrent) ListDownloading(ctx context.Context) ([]Task, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -476,7 +477,7 @@ func (q *QBittorrent) ListDownloading(ctx context.Context) ([]Task, error) {
 		}
 		hash, hashErr := normalizeTorrentHash(torrent.Hash)
 		label, hasLabel := moviePilotTaskLabel(torrent.Tags)
-		if hashErr != nil || !hasLabel {
+		if hashErr != nil || (!hasLabel && !hasMoviePilotV2Tag(torrent.Tags)) {
 			continue
 		}
 		tasks = append(tasks, taskFromQBTorrent(torrent, hash, label))
@@ -604,6 +605,16 @@ func moviePilotTaskLabel(tags string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// hasMoviePilotV2Tag 匹配原版 MoviePilot V2 默认种子标签 `MOVIEPILOT`。
+func hasMoviePilotV2Tag(tags string) bool {
+	for _, tag := range strings.Split(tags, ",") {
+		if strings.EqualFold(strings.TrimSpace(tag), "MOVIEPILOT") {
+			return true
+		}
+	}
+	return false
 }
 
 func taskFromQBTorrent(torrent qbittorrent.Torrent, hash, label string) Task {

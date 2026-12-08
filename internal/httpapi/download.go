@@ -176,6 +176,13 @@ func (d Dependencies) listDownloads(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]downloadTorrentView, 0, len(tasks))
 	for _, named := range tasks {
+		if strings.TrimSpace(named.Task.Label) == "" {
+			if !user.SuperUser || !hasV2MoviePilotTag(named.Task.Tags) {
+				continue
+			}
+			items = append(items, projectDownloadTorrent(named, database.DownloadIntentOwner{}))
+			continue
+		}
 		owner, found := owners[named.Task.Label]
 		if !found || (!user.SuperUser && owner.UserID != user.ID) {
 			continue
@@ -319,6 +326,15 @@ func isInternalDownloadTag(tag string) bool {
 		}
 	}
 	return true
+}
+
+func hasV2MoviePilotTag(tags string) bool {
+	for _, raw := range strings.Split(tags, ",") {
+		if strings.EqualFold(strings.TrimSpace(raw), "MOVIEPILOT") {
+			return true
+		}
+	}
+	return false
 }
 
 func (d Dependencies) downloadPaths(w http.ResponseWriter, r *http.Request) {

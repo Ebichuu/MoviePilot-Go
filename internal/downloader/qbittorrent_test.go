@@ -206,6 +206,16 @@ func TestQBittorrentListDownloading(t *testing.T) {
 			response: `[{"hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tags":"other"}]`,
 			want:     []Task{},
 		},
+		{
+			name:     "兼容原版 V2 MOVIEPILOT 标签",
+			response: `[{"hash":"2222222222222222222222222222222222222222","name":"V2Task","state":"downloading","tags":"MOVIEPILOT"}]`,
+			want: []Task{
+				{
+					Hash: "2222222222222222222222222222222222222222", Title: "V2Task",
+					State: TaskStateDownloading, Tags: "MOVIEPILOT", ContentPath: "V2Task",
+				},
+			},
+		},
 	}
 
 	for _, tt := range tests {

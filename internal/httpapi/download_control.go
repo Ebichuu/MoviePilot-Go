@@ -30,9 +30,16 @@ func (d Dependencies) deleteDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d Dependencies) controlDownloadTask(w http.ResponseWriter, r *http.Request, action downloader.TaskControlAction) {
-	if _, ok := claimsFromContext(r.Context()); !ok {
+	claims, ok := claimsFromContext(r.Context())
+	if !ok {
 		writeError(w, http.StatusForbidden, "用户身份无效")
 		return
+	}
+	isSuperUser := claims.SuperUser
+	if !isSuperUser {
+		if user, ok := d.authorizedUser(r); ok && user.SuperUser {
+			isSuperUser = true
+		}
 	}
 	hash, ok := normalizeDownloadControlHash(chi.URLParam(r, "hashString"))
 	if !ok {
@@ -46,7 +53,8 @@ func (d Dependencies) controlDownloadTask(w http.ResponseWriter, r *http.Request
 	}
 	name := strings.TrimSpace(r.URL.Query().Get("name"))
 	named, found, err := source.FindDownloadTask(r.Context(), name, hash)
-	if err != nil || !found || strings.TrimSpace(named.Task.Label) == "" {
+	hasManagedTag := strings.TrimSpace(named.Task.Label) != "" || (isSuperUser && hasV2MoviePilotTag(named.Task.Tags))
+	if err != nil || !found || !hasManagedTag {
 		writeDownloadControlResult(w, false)
 		return
 	}

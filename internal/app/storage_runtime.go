@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -90,7 +92,17 @@ func buildStorageProvider(
 	registry := storage.NewProviderRegistry()
 	persister := &storageSettingPersister{store: store}
 
-	if storageRoot := strings.TrimSpace(cfg.StorageLocalPath); storageRoot != "" {
+	storageRoot := strings.TrimSpace(cfg.StorageLocalPath)
+	if storageRoot == "" {
+		if runtime.GOOS == "windows" {
+			if abs, err := filepath.Abs("."); err == nil {
+				storageRoot = abs
+			}
+		} else {
+			storageRoot = "/"
+		}
+	}
+	if storageRoot != "" {
 		registry.Register("local", storage.NewLocalProvider(map[string]string{"local": storageRoot}))
 	}
 	if rcloneURL := strings.TrimSpace(cfg.StorageRcloneURL); rcloneURL != "" {
