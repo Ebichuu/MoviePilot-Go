@@ -322,6 +322,9 @@ func (q candidateQuery) match(resource indexer.Resource) (Candidate, bool) {
 		return Candidate{}, false
 	}
 	matchScore := candidateNameScore(q.targetNames, parsed)
+	if matchScore == 0 && strings.TrimSpace(resource.Description) != "" {
+		matchScore = candidateDescriptionScore(q.targetNames, resource.Description)
+	}
 	resourceIMDB := strings.ToLower(strings.TrimSpace(resource.IMDBID))
 	imdbMatch := q.normalizedIMDB != "" && resourceIMDB != "" && q.normalizedIMDB == resourceIMDB
 	if matchScore == 0 && !imdbMatch {
@@ -438,6 +441,22 @@ func candidateNameScore(targetNames []string, parsed media.ParseResult) int {
 		}
 	}
 	return best
+}
+
+func candidateDescriptionScore(targetNames []string, description string) int {
+	normalizedDesc := normalizeCandidateText(description)
+	if normalizedDesc == "" {
+		return 0
+	}
+	for _, target := range targetNames {
+		if len([]rune(target)) < 2 {
+			continue
+		}
+		if containsCandidatePhrase(normalizedDesc, target) || strings.Contains(normalizedDesc, target) {
+			return 720
+		}
+	}
+	return 0
 }
 
 func normalizedCandidateNames(names []string) []string {

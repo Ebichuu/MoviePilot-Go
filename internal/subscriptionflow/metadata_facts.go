@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
+	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
 
 // MediaSupplementer adds bounded TMDB facts without replacing the primary media identity.
@@ -85,4 +86,70 @@ func subscriptionSeasonYear(primary metadata.Media, season *int, fallback string
 		return primary.Year
 	}
 	return parseMetadataYear(fallback)
+}
+
+// enrichQueryWithMediaAliases 补齐中英文原名与别名，并产出用于回退搜索的关键词（去年代中文名、原名），
+// 解决中文 PT 站种子主标题为英文原名、中文名在副标题导致精确搜索零命中的问题。
+func (h *Handler) enrichQueryWithMediaAliases(
+	ctx context.Context,
+	target persistedSubscription,
+	query *subscription.Query,
+	primaryKeyword string,
+) ([]string, bool) {
+	if query == nil {
+		return nil, false
+	}
+	beforeAliases := len(query.Aliases)
+	seenAlias := make(map[string]struct{}, len(query.Aliases)+4)
+	addAlias := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || len(trimmed) > 200 || len(query.Aliases) >= 32 {
+			return
+		}
+		key := strings.ToLower(trimmed)
+		if key == strings.ToLower(strings.TrimSpace(query.Title)) {
+			return
+		}
+		if _, exists := seenAlias[key]; exists {
+			return
+		}
+		seenAlias[key] = struct{}{}
+		query.Aliases = append(query.Aliases, trimmed)
+	}
+	for _, a := range query.Aliases {
+		seenAlias[strings.ToLower(strings.TrimSpace(a))] = struct{}{}
+	}
+
+	seenKW := map[string]struct{}{
+		strings.ToLower(strings.TrimSpace(primaryKeyword)): {},
+	}
+	var fallbacks []string
+	addFallback := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		key := strings.ToLower(trimmed)
+		if _, exists := seenKW[key]; exists {
+			return
+		}
+		seenKW[key] = struct{}{}
+		fallbacks = append(fallbacks, trimmed)
+	}
+
+	detail, ok, _ := h.subscriptionMediaFacts(ctx, target)
+	if !ok {
+		return nil, false
+	}
+	addAlias(detail.Title)
+	addAlias(detail.OriginalTitle)
+	for _, alias := range detail.Aliases {
+		addAlias(alias)
+	}
+	enriched := len(query.Aliases) > beforeAliases
+	if configText(target.Config, "keyword") == "" && enriched {
+		addFallback(target.Name)
+		addFallback(detail.OriginalTitle)
+	}
+	return fallbacks, enriched
 }

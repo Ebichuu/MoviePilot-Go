@@ -470,6 +470,25 @@ func (s *Store) SetSubscriptionV2State(ctx context.Context, id int64, username s
 	return nil
 }
 
+// ResetSubscriptionToPendingSearch 将活跃/待识别的订阅切回待精确搜索状态（N），用于手动单条订阅搜索。
+func (s *Store) ResetSubscriptionToPendingSearch(ctx context.Context, username string, id int64) error {
+	projected, err := subscription.V2State(subscription.PendingSearch)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Pool.Exec(
+		ctx,
+		`UPDATE subscriptions SET internal_state=$1, v2_state=$2, updated_at=now()
+		 WHERE id=$3 AND username=$4 AND completed_at IS NULL AND internal_state IN ($5, $6)`,
+		subscription.PendingSearch, projected, id, username,
+		subscription.Active, subscription.PendingIdentification,
+	)
+	if err != nil {
+		return fmt.Errorf("重置订阅为待搜索: %w", err)
+	}
+	return nil
+}
+
 // CompleteSubscription 只允许已确认入库的订阅原子进入完成历史。
 // 完成状态与 subscribeComplete 业务通知在同一个事务里提交：
 // 否则「订阅完成」这件事可能既没进历史也没发通知。

@@ -203,6 +203,10 @@ func NewHandler(
 	}, nil
 }
 
+type manualSearchStateResetter interface {
+	ResetSubscriptionToPendingSearch(ctx context.Context, username string, id int64) error
+}
+
 // SearchSubscriptionByID executes a manual single-subscription search (matching V2
 // GET /subscribe/search/{subscribe_id}) for an active subscription owned by username.
 func (h *Handler) SearchSubscriptionByID(ctx context.Context, username string, id int64) error {
@@ -218,6 +222,18 @@ func (h *Handler) SearchSubscriptionByID(ctx context.Context, username string, i
 	target, err := h.store.GetActiveSubscription(ctx, username, id)
 	if err != nil {
 		return stableContextError(ctx, err, ErrSubscriptionSearchStorage)
+	}
+	// 手动点「搜索」时，订阅通常已处于 active(R) 状态；精确搜索下载提交流程要求 pending_search(N)，
+	// 先原子切回 N 再执行搜索（若未命中候选，handleTarget 结束时会自然回到 active(R)）。
+	if target.InternalState == subscription.Active || target.InternalState == subscription.PendingIdentification {
+		if resetter, ok := h.store.(manualSearchStateResetter); ok {
+			if resetErr := resetter.ResetSubscriptionToPendingSearch(ctx, target.Username, target.ID); resetErr != nil {
+				return stableContextError(ctx, resetErr, ErrSubscriptionSearchStorage)
+			}
+			if refreshed, getErr := h.store.GetActiveSubscription(ctx, username, id); getErr == nil {
+				target = refreshed
+			}
+		}
 	}
 	return h.handleTarget(ctx, target)
 }
@@ -415,6 +431,37 @@ func (h *Handler) handleTarget(ctx context.Context, target database.Subscription
 			return h.finishTarget(ctx, target, subscription.Paused)
 		}
 		return ErrSubscriptionIndexer
+	}
+	// 仅在主搜索零命中且配置了元数据详情解析器时，懒加载中英文原名/别名并尝试回退匹配与搜索
+	//（兼容中文 PT 站主标题为英文原名、副标题为中文名，或拼接年份导致站内搜索零结果的场景）。
+	if len(candidates) == 0 && h.mediaDetails != nil && !query.TVMissingContainerEmpty && query.TVRecoveredTarget == nil {
+		fallbackKeywords, enriched := h.enrichQueryWithMediaAliases(ctx, target, &query, searchKeyword)
+		if enriched && len(resources) > 0 {
+			if matched, matchErr := subscription.MatchV2DownloadCandidates(query, resources); matchErr == nil && len(matched) > 0 {
+				candidates = matched
+			}
+		}
+		if len(candidates) == 0 && len(fallbackKeywords) > 0 {
+			for _, kw := range fallbackKeywords {
+				extra := make([]indexer.Resource, 0)
+				_, fbErr := h.searcher.Search(
+					ctx,
+					adapters,
+					indexer.Query{Keyword: kw, Page: 0, Limit: 100},
+					func(event indexer.Event) {
+						extra = append(extra, event.Resources...)
+					},
+				)
+				if fbErr != nil || len(extra) == 0 {
+					continue
+				}
+				resources = append(resources, extra...)
+				if matched, matchErr := subscription.MatchV2DownloadCandidates(query, resources); matchErr == nil && len(matched) > 0 {
+					candidates = matched
+					break
+				}
+			}
+		}
 	}
 	candidates, err = h.filterV2SubscriptionCandidates(ctx, target, candidates)
 	if err != nil {

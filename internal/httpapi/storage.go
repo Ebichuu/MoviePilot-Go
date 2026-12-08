@@ -24,6 +24,14 @@ func decodeFileItem(w http.ResponseWriter, r *http.Request) (fileItemRequest, bo
 		writeError(w, http.StatusBadRequest, "存储请求无效")
 		return fileItemRequest{}, false
 	}
+	// V2 前端文件管理向本地存储传入 POSIX 虚拟根路径（如 "/"、"/downloads/"、"/media/"）；
+	// 在 Linux/Docker 容器内 filepath.IsAbs("/downloads") 为 true 会被 LocalProvider 误判越界，
+	// 此处仅剥离单斜杠虚拟根前缀，保留 ".." 与 UNC/盘符拦截。
+	storageName := strings.TrimSpace(input.Storage)
+	if (storageName == "" || strings.EqualFold(storageName, "local")) &&
+		strings.HasPrefix(input.Path, "/") && !strings.HasPrefix(input.Path, "//") {
+		input.Path = strings.TrimLeft(input.Path, "/")
+	}
 	return input, true
 }
 
