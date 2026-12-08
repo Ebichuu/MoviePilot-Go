@@ -19,6 +19,9 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/mediaserver"
 	"github.com/moviepilot-go/moviepilot-go/internal/mediaserver/emby"
 	"github.com/moviepilot-go/moviepilot-go/internal/mediaserver/plex"
+	"github.com/moviepilot-go/moviepilot-go/internal/mediaserver/trimemedia"
+	"github.com/moviepilot-go/moviepilot-go/internal/mediaserver/ugreen"
+	"github.com/moviepilot-go/moviepilot-go/internal/mediaserver/zspace"
 	"github.com/moviepilot-go/moviepilot-go/internal/organizer"
 )
 
@@ -34,11 +37,18 @@ const (
 type mediaServerEntry struct {
 	setting     mediaconfig.Server
 	client      mediaServerClient
+	trime       *trimemedia.Client
+	ugreen      *ugreen.Client
+	zspace      *zspace.Client
 	fingerprint string
 
 	userMu       sync.Mutex
 	userID       string
 	userResolved bool
+}
+
+func (e *mediaServerEntry) hasClient() bool {
+	return e != nil && (e.client != nil || e.trime != nil || e.ugreen != nil || e.zspace != nil)
 }
 
 type mediaServerRuntime struct {
@@ -100,11 +110,12 @@ func buildMediaServerRuntime(
 		if !setting.Enabled {
 			continue
 		}
-		if setting.Type != "emby" && setting.Type != "jellyfin" && setting.Type != "plex" {
-			return nil, errors.New("媒体服务器类型当前不受支持")
+		entry := &mediaServerEntry{
+			setting:     setting.Clone(),
+			fingerprint: mediaServerEndpointFingerprint(setting),
 		}
-		var client mediaServerClient
-		if setting.Type == "plex" {
+		switch setting.Type {
+		case "plex":
 			plexClient, err := plex.NewClient(plex.Config{
 				BaseURL:  setting.Config.Host,
 				PlayHost: setting.Config.PlayHost,
@@ -114,8 +125,8 @@ func buildMediaServerRuntime(
 			if err != nil {
 				return nil, errors.New("Plex 运行时配置无效")
 			}
-			client = &plexMediaServerAdapter{client: plexClient}
-		} else {
+			entry.client = &plexMediaServerAdapter{client: plexClient}
+		case "emby", "jellyfin":
 			token := setting.Config.EffectiveToken()
 			embyClient, err := emby.NewClient(emby.Config{
 				ServerType:    setting.Type,
@@ -131,11 +142,52 @@ func buildMediaServerRuntime(
 				}
 				return nil, errors.New("Emby 运行时配置无效")
 			}
-			client = embyClient
-		}
-		entry := &mediaServerEntry{
-			setting: setting.Clone(), client: client,
-			fingerprint: mediaServerEndpointFingerprint(setting),
+			entry.client = embyClient
+		case "trimemedia":
+			trimeClient, err := trimemedia.NewClient(trimemedia.Config{
+				BaseURL:    setting.Config.Host,
+				PlayHost:   setting.Config.PlayHost,
+				Username:   setting.Config.Username,
+				Password:   setting.Config.Password,
+				AccessCode: setting.Config.AccessCode,
+				Timeout:    timeout,
+			})
+			if err != nil {
+				return nil, errors.New("飞牛影视运行时配置无效")
+			}
+			entry.trime = trimeClient
+		case "ugreen":
+			verifySSL := true
+			if setting.Config.VerifySSL != nil {
+				verifySSL = *setting.Config.VerifySSL
+			}
+			ugClient, err := ugreen.NewClient(ugreen.Config{
+				BaseURL:   setting.Config.Host,
+				PlayHost:  setting.Config.PlayHost,
+				Username:  setting.Config.Username,
+				Password:  setting.Config.Password,
+				ScanType:  setting.Config.ScanType,
+				VerifySSL: verifySSL,
+				Timeout:   timeout,
+			})
+			if err != nil {
+				return nil, errors.New("绿联影视运行时配置无效")
+			}
+			entry.ugreen = ugClient
+		case "zspace":
+			zsClient, err := zspace.NewClient(zspace.Config{
+				BaseURL:  setting.Config.Host,
+				PlayHost: setting.Config.PlayHost,
+				Username: setting.Config.Username,
+				Password: setting.Config.Password,
+				Timeout:  timeout,
+			})
+			if err != nil {
+				return nil, errors.New("极影视运行时配置无效")
+			}
+			entry.zspace = zsClient
+		default:
+			return nil, errors.New("媒体服务器类型当前不受支持")
 		}
 		runtime.entries = append(runtime.entries, entry)
 		runtime.byID[setting.ID] = entry
@@ -227,10 +279,19 @@ func (r *mediaServerRuntime) Resolve(ref mediaindex.ServerRef) (mediaindex.Serve
 	r.mu.RLock()
 	entry, found := r.byID[strings.TrimSpace(ref.ID)]
 	r.mu.RUnlock()
-	if !found || entry == nil || entry.client == nil ||
+	if !found || entry == nil || !entry.hasClient() ||
 		!strings.EqualFold(strings.TrimSpace(ref.Type), entry.setting.Type) ||
 		ref.Fingerprint != entry.fingerprint {
 		return nil, false
+	}
+	if entry.trime != nil {
+		return mediaIndexTrimeServer{client: entry.trime}, true
+	}
+	if entry.ugreen != nil {
+		return mediaIndexUgreenServer{client: entry.ugreen}, true
+	}
+	if entry.zspace != nil {
+		return mediaIndexZSpaceServer{client: entry.zspace}, true
 	}
 	return mediaIndexEmbyServer{client: entry.client}, true
 }
@@ -255,7 +316,7 @@ func (r *mediaServerRuntime) MediaIndexCompletionPlan(
 	if requiredID == "" {
 		return mediaindex.CompletionPlan{}, nil
 	}
-	if entry == nil || entry.client == nil {
+	if entry == nil || !entry.hasClient() {
 		return mediaindex.CompletionPlan{}, mediaindex.ErrRequiredServerUnavailable
 	}
 	server := mediaindex.ServerRef{
@@ -307,6 +368,14 @@ func (r *mediaServerRuntime) PlayMediaServerItem(
 		if err := ctx.Err(); err != nil {
 			return httpapi.MediaServerPlayback{}, false, err
 		}
+		if entry.trime != nil || entry.ugreen != nil || entry.zspace != nil {
+			if playURL, ok := playURLDomesticEntry(entry, itemID); ok {
+				return httpapi.MediaServerPlayback{
+					URL: playURL, ItemID: itemID, ServerID: entry.setting.ID, ServerType: entry.setting.Type,
+				}, true, nil
+			}
+			continue
+		}
 		playURL, err := entry.client.PlayURL(itemID)
 		if err != nil {
 			continue
@@ -326,6 +395,18 @@ func (r *mediaServerRuntime) ListMediaServerLibraries(
 	entries := r.entriesSnapshot(selector)
 	result := make([]httpapi.MediaServerLibrary, 0)
 	for _, entry := range entries {
+		if entry.trime != nil || entry.ugreen != nil || entry.zspace != nil {
+			domLibs, err := listDomesticLibraries(ctx, entry)
+			if err != nil {
+				if r.logger != nil {
+					r.logger.Warn("读取媒体服务器媒体库失败",
+						"server", entry.setting.Name, "type", entry.setting.Type, "error", err)
+				}
+				return nil, errors.New("媒体服务器请求失败")
+			}
+			result = append(result, domLibs...)
+			continue
+		}
 		if php, isPlex := entry.client.(plexHomepageClient); isPlex {
 			plexLibs, err := php.ListPlexLibraries(ctx)
 			if err != nil {
@@ -398,6 +479,9 @@ func (r *mediaServerRuntime) ExistingEpisodes(ctx context.Context, input httpapi
 	}
 	found := make(map[int]map[int]struct{})
 	for _, entry := range r.entriesSnapshot("") {
+		if entry == nil || entry.client == nil {
+			continue
+		}
 		for start := 0; start < existingEpisodeMaxItems; {
 			response, err := entry.client.FindItems(ctx, emby.FindItemsOptions{
 				Path: input.Path, AnyProviderIDEquals: tmdbProviderID(input.TMDBID),

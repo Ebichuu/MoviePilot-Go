@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
+	"github.com/moviepilot-go/moviepilot-go/internal/events"
 	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/siteflow"
 )
@@ -23,6 +24,7 @@ type siteUserDataRefresher struct {
 	search        siteUserDataFetcher
 	buildAdapter  func(database.Site) (indexer.Adapter, error)
 	effects       *siteflow.Service
+	bus           *events.Bus
 	fetchMessages bool
 	logger        *slog.Logger
 }
@@ -75,6 +77,16 @@ func (r *siteUserDataRefresher) RefreshSiteUserData(
 		); err != nil {
 			return indexer.SiteUserData{}, false, err
 		}
+	}
+	if r.bus != nil {
+		r.bus.Publish(events.Event{
+			Type: events.TypeSiteRefreshed,
+			Payload: map[string]any{
+				"site_id": runtimeSite.ID,
+				"name":    runtimeSite.Name,
+				"domain":  runtimeSite.Domain,
+			},
+		})
 	}
 	return userData, true, nil
 }

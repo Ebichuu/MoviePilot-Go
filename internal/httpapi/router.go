@@ -109,6 +109,8 @@ type Dependencies struct {
 	// Plugins 是原生插件注册表；为 nil 表示本部署不启用插件体系，
 	// 此时插件路由返回空列表/明确失败，而不是 panic。
 	Plugins *pluginengine.Registry
+	// Workflows 对应 V2 16 条 `/api/v1/workflow/*` 工作流管理与执行链路。
+	Workflows WorkflowService
 }
 
 // ScheduleInfo 对应 V2 `schemas.ScheduleInfo`（仪表盘后台服务列表项）。
@@ -275,11 +277,7 @@ func (d Dependencies) registerProtected(router chi.Router) {
 	router.With(d.requireAdmin).Post("/system/setting/{key}", d.setSetting)
 	router.Get("/plugin/", d.listPlugins)
 	router.Get("/plugin/installed", d.listInstalledPlugins)
-	router.Get("/workflow/", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, []any{}) })
-	// V2 的工作流尚未迁移：事件类型返回空列表，页面显示空状态而不是 404。
-	router.Get("/workflow/event_types", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, []any{})
-	})
+	mountWorkflowRoutes(router, d)
 	router.Get("/llm/models", func(w http.ResponseWriter, _ *http.Request) { writeSuccess(w, []any{}) })
 	router.Get("/llm/providers", func(w http.ResponseWriter, _ *http.Request) { writeSuccess(w, []any{}) })
 	router.Get("/download/clients", d.downloadClients)

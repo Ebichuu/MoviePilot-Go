@@ -52,7 +52,7 @@ func TestRouterStaticEndpointsIntegration(t *testing.T) {
 		{path: "/api/v1/plugin/", substr: "[]"},
 		{path: "/api/v1/plugin/installed", substr: "[]"},
 		{path: "/api/v1/workflow/", substr: "[]"},
-		{path: "/api/v1/workflow/event_types", substr: "[]"},
+		{path: "/api/v1/workflow/event_types", substr: "workflow.execute"},
 		{path: "/api/v1/llm/models", substr: `"success":true`},
 		{path: "/api/v1/llm/providers", substr: `"success":true`},
 		{path: "/api/v1/user/current", substr: "router-admin"},

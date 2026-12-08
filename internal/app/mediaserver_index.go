@@ -41,6 +41,9 @@ func (r *mediaServerRuntime) FindLocalMediaServerItem(
 		if err := ctx.Err(); err != nil {
 			return "", false, err
 		}
+		if entry.client == nil {
+			continue
+		}
 		response, err := entry.client.FindItems(ctx, emby.FindItemsOptions{
 			AnyProviderIDEquals: providerQuery,
 			Recursive:           true,

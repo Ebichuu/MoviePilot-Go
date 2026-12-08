@@ -38,13 +38,18 @@ type Server struct {
 	hadID         bool          `json:"-"`
 }
 
-// Config 是 Emby / Jellyfin / Plex 连接所需的服务器配置。
+// Config 是 Emby / Jellyfin / Plex / 飞牛 / 绿联 / 极空间连接所需的服务器配置。
 type Config struct {
-	Host     string `json:"host"`
-	PlayHost string `json:"play_host"`
-	Username string `json:"username"`
-	APIKey   string `json:"apikey"`
-	Token    string `json:"token,omitempty"`
+	Host       string `json:"host"`
+	PlayHost   string `json:"play_host"`
+	Username   string `json:"username"`
+	Password   string `json:"password,omitempty"`
+	APIKey     string `json:"apikey"`
+	Token      string `json:"token,omitempty"`
+	AccessCode string `json:"access_code,omitempty"`
+	ScanMode   string `json:"scan_mode,omitempty"`
+	ScanType   int    `json:"scan_type,omitempty"`
+	VerifySSL  *bool  `json:"verify_ssl,omitempty"`
 }
 
 // EffectiveToken 返回用于认证的密钥（Plex 可填 token 或 apikey，Emby/Jellyfin 使用 apikey）。
@@ -70,8 +75,14 @@ func (s Server) Clone() Server {
 	return s
 }
 
-// Clone 返回配置副本。Config 当前仅包含值类型字段。
-func (c Config) Clone() Config { return c }
+// Clone 返回配置副本。
+func (c Config) Clone() Config {
+	if c.VerifySSL != nil {
+		v := *c.VerifySSL
+		c.VerifySSL = &v
+	}
+	return c
+}
 
 // Clone 返回与原快照不共享可变切片的副本。
 func (s Snapshot) Clone() Snapshot {
@@ -132,7 +143,16 @@ func Normalize(servers []Server) (Snapshot, bool, error) {
 }
 
 func isSupportedServerType(serverType string) bool {
-	return serverType == "emby" || serverType == "jellyfin" || serverType == "plex"
+	switch serverType {
+	case "emby", "jellyfin", "plex", "trimemedia", "ugreen", "zspace":
+		return true
+	default:
+		return false
+	}
+}
+
+func isPasswordAuthMediaServer(serverType string) bool {
+	return serverType == "trimemedia" || serverType == "ugreen" || serverType == "zspace"
 }
 
 func normalizeServer(server *Server, seenIDs, seenNames map[string]struct{}) (bool, error) {
@@ -142,7 +162,7 @@ func normalizeServer(server *Server, seenIDs, seenNames map[string]struct{}) (bo
 	}
 	serverType := strings.ToLower(strings.TrimSpace(server.Type))
 	if !isSupportedServerType(serverType) {
-		return false, invalid("媒体服务器类型仅支持 emby、jellyfin、plex")
+		return false, invalid("媒体服务器类型仅支持 emby、jellyfin、plex、trimemedia、ugreen、zspace")
 	}
 	if server.Type != serverType {
 		server.Type = serverType
@@ -223,6 +243,12 @@ func Validate(servers []Server) error {
 		if server.Config.Host == "" {
 			return invalid("已启用的媒体服务器缺少 host")
 		}
+		if isPasswordAuthMediaServer(server.Type) {
+			if strings.TrimSpace(server.Config.Username) == "" || strings.TrimSpace(server.Config.Password) == "" {
+				return invalid("已启用的媒体服务器缺少用户名或密码")
+			}
+			continue
+		}
 		if server.Config.EffectiveToken() == "" {
 			return invalid("已启用的媒体服务器缺少 apikey 或 token")
 		}
@@ -275,16 +301,24 @@ func MergeSecrets(incoming, existing []Server) ([]Server, error) {
 		if strings.TrimSpace(server.Config.Token) == "" && previous != nil {
 			server.Config.Token = previous.Config.Token
 		}
+		if strings.TrimSpace(server.Config.Password) == "" && previous != nil {
+			server.Config.Password = previous.Config.Password
+		}
+		if strings.TrimSpace(server.Config.AccessCode) == "" && previous != nil {
+			server.Config.AccessCode = previous.Config.AccessCode
+		}
 	}
 	return merged, nil
 }
 
-// RedactSecrets 返回 API 可安全输出的独立快照，并清空所有 API Key 与 Token。
+// RedactSecrets 返回 API 可安全输出的独立快照，并清空所有敏感凭据。
 func RedactSecrets(snapshot Snapshot) Snapshot {
 	redacted := snapshot.Clone()
 	for index := range redacted.Servers {
 		redacted.Servers[index].Config.APIKey = ""
 		redacted.Servers[index].Config.Token = ""
+		redacted.Servers[index].Config.Password = ""
+		redacted.Servers[index].Config.AccessCode = ""
 	}
 	return redacted
 }
@@ -319,7 +353,7 @@ func normalizeConfig(config Config) (Config, bool, error) {
 	normalized := config.Clone()
 	changed := false
 
-	for _, value := range []*string{&normalized.Username, &normalized.APIKey, &normalized.Token} {
+	for _, value := range []*string{&normalized.Username, &normalized.Password, &normalized.APIKey, &normalized.Token, &normalized.AccessCode, &normalized.ScanMode} {
 		trimmed := strings.TrimSpace(*value)
 		if trimmed != *value {
 			*value = trimmed

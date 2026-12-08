@@ -26,6 +26,18 @@ func pluginStateStore(store *database.Store) (pluginengine.StateStore, error) {
 	return stateStore, nil
 }
 
+// pluginDataStore 把设置表包装成插件隔离 KV 数据存储（对应 V2 PluginDataOper）。
+func pluginDataStore(store *database.Store) (pluginengine.DataStore, error) {
+	if store == nil {
+		return nil, errors.New("插件数据存储需要已连接数据库的设置存储")
+	}
+	dataStore, err := pluginengine.NewSettingsDataStore(store, "")
+	if err != nil {
+		return nil, fmt.Errorf("初始化插件数据存储: %w", err)
+	}
+	return dataStore, nil
+}
+
 // newPluginRegistry 用给定状态存储构建注册表，并把 5 个插件接到 manager 的队列上。
 // 历史配置与当前清单不符时 NewBuiltinRegistry 会回退默认值并返回告警：
 // 这里只记日志、继续启动，不拿一个可自愈的问题去阻断服务。

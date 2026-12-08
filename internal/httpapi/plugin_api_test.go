@@ -69,8 +69,8 @@ func TestPluginListStateFiltering(t *testing.T) {
 				t.Fatalf("缺少字段 %s: %#v", key, first)
 			}
 		}
-		if first["has_page"] != false || first["has_update"] != false {
-			t.Fatalf("内置插件不应声明页面或更新: %#v", first)
+		if first["has_page"] != true || first["has_update"] != false {
+			t.Fatalf("内置 Go 插件应声明状态页且不声明远端更新: %#v", first)
 		}
 	})
 
@@ -347,5 +347,97 @@ func TestPluginRunWithoutWiring(t *testing.T) {
 	deps.runPluginAction(recorder, pluginRouteRequest(http.MethodPost, "", pluginengine.PluginSiteSignIn+"?action=explode"))
 	if body := decodeResponseBody(t, recorder.Body.Bytes()); body.Success {
 		t.Fatalf("不存在的动作不应成功: %+v", body)
+	}
+}
+
+func TestPluginDashboardPageDataAndCustomAPI(t *testing.T) {
+	ctx := context.Background()
+	deps := Dependencies{Plugins: newPluginHTTPRegistry(t, pluginengine.Services{
+		SignInAll: func(ctx context.Context, in pluginengine.RunInput) (pluginengine.Result, error) {
+			if in.Data != nil {
+				_ = in.Data.Set(ctx, pluginengine.PluginSiteSignIn, "last_note", "signed")
+			}
+			return pluginengine.Result{Message: "签到完成"}, nil
+		},
+	})}
+
+	// 未安装启用时 dashboard meta 返回空数组
+	recorder := httptest.NewRecorder()
+	deps.pluginDashboardMeta(recorder, httptest.NewRequest(http.MethodGet, "/plugin/dashboard/meta", nil))
+	if strings.TrimSpace(recorder.Body.String()) != "[]" {
+		t.Fatalf("未启用时 meta = %s", recorder.Body.String())
+	}
+
+	// 安装并启用 site_signin
+	if err := deps.Plugins.Install(ctx, pluginengine.PluginSiteSignIn); err != nil {
+		t.Fatalf("Install() error = %v", err)
+	}
+	if err := deps.Plugins.Enable(ctx, pluginengine.PluginSiteSignIn); err != nil {
+		t.Fatalf("Enable() error = %v", err)
+	}
+	if _, err := deps.Plugins.Run(ctx, pluginengine.PluginSiteSignIn, pluginengine.ActionRun, nil); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	// 1. Dashboard meta 列出已启用插件
+	recorder = httptest.NewRecorder()
+	deps.pluginDashboardMeta(recorder, httptest.NewRequest(http.MethodGet, "/plugin/dashboard/meta", nil))
+	var meta []pluginengine.DashboardMeta
+	if err := json.Unmarshal(recorder.Body.Bytes(), &meta); err != nil || len(meta) != 1 || meta[0].ID != pluginengine.PluginSiteSignIn {
+		t.Fatalf("meta = %s, err = %v", recorder.Body.String(), err)
+	}
+
+	// 2. Dashboard 渲染返回 Vuetify 卡片
+	dashReq := httptest.NewRequest(http.MethodGet, "/plugin/dashboard/"+pluginengine.PluginSiteSignIn+"/status", nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("plugin_id", pluginengine.PluginSiteSignIn)
+	rctx.URLParams.Add("key", "status")
+	dashReq = dashReq.WithContext(context.WithValue(dashReq.Context(), chi.RouteCtxKey, rctx))
+	recorder = httptest.NewRecorder()
+	deps.pluginDashboard(recorder, dashReq)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("dashboard status = %d, body=%s", recorder.Code, recorder.Body.String())
+	}
+	var widget pluginengine.DashboardWidget
+	if err := json.Unmarshal(recorder.Body.Bytes(), &widget); err != nil || widget.RenderMode != "vuetify" || len(widget.Elements) == 0 {
+		t.Fatalf("widget = %+v, err=%v", widget, err)
+	}
+
+	// 3. Page 渲染返回 render_mode=vuetify + page 数组
+	recorder = httptest.NewRecorder()
+	deps.pluginPage(recorder, pluginRouteRequest(http.MethodGet, "", pluginengine.PluginSiteSignIn))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("page status = %d, body=%s", recorder.Code, recorder.Body.String())
+	}
+	var pageResp struct {
+		RenderMode string           `json:"render_mode"`
+		Page       []map[string]any `json:"page"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &pageResp); err != nil || pageResp.RenderMode != "vuetify" || len(pageResp.Page) == 0 {
+		t.Fatalf("pageResp = %+v, err=%v", pageResp, err)
+	}
+
+	// 4. Plugin Data GET + DELETE
+	recorder = httptest.NewRecorder()
+	deps.pluginData(recorder, pluginRouteRequest(http.MethodGet, "", pluginengine.PluginSiteSignIn))
+	if !strings.Contains(recorder.Body.String(), "last_note") {
+		t.Fatalf("pluginData body = %s", recorder.Body.String())
+	}
+	recorder = httptest.NewRecorder()
+	deps.deletePluginData(recorder, pluginRouteRequest(http.MethodDelete, "", pluginengine.PluginSiteSignIn))
+	if body := decodeResponseBody(t, recorder.Body.Bytes()); !body.Success {
+		t.Fatalf("deletePluginData = %+v", body)
+	}
+
+	// 5. Custom Plugin API `/plugin/api/{id}/status`
+	apiReq := httptest.NewRequest(http.MethodGet, "/plugin/api/"+pluginengine.PluginSiteSignIn+"/status", nil)
+	apiCtx := chi.NewRouteContext()
+	apiCtx.URLParams.Add("plugin_id", pluginengine.PluginSiteSignIn)
+	apiCtx.URLParams.Add("endpoint", "status")
+	apiReq = apiReq.WithContext(context.WithValue(apiReq.Context(), chi.RouteCtxKey, apiCtx))
+	recorder = httptest.NewRecorder()
+	deps.invokePluginAPI(recorder, apiReq)
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), pluginengine.PluginSiteSignIn) {
+		t.Fatalf("invokePluginAPI status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
 }

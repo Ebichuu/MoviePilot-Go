@@ -4,12 +4,50 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+
+	"github.com/nikolalohinski/gonja/v2"
+	gonjaexec "github.com/nikolalohinski/gonja/v2/exec"
 )
 
-// Render 渲染 V2 通知模板子集：`{{ 表达式 }}`、`{% if/elif/else/endif %}`、
-// `{% for x in list %}{% endfor %}`，以及一组常用过滤器。未定义变量按 Jinja2
-// 默认 Undefined 渲染为空串且为假；遇到不支持的语法返回错误而不是静默忽略。
+// Render 渲染 V2 Jinja2 模板：优先走轻量快速子集引擎，遇到高级 Jinja2 特性
+// （如 {% set %} / {% macro %} / {% with %} / {{- / 切片 / 完整内建过滤器等）时
+// 无缝回退到 gonja/v2 全量 Jinja2 引擎；运行期类型错误、语法错误或未知过滤器均明确报错。
 func Render(source string, context map[string]any) (string, error) {
+	out, err := renderSubset(source, context)
+	if err == nil {
+		return out, nil
+	}
+	if !shouldFallbackToGonja(err) {
+		return "", err
+	}
+	tpl, parseErr := gonja.FromString(source)
+	if parseErr != nil {
+		return "", err
+	}
+	ctxMap := context
+	if ctxMap == nil {
+		ctxMap = map[string]any{}
+	}
+	rendered, execErr := tpl.ExecuteToString(gonjaexec.NewContext(ctxMap))
+	if execErr != nil {
+		return "", execErr
+	}
+	return rendered, nil
+}
+
+func shouldFallbackToGonja(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	// 运行期显式类型约束错误（如对数字迭代、解包不足）直接透传。
+	if strings.Contains(msg, "for 循环") || strings.Contains(msg, "模板标记未闭合") || strings.Contains(msg, "缺少 endif") || strings.Contains(msg, "缺少 endfor") {
+		return false
+	}
+	return true
+}
+
+func renderSubset(source string, context map[string]any) (string, error) {
 	segments, err := parseTemplate(source)
 	if err != nil {
 		return "", err

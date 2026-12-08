@@ -72,6 +72,21 @@ func (p *Poller) chatAllowed(chatID int64) bool {
 	return ok
 }
 
+// commandAuthKey 标记本次更新所在的会话是否通过白名单校验。
+//
+// 共享命令表（internal/command）只在白名单会话里执行：/doctor 会打印依赖、对账与
+// 数据源细节，不能因为部署时没填 chat_id（allowAny）就对任何会话开放。
+type commandAuthKey struct{}
+
+func withCommandAuthorization(ctx context.Context, authorized bool) context.Context {
+	return context.WithValue(ctx, commandAuthKey{}, authorized)
+}
+
+func commandsAuthorized(ctx context.Context) bool {
+	authorized, _ := ctx.Value(commandAuthKey{}).(bool)
+	return authorized
+}
+
 // Run polls until the context is cancelled.
 func (p *Poller) Run(ctx context.Context) {
 	if p == nil || p.api == nil || p.router == nil || ctx == nil {
@@ -123,7 +138,7 @@ func (p *Poller) dispatch(ctx context.Context, update Update) {
 		p.logger.Info("telegram 忽略未授权会话", "chat_id", chatID)
 		return
 	}
-	p.router.HandleUpdate(ctx, p.api, update)
+	p.router.HandleUpdate(withCommandAuthorization(ctx, !p.allowAny), p.api, update)
 }
 
 func updateChatID(update Update) int64 {

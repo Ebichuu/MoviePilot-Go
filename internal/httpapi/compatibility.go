@@ -74,7 +74,7 @@ func (d Dependencies) registerProtectedCompatibility(router chi.Router) {
 	router.With(d.requireAdmin).Get("/storage/reset/{name}", d.storageReset)
 	router.With(d.requireAdmin).Get("/storage/usage/{name}", d.storageUsage)
 	router.With(d.requireAdmin).Get("/storage/transtype/{name}", d.storageTransType)
-	router.With(d.requireAdmin).Get("/plugin/dashboard/meta", emptyList)
+	router.With(d.requireAdmin).Get("/plugin/dashboard/meta", d.pluginDashboardMeta)
 	// 插件页首屏会读统计与文件夹分组；Go 侧没有 Python 运行时，但分组配置可以真实
 	// 持久化，统计按 V2 的「未开启分享」分支返回空对象。
 	router.Get("/plugin/statistic", pluginStatistic)
@@ -102,13 +102,13 @@ func (d Dependencies) registerProtectedCompatibility(router chi.Router) {
 	router.Get("/history/download", d.downloadHistory)
 	router.Get("/transfer/now", d.transferNowList)
 	router.Delete("/transfer/queue", d.removeTransferQueueItem)
-	// 插件：清单/安装/启停/配置走 Go 原生注册表；页面、看板、文件、历史、评分、
-	// 版本发布、克隆这些依赖 Python 插件运行时的接口继续诚实拒绝。
+	// 插件：清单/安装/启停/配置/仪表板/详情页/数据/自定义接口走 Go 原生注册表；
+	// 静态文件、远端历史、评分、版本发布、克隆这些依赖 Python 插件包与远端仓库的接口继续诚实拒绝。
 	router.With(d.requireAdmin).Get("/plugin/{plugin_id}", d.getPlugin)
 	router.With(d.requireAdmin).Put("/plugin/{plugin_id}", d.savePluginConfig)
 	router.With(d.requireAdmin).Delete("/plugin/{plugin_id}", d.uninstallPlugin)
-	router.Get("/plugin/dashboard/{plugin_id}", refusal("插件看板需要 Python 运行时：本项目没有插件页面渲染能力"))
-	router.Get("/plugin/dashboard/{plugin_id}/{key}", refusal("插件看板需要 Python 运行时：本项目没有插件页面渲染能力"))
+	router.With(d.requireAdmin).Get("/plugin/dashboard/{plugin_id}", d.pluginDashboard)
+	router.With(d.requireAdmin).Get("/plugin/dashboard/{plugin_id}/{key}", d.pluginDashboard)
 	router.Get("/plugin/file/{plugin_id}/*", refusal("插件静态文件需要 Python 运行时：本项目没有插件包"))
 	// 前端取插件静态文件时也可能不带路径段（`/plugin/file/{id}?path=...`）：
 	// 只有通配路由时这里会落到 404「接口不存在」，与「明确拒绝」不是一回事。
@@ -116,7 +116,10 @@ func (d Dependencies) registerProtectedCompatibility(router chi.Router) {
 	router.With(d.requireAdmin).Get("/plugin/form/{plugin_id}", d.pluginForm)
 	router.Get("/plugin/history/{plugin_id}", refusal("插件版本历史来自远端仓库：本项目不跟踪插件包版本"))
 	router.With(d.requireAdmin).Get("/plugin/install/{plugin_id}", d.installPlugin)
-	router.Get("/plugin/page/{plugin_id}", refusal("插件页面需要 Python/Vue 渲染运行时：本项目不执行插件前端"))
+	router.With(d.requireAdmin).Get("/plugin/page/{plugin_id}", d.pluginPage)
+	router.With(d.requireAdmin).Get("/plugin/data/{plugin_id}", d.pluginData)
+	router.With(d.requireAdmin).Delete("/plugin/data/{plugin_id}", d.deletePluginData)
+	router.With(d.requireAdmin).HandleFunc("/plugin/api/{plugin_id}/{endpoint}", d.invokePluginAPI)
 	router.Get("/plugin/rating", refusal("插件评分依赖插件中心：本项目不连接远端插件库"))
 	router.Get("/plugin/rating/{plugin_id}", refusal("插件评分依赖插件中心：本项目不连接远端插件库"))
 	router.Post("/plugin/rating/{plugin_id}", refusal("插件评分依赖插件中心：本项目不连接远端插件库"))
@@ -165,20 +168,6 @@ func (d Dependencies) registerProtectedCompatibility(router chi.Router) {
 	router.Post("/message/agent/mcp/servers/test", refusal("未启用 AI Agent，无法提供该接口"))
 	router.Post("/message/agent/stream", refusal("未启用 AI Agent，无法提供该接口"))
 	router.Post("/message/agent/upload", refusal("未启用 AI Agent，无法提供该接口"))
-	router.Get("/workflow/actions", refusal("插件工作流未接入，无法执行该操作"))
-	router.Get("/workflow/plugin/actions", refusal("插件工作流未接入，无法执行该操作"))
-	router.Get("/workflow/shares", refusal("插件工作流未接入，无法执行该操作"))
-	router.Post("/workflow/", refusal("插件工作流未接入，无法执行该操作"))
-	router.Get("/workflow/{workflow_id}", refusal("插件工作流未接入，无法执行该操作"))
-	router.Put("/workflow/{workflow_id}", refusal("插件工作流未接入，无法执行该操作"))
-	router.Delete("/workflow/{workflow_id}", refusal("插件工作流未接入，无法执行该操作"))
-	router.Post("/workflow/{workflow_id}/run", refusal("插件工作流未接入，无法执行该操作"))
-	router.Post("/workflow/{workflow_id}/start", refusal("插件工作流未接入，无法执行该操作"))
-	router.Post("/workflow/{workflow_id}/pause", refusal("插件工作流未接入，无法执行该操作"))
-	router.Post("/workflow/{workflow_id}/reset", refusal("插件工作流未接入，无法执行该操作"))
-	router.Post("/workflow/fork", refusal("插件工作流未接入，无法执行该操作"))
-	router.Post("/workflow/share", refusal("插件工作流未接入，无法执行该操作"))
-	router.Delete("/workflow/share/{share_id}", refusal("插件工作流未接入，无法执行该操作"))
 	router.Get("/tmdb/collection/{collection_id}", d.tmdbCollection)
 	router.Get("/tmdb/credits/{tmdbid}/{type_name}", d.tmdbCredits)
 	router.Get("/tmdb/person/{person_id}", d.tmdbPerson)

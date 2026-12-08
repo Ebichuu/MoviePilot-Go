@@ -43,8 +43,8 @@ func pluginView(snapshot pluginengine.Plugin) map[string]any {
 		"auth_level":           snapshot.Level,
 		"installed":            snapshot.Installed,
 		"state":                snapshot.Enabled,
-		// 内置插件不跟随远端仓库：既没有可更新版本，也没有可渲染的页面。
-		"has_page":                  false,
+		// 内置 Go 原生插件可提供 Vuetify 详情页与仪表板，但不跟踪远端 Python 插件仓库更新。
+		"has_page":                  snapshot.HasPage,
 		"has_update":                false,
 		"system_version_compatible": true,
 		"system_version_message":    "",
@@ -209,17 +209,19 @@ func (d Dependencies) uninstallPlugin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, Response{Success: true, Message: "插件已卸载"})
 }
 
-// resetPlugin 对应 V2 `GET /plugin/reset/{plugin_id}`：把配置恢复成清单默认值。
+// resetPlugin 对应 V2 `GET /plugin/reset/{plugin_id}`：把配置恢复成清单默认值并清空插件数据。
 // 用「空配置更新」实现：缺省项取默认值，没有默认值的可选项被丢弃。
 func (d Dependencies) resetPlugin(w http.ResponseWriter, r *http.Request) {
 	registry, ok := d.pluginRegistry(w)
 	if !ok {
 		return
 	}
-	if err := registry.UpdateConfig(r.Context(), pluginID(r), map[string]any{}); err != nil {
+	id := pluginID(r)
+	if err := registry.UpdateConfig(r.Context(), id, map[string]any{}); err != nil {
 		pluginFailure(w, err)
 		return
 	}
+	_ = registry.ClearData(r.Context(), id)
 	writeJSON(w, http.StatusOK, Response{Success: true, Message: "插件配置已重置"})
 }
 
@@ -378,4 +380,137 @@ func (d Dependencies) runPluginAction(w http.ResponseWriter, r *http.Request) {
 		"message": result.Message,
 		"details": result.Details,
 	})
+}
+
+// pluginDashboardMeta 对应 V2 `GET /plugin/dashboard/meta`：返回所有已启用插件的仪表板元信息数组。
+func (d Dependencies) pluginDashboardMeta(w http.ResponseWriter, _ *http.Request) {
+	if d.Plugins == nil {
+		writeJSON(w, http.StatusOK, []any{})
+		return
+	}
+	meta := d.Plugins.DashboardMeta()
+	if meta == nil {
+		meta = []pluginengine.DashboardMeta{}
+	}
+	writeJSON(w, http.StatusOK, meta)
+}
+
+// pluginDashboard 对应 V2 `GET /plugin/dashboard/{plugin_id}` 与 `GET /plugin/dashboard/{plugin_id}/{key}`。
+func (d Dependencies) pluginDashboard(w http.ResponseWriter, r *http.Request) {
+	if d.Plugins == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "插件体系未启用"})
+		return
+	}
+	id := pluginID(r)
+	key := strings.TrimSpace(chi.URLParam(r, "key"))
+	widget, err := d.Plugins.Dashboard(r.Context(), id, key, r.UserAgent())
+	if err != nil {
+		switch {
+		case errors.Is(err, pluginengine.ErrPluginNotFound),
+			errors.Is(err, pluginengine.ErrPluginNotInstalled),
+			errors.Is(err, pluginengine.ErrPluginDisabled),
+			errors.Is(err, pluginengine.ErrDashboardNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]any{"detail": err.Error()})
+		default:
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": err.Error()})
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, widget)
+}
+
+// pluginPage 对应 V2 `GET /plugin/page/{plugin_id}`：返回 Vuetify 渲染模式与组件树。
+func (d Dependencies) pluginPage(w http.ResponseWriter, r *http.Request) {
+	if d.Plugins == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "插件体系未启用"})
+		return
+	}
+	elements, err := d.Plugins.Page(r.Context(), pluginID(r))
+	if err != nil {
+		switch {
+		case errors.Is(err, pluginengine.ErrPluginNotFound),
+			errors.Is(err, pluginengine.ErrPluginNotInstalled),
+			errors.Is(err, pluginengine.ErrPluginDisabled),
+			errors.Is(err, pluginengine.ErrPageNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]any{"detail": err.Error()})
+		default:
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": err.Error()})
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"render_mode": "vuetify",
+		"page":        elements,
+	})
+}
+
+// pluginData 对应 Go 原生插件数据查询 `GET /plugin/data/{plugin_id}`。
+func (d Dependencies) pluginData(w http.ResponseWriter, r *http.Request) {
+	registry, ok := d.pluginRegistry(w)
+	if !ok {
+		return
+	}
+	data, err := registry.ListData(r.Context(), pluginID(r))
+	if err != nil {
+		pluginFailure(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"data":    data,
+	})
+}
+
+// deletePluginData 对应 Go 原生插件数据清理 `DELETE /plugin/data/{plugin_id}`。
+func (d Dependencies) deletePluginData(w http.ResponseWriter, r *http.Request) {
+	registry, ok := d.pluginRegistry(w)
+	if !ok {
+		return
+	}
+	if err := registry.ClearData(r.Context(), pluginID(r)); err != nil {
+		pluginFailure(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, Response{Success: true, Message: "插件数据已清空"})
+}
+
+// invokePluginAPI 将 `/plugin/api/{plugin_id}/{endpoint}` 分派给 Go 原生插件声明的自定义接口。
+func (d Dependencies) invokePluginAPI(w http.ResponseWriter, r *http.Request) {
+	registry, ok := d.pluginRegistry(w)
+	if !ok {
+		return
+	}
+	id := pluginID(r)
+	endpoint := strings.TrimSpace(chi.URLParam(r, "endpoint"))
+	query := make(map[string]string, len(r.URL.Query()))
+	for key, values := range r.URL.Query() {
+		if len(values) > 0 {
+			query[key] = values[0]
+		}
+	}
+	var body map[string]any
+	if r.Body != nil && r.ContentLength != 0 && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if err := decodePluginBody(r, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, Response{Success: false, Message: "参数错误：" + err.Error()})
+			return
+		}
+	}
+	resp, err := registry.InvokeAPI(r.Context(), id, r.Method, endpoint, query, body)
+	if err != nil {
+		switch {
+		case errors.Is(err, pluginengine.ErrPluginNotFound),
+			errors.Is(err, pluginengine.ErrPluginNotInstalled),
+			errors.Is(err, pluginengine.ErrPluginDisabled),
+			errors.Is(err, pluginengine.ErrAPINotFound):
+			writeJSON(w, http.StatusNotFound, Response{Success: false, Message: err.Error()})
+		default:
+			writeJSON(w, http.StatusInternalServerError, Response{Success: false, Message: err.Error()})
+		}
+		return
+	}
+	statusCode := resp.Status
+	if statusCode <= 0 {
+		statusCode = http.StatusOK
+	}
+	writeJSON(w, statusCode, resp.Data)
 }
