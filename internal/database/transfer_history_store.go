@@ -138,7 +138,7 @@ func (s *Store) ListTransferHistoryFiltered(ctx context.Context, filter Transfer
 				f.mode,
 				TRUE AS failed,
 				f.last_error AS err_msg,
-				COALESCE(f.completed_at, f.updated_at, f.created_at) AS created_at
+				COALESCE(f.completed_at, f.updated_at) AS created_at
 			FROM organization_files AS f
 			WHERE $2::bool
 			  AND f.state IN ('failed', 'terminal_failed')
