@@ -76,5 +76,14 @@ func (d Dependencies) publicSetting(w http.ResponseWriter, r *http.Request) {
 			value = nil
 		}
 	}
+	if key == "Storages" && value == nil && d.Storage != nil {
+		value = defaultStoragesSettingValue()
+	}
 	writeSuccess(w, map[string]any{"value": value})
+}
+
+func defaultStoragesSettingValue() []map[string]any {
+	return []map[string]any{
+		{"type": "local", "name": "本地", "config": map[string]any{}},
+	}
 }

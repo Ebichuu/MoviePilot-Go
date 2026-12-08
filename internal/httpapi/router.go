@@ -425,14 +425,19 @@ func (d Dependencies) getSetting(w http.ResponseWriter, r *http.Request) {
 		d.getMediaServersSetting(w, r)
 		return
 	}
+	key := chi.URLParam(r, "key")
 	var value any
-	found, err := d.Store.GetSetting(r.Context(), chi.URLParam(r, "key"), &value)
+	found, err := d.Store.GetSetting(r.Context(), key, &value)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "读取系统设置失败")
 		return
 	}
 	if !found {
 		value = nil
+	}
+	if key == "Storages" && value == nil && d.Storage != nil {
+		writeSuccess(w, map[string]any{"value": defaultStoragesSettingValue()})
+		return
 	}
 	writeSuccess(w, value)
 }

@@ -37,7 +37,7 @@ func pluginView(snapshot pluginengine.Plugin) map[string]any {
 		"plugin_version":       snapshot.Version,
 		"plugin_label":         snapshot.Label,
 		"plugin_author":        snapshot.Author,
-		"author_url":           "",
+		"author_url":           snapshot.AuthorURL,
 		"plugin_config_prefix": snapshot.ID,
 		"plugin_order":         0,
 		"auth_level":           snapshot.Level,

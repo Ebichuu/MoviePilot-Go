@@ -43,6 +43,7 @@ type Plugin struct {
 	ID           string
 	Name         string
 	Author       string
+	AuthorURL    string
 	Version      string
 	Label        string
 	Icon         string
@@ -140,6 +141,7 @@ func (r *record) plugin() Plugin {
 		ID:              r.manifest.ID,
 		Name:            r.manifest.Name,
 		Author:          r.manifest.Author,
+		AuthorURL:       r.manifest.AuthorURL,
 		Version:         r.manifest.Version,
 		Label:           r.manifest.Label,
 		Icon:            r.manifest.Icon,

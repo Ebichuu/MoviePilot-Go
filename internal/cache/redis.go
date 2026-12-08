@@ -62,6 +62,9 @@ func (r *Redis) Ping(ctx context.Context) error {
 
 // GetJSON 将缓存 JSON 解码到目标对象；缓存不存在时返回 false。
 func (r *Redis) GetJSON(ctx context.Context, key string, target any) (bool, error) {
+	if r == nil || r.client == nil {
+		return false, nil
+	}
 	value, err := r.client.Get(ctx, namespaced(key)).Bytes()
 	if errors.Is(err, redis.Nil) {
 		return false, nil
@@ -82,6 +85,9 @@ func (r *Redis) GetJSON(ctx context.Context, key string, target any) (bool, erro
 
 // SetJSON 写入带强制 TTL 和抖动的 JSON 缓存。
 func (r *Redis) SetJSON(ctx context.Context, key string, value any, ttl time.Duration) error {
+	if r == nil || r.client == nil {
+		return nil
+	}
 	if ttl <= 0 {
 		return errors.New("缓存 TTL 必须为正数")
 	}
@@ -97,7 +103,7 @@ func (r *Redis) SetJSON(ctx context.Context, key string, value any, ttl time.Dur
 
 // Delete 删除指定缓存键，不提供全库清空能力。
 func (r *Redis) Delete(ctx context.Context, keys ...string) error {
-	if len(keys) == 0 {
+	if r == nil || r.client == nil || len(keys) == 0 {
 		return nil
 	}
 	qualified := make([]string, 0, len(keys))

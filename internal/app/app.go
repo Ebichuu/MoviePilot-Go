@@ -116,7 +116,11 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	if err := metadataHTTP.SetProxy(cfg.ProxyHost); err != nil {
 		return fmt.Errorf("初始化元数据代理: %w", err)
 	}
-	metadataCoordinator, err := newMetadataCoordinator(cfg, metadataHTTP, redisCache)
+	var metadataCache metadata.JSONCache
+	if redisCache != nil {
+		metadataCache = redisCache
+	}
+	metadataCoordinator, err := newMetadataCoordinator(cfg, metadataHTTP, metadataCache)
 	if err != nil {
 		return fmt.Errorf("初始化元数据协调器: %w", err)
 	}

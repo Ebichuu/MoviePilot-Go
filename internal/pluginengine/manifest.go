@@ -55,6 +55,7 @@ type Manifest struct {
 	ID          string
 	Name        string
 	Author      string
+	AuthorURL   string
 	Version     string
 	Level       int
 	Description string
