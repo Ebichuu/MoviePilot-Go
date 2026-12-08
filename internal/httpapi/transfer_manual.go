@@ -191,6 +191,19 @@ func (d Dependencies) manualTransfer(w http.ResponseWriter, r *http.Request) {
 			refreshed = true
 		}
 	}
+	if d.PublishEvent != nil {
+		claims, _ := claimsFromContext(r.Context())
+		d.PublishEvent("organization.completed", claims.Username, map[string]any{
+			"source":         "manual_transfer",
+			"source_path":    source,
+			"target_path":    target,
+			"storage":        storageName,
+			"target_storage": targetStorage,
+			"mode":           modeStr,
+			"scraped":        scraped,
+			"refreshed":      refreshed,
+		})
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,

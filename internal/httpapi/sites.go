@@ -141,6 +141,11 @@ func (d Dependencies) createSite(w http.ResponseWriter, r *http.Request) {
 		writeSiteReloadFailure(w, id)
 		return
 	}
+	if d.Scheduler != nil {
+		if _, err := d.Scheduler.RunScheduler(r.Context(), "site_userdata"); err != nil && d.Logger != nil {
+			d.Logger.Warn("新增站点后触发站点数据刷新失败", "site_id", id, "error", err)
+		}
+	}
 	writeSuccess(w, map[string]any{"id": id})
 }
 

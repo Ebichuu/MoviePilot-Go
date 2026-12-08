@@ -111,6 +111,10 @@ type Dependencies struct {
 	Plugins *pluginengine.Registry
 	// Workflows 对应 V2 16 条 `/api/v1/workflow/*` 工作流管理与执行链路。
 	Workflows WorkflowService
+	// SearchSubscriptionByID 在后台执行单条订阅的精准搜索与下载提交（对齐 V2 `GET /subscribe/search/{id}`）。
+	SearchSubscriptionByID func(ctx context.Context, username string, id int64) error
+	// PublishEvent 将 HTTP 边界产生的业务事件广播到事件总线（驱动工作流与插件）。
+	PublishEvent func(eventType, username string, payload map[string]any)
 }
 
 // ScheduleInfo 对应 V2 `schemas.ScheduleInfo`（仪表盘后台服务列表项）。
@@ -834,6 +838,11 @@ func (d Dependencies) createSubscription(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "创建订阅失败")
 		return
+	}
+	if state == subscription.PendingSearch && d.Scheduler != nil {
+		if _, err := d.Scheduler.RunScheduler(r.Context(), "subscribe_search"); err != nil && d.Logger != nil {
+			d.Logger.Warn("新增订阅后触发精准搜索入队失败", "subscription_id", id, "error", err)
+		}
 	}
 	writeSuccess(w, map[string]any{"id": id})
 }

@@ -374,10 +374,24 @@ func (d Dependencies) checkSubscribeShare(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": subscribeShareV2(share)})
 }
 
-// refreshSubscribeShare 对应 V2 `GET /subscribe/refresh`，重新读取分享最新状态。
+// refreshSubscribeShare 对应 V2 `GET /subscribe/refresh`：
+// 携带 share_id 时返回该分享最新状态；未携带 share_id 且装配了调度器时，对齐 V2 触发全量订阅刷新（RSS 扫描）。
 func (d Dependencies) refreshSubscribeShare(w http.ResponseWriter, r *http.Request) {
 	shareID := readShareID(r)
 	if shareID <= 0 {
+		if d.Scheduler != nil {
+			claims, ok := claimsFromContext(r.Context())
+			if ok && !claims.SuperUser {
+				writeJSON(w, http.StatusOK, Response{Success: false, Message: "订阅不存在"})
+				return
+			}
+			if _, err := d.Scheduler.RunScheduler(r.Context(), "subscribe_refresh"); err != nil {
+				writeJSON(w, http.StatusOK, Response{Success: false, Message: "刷新订阅失败：" + err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, Response{Success: true, Message: "已触发订阅刷新"})
+			return
+		}
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "share_id 无效"})
 		return
 	}

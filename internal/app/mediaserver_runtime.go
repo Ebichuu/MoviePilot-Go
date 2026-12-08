@@ -539,7 +539,7 @@ func (r *mediaServerRuntime) entriesSnapshot(selector string) []*mediaServerEntr
 	defer r.mu.RUnlock()
 	result := make([]*mediaServerEntry, 0, len(r.entries))
 	for _, entry := range r.entries {
-		if entry == nil || entry.client == nil {
+		if !entry.hasClient() {
 			continue
 		}
 		if selector != "" && selector != entry.setting.ID && !strings.EqualFold(selector, entry.setting.Name) {
@@ -662,7 +662,7 @@ func (r *mediaServerRuntime) EnabledServerNames() []string {
 	return names
 }
 
-// RefreshAllMediaServers 通知所有已启用的媒体服务器（Emby/Jellyfin）执行全库刷新。
+// RefreshAllMediaServers 通知所有已启用的媒体服务器（含 Emby/Jellyfin/Plex 与飞牛/绿联/极空间）执行全库刷新。
 func (r *mediaServerRuntime) RefreshAllMediaServers(ctx context.Context) error {
 	if r == nil {
 		return nil
@@ -670,11 +670,26 @@ func (r *mediaServerRuntime) RefreshAllMediaServers(ctx context.Context) error {
 	entries := r.entriesSnapshot("")
 	var errs []error
 	for _, entry := range entries {
-		if entry == nil || entry.client == nil {
+		if entry == nil {
 			continue
 		}
-		if err := entry.client.RefreshAll(ctx); err != nil {
-			errs = append(errs, err)
+		switch {
+		case entry.client != nil:
+			if err := entry.client.RefreshAll(ctx); err != nil {
+				errs = append(errs, err)
+			}
+		case entry.trime != nil:
+			if err := entry.trime.RefreshAll(ctx); err != nil {
+				errs = append(errs, err)
+			}
+		case entry.ugreen != nil:
+			if err := entry.ugreen.RefreshAll(ctx); err != nil {
+				errs = append(errs, err)
+			}
+		case entry.zspace != nil:
+			if err := entry.zspace.RefreshAll(ctx); err != nil {
+				errs = append(errs, err)
+			}
 		}
 	}
 	return errors.Join(errs...)

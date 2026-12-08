@@ -68,6 +68,18 @@ func (d Dependencies) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			notified = true
 		}
 	}
+	if d.PublishEvent != nil {
+		d.PublishEvent("webhook.message", event.Username, map[string]any{
+			"source":      event.Source,
+			"event":       event.Event,
+			"title":       event.Title,
+			"text":        event.Text,
+			"item_name":   event.ItemName,
+			"item_type":   event.ItemType,
+			"username":    event.Username,
+			"server_name": event.ServerName,
+		})
+	}
 
 	writeJSON(w, http.StatusOK, Response{
 		Success: true,

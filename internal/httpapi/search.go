@@ -24,11 +24,8 @@ func (d Dependencies) searchTitleStream(w http.ResponseWriter, r *http.Request) 
 }
 
 func (d Dependencies) searchMediaStream(w http.ResponseWriter, r *http.Request) {
-	keyword := strings.TrimSpace(r.URL.Query().Get("title"))
-	if keyword == "" {
-		keyword = strings.TrimSpace(chi.URLParam(r, "mediaid"))
-	}
-	d.streamSearch(w, r, keyword)
+	keyword, target := d.resolveSearchMediaTarget(r)
+	d.streamSearchWithTarget(w, r, keyword, target)
 }
 
 func (d Dependencies) searchTitle(w http.ResponseWriter, r *http.Request) {
@@ -36,11 +33,136 @@ func (d Dependencies) searchTitle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d Dependencies) searchMedia(w http.ResponseWriter, r *http.Request) {
-	keyword := strings.TrimSpace(r.URL.Query().Get("title"))
-	if keyword == "" {
-		keyword = strings.TrimSpace(chi.URLParam(r, "mediaid"))
+	keyword, target := d.resolveSearchMediaTarget(r)
+	d.searchJSONWithTarget(w, r, keyword, target)
+}
+
+type searchMediaTarget struct {
+	mediaInfo map[string]any
+	names     []string
+	year      string
+}
+
+func (d Dependencies) resolveSearchMediaTarget(r *http.Request) (string, *searchMediaTarget) {
+	query := r.URL.Query()
+	keyword := strings.TrimSpace(query.Get("title"))
+	year := strings.TrimSpace(query.Get("year"))
+	mtypeRaw := strings.TrimSpace(query.Get("mtype"))
+	season, _ := strconv.Atoi(strings.TrimSpace(query.Get("season")))
+	mediaKey := strings.TrimSpace(mediaKeyParam(r, "mediaid"))
+
+	var target *searchMediaTarget
+	if d.Metadata != nil && mediaKey != "" {
+		if source, id, ok := splitMediaKey(mediaKey); ok {
+			var parsedType media.MediaType
+			switch strings.ToLower(mtypeRaw) {
+			case "movie", "电影":
+				parsedType = media.TypeMovie
+			case "tv", "电视剧":
+				parsedType = media.TypeTV
+			}
+			lookupCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			item, err := d.Metadata.Detail(lookupCtx, source, typedMetadataID(source, id, parsedType))
+			cancel()
+			if err == nil && strings.TrimSpace(item.Title) != "" {
+				if keyword == "" {
+					keyword = strings.TrimSpace(item.Title)
+				}
+				if year == "" && item.Year > 0 {
+					year = strconv.Itoa(item.Year)
+				}
+				rawNames := append([]string{keyword, item.Title, item.OriginalTitle}, item.Aliases...)
+				names := collectSearchTargetNames(rawNames...)
+				target = &searchMediaTarget{
+					mediaInfo: v2MediaInfo(item, season),
+					names:     names,
+					year:      year,
+				}
+			}
+		}
 	}
-	d.searchJSON(w, r, keyword)
+	if keyword == "" {
+		keyword = mediaKey
+	}
+	if target == nil && strings.TrimSpace(query.Get("title")) != "" {
+		info := v2MediaInfoDefaults()
+		info["title"] = keyword
+		if year != "" {
+			info["year"] = year
+		}
+		if mtypeRaw != "" {
+			info["type"] = mtypeRaw
+		}
+		if mediaKey != "" {
+			info["mediaid_prefix"], info["media_id"], _ = splitMediaKey(mediaKey)
+		}
+		target = &searchMediaTarget{
+			mediaInfo: info,
+			names:     collectSearchTargetNames(keyword),
+			year:      year,
+		}
+	}
+	return keyword, target
+}
+
+func collectSearchTargetNames(values ...string) []string {
+	seen := make(map[string]struct{}, len(values))
+	out := make([]string, 0, len(values))
+	for _, raw := range values {
+		norm := normalizeSearchMatchText(raw)
+		if norm == "" {
+			continue
+		}
+		if _, exists := seen[norm]; exists {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	return out
+}
+
+func normalizeSearchMatchText(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(value))
+	for _, r := range value {
+		switch r {
+		case ' ', '.', '-', '_', ':', '：', '/', '\\', '(', ')', '[', ']', '【', '】', '·', ',', '，', '!', '！', '?', '？', '\'', '"':
+			continue
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func (t *searchMediaTarget) matches(parsed media.ParseResult, rawTitle, description string) bool {
+	if t == nil || len(t.names) == 0 {
+		return false
+	}
+	if t.year != "" && parsed.Year != "" && parsed.Year != t.year {
+		return false
+	}
+	haystacks := []string{
+		normalizeSearchMatchText(parsed.Name()),
+		normalizeSearchMatchText(rawTitle),
+		normalizeSearchMatchText(description),
+	}
+	for _, name := range t.names {
+		if len(name) < 2 {
+			continue
+		}
+		for _, hay := range haystacks {
+			if hay != "" && (hay == name || strings.Contains(hay, name)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (d Dependencies) resolveResourceDownload(w http.ResponseWriter, r *http.Request) {
@@ -100,6 +222,10 @@ func (d Dependencies) resolveResourceDownload(w http.ResponseWriter, r *http.Req
 }
 
 func (d Dependencies) streamSearch(w http.ResponseWriter, r *http.Request, keyword string) {
+	d.streamSearchWithTarget(w, r, keyword, nil)
+}
+
+func (d Dependencies) streamSearchWithTarget(w http.ResponseWriter, r *http.Request, keyword string, target *searchMediaTarget) {
 	adapters, err := selectSearchAdapters(d.adapters(), r.URL.Query().Get("sites"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -143,7 +269,7 @@ func (d Dependencies) streamSearch(w http.ResponseWriter, r *http.Request, keywo
 			return
 		}
 		finished++
-		items := searchContexts(event.Resources, d.Config.Location)
+		items := searchContextsWithTarget(event.Resources, d.Config.Location, target)
 		totalItems += len(items)
 		if len(items) == 0 {
 			payload := searchAppendEvent(event.Site, nil, finished, len(adapters), totalItems)
@@ -172,6 +298,10 @@ func (d Dependencies) streamSearch(w http.ResponseWriter, r *http.Request, keywo
 }
 
 func (d Dependencies) searchJSON(w http.ResponseWriter, r *http.Request, keyword string) {
+	d.searchJSONWithTarget(w, r, keyword, nil)
+}
+
+func (d Dependencies) searchJSONWithTarget(w http.ResponseWriter, r *http.Request, keyword string, target *searchMediaTarget) {
 	adapters, err := selectSearchAdapters(d.adapters(), r.URL.Query().Get("sites"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -192,7 +322,7 @@ func (d Dependencies) searchJSON(w http.ResponseWriter, r *http.Request, keyword
 		writeError(w, http.StatusOK, "未搜索到任何资源")
 		return
 	}
-	writeSuccess(w, searchContexts(resources, d.Config.Location))
+	writeSuccess(w, searchContextsWithTarget(resources, d.Config.Location, target))
 }
 
 func (d Dependencies) adapters() []indexer.Adapter {
@@ -236,9 +366,23 @@ func parseSearchPage(value string) int {
 }
 
 func searchContexts(resources []indexer.Resource, location *time.Location) []map[string]any {
+	return searchContextsWithTarget(resources, location, nil)
+}
+
+func searchContextsWithTarget(resources []indexer.Resource, location *time.Location, target *searchMediaTarget) []map[string]any {
 	items := make([]map[string]any, 0, len(resources))
 	for _, resource := range resources {
 		parsed := media.Parse(resource.Title, media.Options{})
+		var mediaInfo any
+		matchSource := "unknown"
+		recognized := false
+		isTarget := false
+		if target != nil && target.matches(parsed, resource.Title, resource.Description) {
+			mediaInfo = target.mediaInfo
+			matchSource = "title"
+			recognized = true
+			isTarget = true
+		}
 		items = append(items, map[string]any{
 			"meta_info": parsed,
 			"torrent_info": map[string]any{
@@ -252,8 +396,8 @@ func searchContexts(resources []indexer.Resource, location *time.Location) []map
 				"freedate": publishedDate(resource.FreeDate, location), "freedate_diff": freedateDiff(resource.FreeDate, location), "volume_factor": volumeFactor(resource), "hit_and_run": resource.HitAndRun,
 				"downloadvolumefactor": resource.DownloadVolumeFactor, "uploadvolumefactor": resource.UploadVolumeFactor,
 			},
-			"media_info": nil, "resource_source": "search", "match_source": "unknown",
-			"candidate_recognized": false, "media_info_is_target": false,
+			"media_info": mediaInfo, "resource_source": "search", "match_source": matchSource,
+			"candidate_recognized": recognized, "media_info_is_target": isTarget,
 		})
 	}
 	return items

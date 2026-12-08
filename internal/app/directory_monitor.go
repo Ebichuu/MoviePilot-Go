@@ -8,13 +8,16 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
+	"github.com/moviepilot-go/moviepilot-go/internal/events"
 	"github.com/moviepilot-go/moviepilot-go/internal/httpapi"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
+	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	"github.com/moviepilot-go/moviepilot-go/internal/organizer"
 )
@@ -44,12 +47,32 @@ type directoryMonitor struct {
 	logger      *slog.Logger
 	interval    time.Duration
 	stability   time.Duration
+	recognizer  *metadata.Coordinator
+	scraper     httpapi.ManualScraper
+	refresher   httpapi.MediaServerRefresher
+	eventBus    *events.Bus
 
 	mu        sync.Mutex
 	startedAt time.Time
 	scanning  bool
 	processed map[string]processedFileStamp
 	triggerCh chan struct{}
+}
+
+// SetPostHooks 注入目录监控整理完成后的可选闭环钩子（刮削、媒体库刷新、事件发布）。
+func (m *directoryMonitor) SetPostHooks(
+	recognizer *metadata.Coordinator,
+	scraper httpapi.ManualScraper,
+	refresher httpapi.MediaServerRefresher,
+	eventBus *events.Bus,
+) {
+	if m == nil {
+		return
+	}
+	m.recognizer = recognizer
+	m.scraper = scraper
+	m.refresher = refresher
+	m.eventBus = eventBus
 }
 
 func newDirectoryMonitor(
@@ -346,8 +369,97 @@ func (m *directoryMonitor) organizeMonitoredFile(
 	if err := m.store.RecordManualOrganizationWithMode(ctx, sourcePath, targetPath, string(mode)); err != nil {
 		m.logger.Warn("目录监控记录整理成功历史失败", "source", sourcePath, "target", targetPath, "error", err)
 	}
-	m.logger.Info("目录监控整理完成", "source", sourcePath, "target", targetPath, "mode", string(mode))
+	scraped := m.scrapeMonitoredFile(ctx, dir, parsed, targetPath)
+	refreshed := false
+	if m.refresher != nil {
+		if err := m.refresher.RefreshAllMediaServers(ctx); err != nil {
+			m.logger.Warn("目录监控整理后刷新媒体服务器失败", "target", targetPath, "error", err)
+		} else {
+			refreshed = true
+		}
+	}
+	if m.eventBus != nil {
+		m.eventBus.Publish(events.Event{
+			Type: events.TypeOrganizationCompleted,
+			Payload: map[string]any{
+				"source":      "directory_monitor",
+				"source_path": sourcePath,
+				"target_path": targetPath,
+				"mode":        string(mode),
+				"media_type":  mediaType,
+				"scraped":     scraped,
+				"refreshed":   refreshed,
+			},
+		})
+	}
+	m.logger.Info("目录监控整理完成", "source", sourcePath, "target", targetPath, "mode", string(mode), "scraped", scraped, "refreshed", refreshed)
 	return nil
+}
+
+func (m *directoryMonitor) scrapeMonitoredFile(
+	ctx context.Context,
+	dir downloadconfig.Directory,
+	parsed media.ParseResult,
+	targetPath string,
+) bool {
+	if m == nil || m.scraper == nil || m.recognizer == nil || dir.Scraping == nil || !*dir.Scraping {
+		return false
+	}
+	keyword := strings.TrimSpace(parsed.Name())
+	if keyword == "" {
+		return false
+	}
+	yearInt, _ := strconv.Atoi(strings.TrimSpace(parsed.Year))
+	results, err := m.recognizer.Search(ctx, metadata.Query{
+		Keyword: keyword,
+		Year:    yearInt,
+		Source:  "themoviedb",
+	})
+	if err != nil {
+		return false
+	}
+	tmdbID := 0
+	isTV := parsed.Type == media.TypeTV
+	for _, match := range results.Matches {
+		item := match.Media
+		if !strings.EqualFold(item.Source, "themoviedb") {
+			continue
+		}
+		if id, convErr := strconv.Atoi(strings.TrimSpace(item.ID)); convErr == nil && id > 0 {
+			tmdbID = id
+			if strings.EqualFold(item.Type, "tv") || item.Type == "电视剧" {
+				isTV = true
+			}
+			break
+		}
+	}
+	if tmdbID <= 0 {
+		return false
+	}
+	if isTV {
+		if err := m.scraper.ScrapeTVShowNFO(ctx, tmdbID, targetPath); err != nil {
+			m.logger.Warn("目录监控剧集 NFO 刮削失败", "target", targetPath, "error", err)
+		}
+		if err := m.scraper.ScrapeTVShowImages(ctx, tmdbID, targetPath); err != nil {
+			m.logger.Warn("目录监控剧集图片刮削失败", "target", targetPath, "error", err)
+		}
+		if parsed.BeginSeason > 0 && parsed.BeginEpisode > 0 {
+			if err := m.scraper.ScrapeEpisodeNFO(ctx, tmdbID, parsed.BeginSeason, parsed.BeginEpisode, targetPath); err != nil {
+				m.logger.Warn("目录监控单集 NFO 刮削失败", "target", targetPath, "error", err)
+			}
+			if err := m.scraper.ScrapeEpisodeImages(ctx, tmdbID, parsed.BeginSeason, parsed.BeginEpisode, targetPath); err != nil {
+				m.logger.Warn("目录监控单集图片刮削失败", "target", targetPath, "error", err)
+			}
+		}
+		return true
+	}
+	if err := m.scraper.ScrapeMovieNFO(ctx, tmdbID, targetPath); err != nil {
+		m.logger.Warn("目录监控电影 NFO 刮削失败", "target", targetPath, "error", err)
+	}
+	if err := m.scraper.ScrapeMovieImages(ctx, tmdbID, targetPath); err != nil {
+		m.logger.Warn("目录监控电影图片刮削失败", "target", targetPath, "error", err)
+	}
+	return true
 }
 
 func isDirectoryMonitorEnabled(dir downloadconfig.Directory) bool {

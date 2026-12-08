@@ -203,6 +203,25 @@ func NewHandler(
 	}, nil
 }
 
+// SearchSubscriptionByID executes a manual single-subscription search (matching V2
+// GET /subscribe/search/{subscribe_id}) for an active subscription owned by username.
+func (h *Handler) SearchSubscriptionByID(ctx context.Context, username string, id int64) error {
+	if ctx == nil || h == nil || h.store == nil || h.searcher == nil || h.adapters == nil || h.submission == nil {
+		return ErrInvalidHandler
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(username) == "" || id <= 0 {
+		return ErrSubscriptionConfiguration
+	}
+	target, err := h.store.GetActiveSubscription(ctx, username, id)
+	if err != nil {
+		return stableContextError(ctx, err, ErrSubscriptionSearchStorage)
+	}
+	return h.handleTarget(ctx, target)
+}
+
 // HandleSubscriptionSearch processes a fixed database snapshot with bounded
 // keyset pages. A target that was paused, deleted, or handled concurrently is
 // skipped through its owner-scoped CAS.
