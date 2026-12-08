@@ -409,10 +409,26 @@ func (d Dependencies) currentUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, user)
 }
 
-func (d Dependencies) systemGlobal(w http.ResponseWriter, _ *http.Request) {
+func (d Dependencies) systemGlobal(w http.ResponseWriter, r *http.Request) {
 	tmdbImageDomain := strings.TrimSpace(d.Config.TMDBImageDomain)
 	if tmdbImageDomain == "" {
 		tmdbImageDomain = "image.tmdb.org"
+	}
+	advancedMode := true
+	globalImageCache := false
+	if d.Store != nil {
+		var savedAdv any
+		if found, err := d.Store.GetSetting(r.Context(), "ADVANCED_MODE", &savedAdv); err == nil && found {
+			if b, ok := savedAdv.(bool); ok {
+				advancedMode = b
+			}
+		}
+		var savedImgCache any
+		if found, err := d.Store.GetSetting(r.Context(), "GLOBAL_IMAGE_CACHE", &savedImgCache); err == nil && found {
+			if b, ok := savedImgCache.(bool); ok {
+				globalImageCache = b
+			}
+		}
 	}
 	writeSuccess(w, map[string]any{
 		"APP_VERSION":        backendVersion,
@@ -421,8 +437,8 @@ func (d Dependencies) systemGlobal(w http.ResponseWriter, _ *http.Request) {
 		"PROJECT_NAME":       "MoviePilot",
 		"ENV":                d.Config.Environment,
 		"TMDB_IMAGE_DOMAIN":  tmdbImageDomain,
-		"GLOBAL_IMAGE_CACHE": false,
-		"ADVANCED_MODE":      false,
+		"GLOBAL_IMAGE_CACHE": globalImageCache,
+		"ADVANCED_MODE":      advancedMode,
 	})
 }
 
