@@ -99,6 +99,14 @@ func attachExtraPluginServices(services *pluginengine.Services, deps pluginExtra
 	}
 }
 
+type siteDailyBaseline struct {
+	Upload    float64 `json:"upload"`
+	Download  float64 `json:"download"`
+	FirstTime string  `json:"first_time"`
+}
+
+const siteDailyBaselinesSettingKey = "PluginData:site_statistic:daily_baselines"
+
 func buildSiteStatisticSummary(ctx context.Context, store *database.Store, days int) (pluginengine.SiteStatisticSummary, error) {
 	if days <= 0 {
 		days = 7
@@ -113,6 +121,13 @@ func buildSiteStatisticSummary(ctx context.Context, store *database.Store, days 
 	}
 	statRows, _ := store.ListSiteStatistics(ctx)
 
+	baselines := map[string]siteDailyBaseline{}
+	_, _ = store.GetSetting(ctx, siteDailyBaselinesSettingKey, &baselines)
+	if baselines == nil {
+		baselines = map[string]siteDailyBaseline{}
+	}
+	baselinesChanged := false
+
 	latestByDomain := make(map[string]database.SiteUserData, len(latestRows))
 	for _, row := range latestRows {
 		latestByDomain[strings.ToLower(strings.TrimSpace(row.Domain))] = row
@@ -122,11 +137,30 @@ func buildSiteStatisticSummary(ctx context.Context, store *database.Store, days 
 		statByDomain[strings.ToLower(strings.TrimSpace(st.Domain))] = st
 	}
 
-	cutoffDay := time.Now().AddDate(0, 0, -days).Format("2006-01-02")
+	todayDay := time.Now().Format("2006-01-02")
+	cutoffDay := time.Now().AddDate(0, 0, -(days - 1)).Format("2006-01-02")
+	keepBaselineCutoff := time.Now().AddDate(0, 0, -30).Format("2006-01-02")
 	summary := pluginengine.SiteStatisticSummary{
 		Days:      days,
 		SiteCount: len(sites),
 		Sites:     make([]pluginengine.SiteStatisticRow, 0, len(sites)),
+	}
+
+	type dayAgg struct {
+		uploadDelta   float64
+		downloadDelta float64
+		totalUpload   float64
+		totalDownload float64
+		sites         map[string]struct{}
+	}
+	dailyMap := map[string]*dayAgg{}
+	getDayAgg := func(day string) *dayAgg {
+		agg, ok := dailyMap[day]
+		if !ok {
+			agg = &dayAgg{sites: map[string]struct{}{}}
+			dailyMap[day] = agg
+		}
+		return agg
 	}
 
 	var latestTimestamp string
@@ -176,30 +210,63 @@ func buildSiteStatisticSummary(ctx context.Context, store *database.Store, days 
 				if row.UpdatedAt > latestTimestamp {
 					latestTimestamp = row.UpdatedAt
 				}
+				baseKey := domainKey + "|" + ud.UpdatedDay
+				if _, exists := baselines[baseKey]; !exists {
+					baselines[baseKey] = siteDailyBaseline{
+						Upload:    row.UploadBytes,
+						Download:  row.DownloadBytes,
+						FirstTime: ud.UpdatedTime,
+					}
+					baselinesChanged = true
+				}
 			}
 
-			// 计算近 N 天增量（对比窗口内最早日快照与最新快照）。
-			if history, histErr := store.SiteUserDataByDomain(ctx, ud.Domain, ""); histErr == nil && len(history) > 1 {
-				sort.Slice(history, func(i, j int) bool {
-					return history[i].UpdatedDay < history[j].UpdatedDay
-				})
-				var baseline *database.SiteUserData
-				for i := range history {
-					if history[i].UpdatedDay >= cutoffDay {
-						baseline = &history[i]
-						break
+			history, histErr := store.SiteUserDataByDomain(ctx, ud.Domain, "")
+			if histErr != nil || len(history) == 0 {
+				history = []database.SiteUserData{ud}
+			}
+			sort.Slice(history, func(i, j int) bool {
+				return history[i].UpdatedDay < history[j].UpdatedDay
+			})
+
+			// 逐日计算当日增量：若存在前一日收盘快照则与前一日对比；否则与当日首次采集基线对比（首日刷新也能实时看见增量）。
+			for i, item := range history {
+				if item.UpdatedDay == "" {
+					continue
+				}
+				up := ptrFloat(item.Upload)
+				dn := ptrFloat(item.Download)
+				var dayUpDelta, dayDnDelta float64
+				if i > 0 {
+					prevUp := ptrFloat(history[i-1].Upload)
+					prevDn := ptrFloat(history[i-1].Download)
+					if up > prevUp {
+						dayUpDelta = up - prevUp
+					}
+					if dn > prevDn {
+						dayDnDelta = dn - prevDn
+					}
+				} else if base, hasBase := baselines[domainKey+"|"+item.UpdatedDay]; hasBase {
+					if up > base.Upload {
+						dayUpDelta = up - base.Upload
+					}
+					if dn > base.Download {
+						dayDnDelta = dn - base.Download
 					}
 				}
-				if baseline == nil {
-					baseline = &history[0]
+				if item.UpdatedDay == todayDay || (i == len(history)-1 && ud.UpdatedDay == item.UpdatedDay) {
+					row.TodayUploadDelta = dayUpDelta
+					row.TodayDownloadDelta = dayDnDelta
 				}
-				if baseline != nil {
-					if baseline.Upload != nil && row.UploadBytes > *baseline.Upload {
-						row.DeltaUpload = row.UploadBytes - *baseline.Upload
-					}
-					if baseline.Download != nil && row.DownloadBytes > *baseline.Download {
-						row.DeltaDownload = row.DownloadBytes - *baseline.Download
-					}
+				if item.UpdatedDay >= cutoffDay {
+					agg := getDayAgg(item.UpdatedDay)
+					agg.uploadDelta += dayUpDelta
+					agg.downloadDelta += dayDnDelta
+					agg.totalUpload += up
+					agg.totalDownload += dn
+					agg.sites[domainKey] = struct{}{}
+					row.DeltaUpload += dayUpDelta
+					row.DeltaDownload += dayDnDelta
 				}
 			}
 		}
@@ -214,15 +281,54 @@ func buildSiteStatisticSummary(ctx context.Context, store *database.Store, days 
 		summary.TotalSeeding += row.Seeding
 		summary.TotalSeedingSize += row.SeedingSize
 		summary.TotalBonus += row.Bonus
+		summary.TodayUploadDelta += row.TodayUploadDelta
+		summary.TodayDownloadDelta += row.TodayDownloadDelta
 		summary.DeltaUploadBytes += row.DeltaUpload
 		summary.DeltaDownloadBytes += row.DeltaDownload
 		summary.Sites = append(summary.Sites, row)
 	}
+
+	if baselinesChanged {
+		for k := range baselines {
+			if idx := strings.LastIndex(k, "|"); idx > 0 && k[idx+1:] < keepBaselineCutoff {
+				delete(baselines, k)
+			}
+		}
+		_ = store.SetSetting(ctx, siteDailyBaselinesSettingKey, baselines, false)
+	}
+
+	if len(dailyMap) > 0 {
+		dates := make([]string, 0, len(dailyMap))
+		for day := range dailyMap {
+			dates = append(dates, day)
+		}
+		sort.Strings(dates)
+		summary.DailyTrend = make([]pluginengine.SiteDailyDelta, 0, len(dates))
+		for _, day := range dates {
+			agg := dailyMap[day]
+			summary.DailyTrend = append(summary.DailyTrend, pluginengine.SiteDailyDelta{
+				Date:               day,
+				UploadDeltaBytes:   agg.uploadDelta,
+				DownloadDeltaBytes: agg.downloadDelta,
+				TotalUploadBytes:   agg.totalUpload,
+				TotalDownloadBytes: agg.totalDownload,
+				SiteCount:          len(agg.sites),
+			})
+		}
+	}
+
 	if summary.TotalDownloadBytes > 0 {
 		summary.AverageRatio = summary.TotalUploadBytes / summary.TotalDownloadBytes
 	}
 	summary.UpdatedAt = latestTimestamp
 	return summary, nil
+}
+
+func ptrFloat(v *float64) float64 {
+	if v == nil {
+		return 0
+	}
+	return *v
 }
 
 func runAutoSubscribe(ctx context.Context, deps pluginExtraDeps, in pluginengine.RunInput) (pluginengine.Result, error) {

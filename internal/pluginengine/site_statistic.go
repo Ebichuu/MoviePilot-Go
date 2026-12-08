@@ -8,27 +8,39 @@ import (
 	"strings"
 )
 
+// SiteDailyDelta 描述某一天的全站点上传/下载增量与累计总量，用于增量趋势图表与明细表。
+type SiteDailyDelta struct {
+	Date               string  `json:"date"`
+	UploadDeltaBytes   float64 `json:"upload_delta_bytes"`
+	DownloadDeltaBytes float64 `json:"download_delta_bytes"`
+	TotalUploadBytes   float64 `json:"total_upload_bytes"`
+	TotalDownloadBytes float64 `json:"total_download_bytes"`
+	SiteCount          int     `json:"site_count"`
+}
+
 // SiteStatisticRow 描述单个站点的聚合统计数据，供「站点数据统计」插件页面、仪表板与 API 使用。
 type SiteStatisticRow struct {
-	SiteID        int     `json:"site_id"`
-	Name          string  `json:"name"`
-	Domain        string  `json:"domain"`
-	Username      string  `json:"username"`
-	UserLevel     string  `json:"user_level"`
-	UploadBytes   float64 `json:"upload_bytes"`
-	DownloadBytes float64 `json:"download_bytes"`
-	Ratio         float64 `json:"ratio"`
-	Seeding       float64 `json:"seeding"`
-	SeedingSize   float64 `json:"seeding_size"`
-	Leeching      float64 `json:"leeching"`
-	Bonus         float64 `json:"bonus"`
-	DeltaUpload   float64 `json:"delta_upload"`
-	DeltaDownload float64 `json:"delta_download"`
-	SuccessCount  int     `json:"success_count"`
-	FailCount     int     `json:"fail_count"`
-	AvgSeconds    int     `json:"avg_seconds"`
-	UpdatedAt     string  `json:"updated_at"`
-	ErrMsg        string  `json:"err_msg,omitempty"`
+	SiteID             int     `json:"site_id"`
+	Name               string  `json:"name"`
+	Domain             string  `json:"domain"`
+	Username           string  `json:"username"`
+	UserLevel          string  `json:"user_level"`
+	UploadBytes        float64 `json:"upload_bytes"`
+	DownloadBytes      float64 `json:"download_bytes"`
+	Ratio              float64 `json:"ratio"`
+	Seeding            float64 `json:"seeding"`
+	SeedingSize        float64 `json:"seeding_size"`
+	Leeching           float64 `json:"leeching"`
+	Bonus              float64 `json:"bonus"`
+	TodayUploadDelta   float64 `json:"today_upload_delta"`
+	TodayDownloadDelta float64 `json:"today_download_delta"`
+	DeltaUpload        float64 `json:"delta_upload"`
+	DeltaDownload      float64 `json:"delta_download"`
+	SuccessCount       int     `json:"success_count"`
+	FailCount          int     `json:"fail_count"`
+	AvgSeconds         int     `json:"avg_seconds"`
+	UpdatedAt          string  `json:"updated_at"`
+	ErrMsg             string  `json:"err_msg,omitempty"`
 }
 
 // SiteStatisticSummary 是全部站点的汇总统计快照。
@@ -42,9 +54,12 @@ type SiteStatisticSummary struct {
 	TotalSeeding       float64            `json:"total_seeding"`
 	TotalSeedingSize   float64            `json:"total_seeding_size"`
 	TotalBonus         float64            `json:"total_bonus"`
+	TodayUploadDelta   float64            `json:"today_upload_delta"`
+	TodayDownloadDelta float64            `json:"today_download_delta"`
 	DeltaUploadBytes   float64            `json:"delta_upload_bytes"`
 	DeltaDownloadBytes float64            `json:"delta_download_bytes"`
 	UpdatedAt          string             `json:"updated_at"`
+	DailyTrend         []SiteDailyDelta   `json:"daily_trend"`
 	Sites              []SiteStatisticRow `json:"sites"`
 }
 
@@ -278,16 +293,12 @@ func renderSiteStatisticPage(
 
 	siteRows := make([]map[string]any, 0, len(summary.Sites))
 	for _, row := range summary.Sites {
-		userText := row.Username
-		if row.UserLevel != "" {
-			if userText != "" {
-				userText += " (" + row.UserLevel + ")"
-			} else {
-				userText = row.UserLevel
-			}
+		siteLabel := row.Name
+		if row.Username != "" {
+			siteLabel += " · " + row.Username
 		}
-		if userText == "" {
-			userText = "-"
+		if row.UserLevel != "" {
+			siteLabel += " (" + row.UserLevel + ")"
 		}
 		ratioColor := "success"
 		if row.Ratio > 0 && row.Ratio < 1.0 {
@@ -295,23 +306,36 @@ func renderSiteStatisticPage(
 		} else if row.Ratio >= 1.0 && row.Ratio < 2.0 {
 			ratioColor = "warning"
 		}
-		healthText := "-"
+		extraParts := []string{fmt.Sprintf("%.0f 做种", row.Seeding)}
+		if row.SeedingSize > 0 {
+			extraParts = append(extraParts, formatBytesHuman(row.SeedingSize))
+		}
+		if row.Bonus > 0 {
+			extraParts = append(extraParts, "魔力 "+formatBonus(row.Bonus))
+		}
 		if totalReq := row.SuccessCount + row.FailCount; totalReq > 0 {
 			rate := float64(row.SuccessCount) / float64(totalReq) * 100
-			healthText = fmt.Sprintf("%.0f%% (%ds)", rate, row.AvgSeconds)
+			extraParts = append(extraParts, fmt.Sprintf("%.0f%%(%ds)", rate, row.AvgSeconds))
 		}
-		deltaText := fmt.Sprintf("+%s / +%s", formatBytesHuman(row.DeltaUpload), formatBytesHuman(row.DeltaDownload))
-		updatedText := row.UpdatedAt
-		if updatedText == "" {
-			updatedText = "-"
-		}
+		todayDeltaText := fmt.Sprintf("↑%s / ↓%s", formatBytesHuman(row.TodayUploadDelta), formatBytesHuman(row.TodayDownloadDelta))
+		periodDeltaText := fmt.Sprintf("↑%s / ↓%s", formatBytesHuman(row.DeltaUpload), formatBytesHuman(row.DeltaDownload))
 		siteRows = append(siteRows, map[string]any{
 			"component": "tr",
 			"content": []map[string]any{
-				{"component": "td", "text": row.Name},
-				{"component": "td", "text": userText},
+				{"component": "td", "text": siteLabel},
 				{"component": "td", "text": formatBytesHuman(row.UploadBytes)},
 				{"component": "td", "text": formatBytesHuman(row.DownloadBytes)},
+				{
+					"component": "td",
+					"content": []map[string]any{
+						{
+							"component": "VChip",
+							"props":     map[string]any{"color": "success", "size": "x-small", "variant": "tonal"},
+							"text":      todayDeltaText,
+						},
+					},
+				},
+				{"component": "td", "text": periodDeltaText},
 				{
 					"component": "td",
 					"content": []map[string]any{
@@ -322,11 +346,7 @@ func renderSiteStatisticPage(
 						},
 					},
 				},
-				{"component": "td", "text": fmt.Sprintf("%.0f / %s", row.Seeding, formatBytesHuman(row.SeedingSize))},
-				{"component": "td", "text": formatBonus(row.Bonus)},
-				{"component": "td", "text": deltaText},
-				{"component": "td", "text": healthText},
-				{"component": "td", "text": updatedText},
+				{"component": "td", "text": strings.Join(extraParts, " · ")},
 			},
 		})
 	}
@@ -334,10 +354,130 @@ func renderSiteStatisticPage(
 		siteRows = append(siteRows, map[string]any{
 			"component": "tr",
 			"content": []map[string]any{
-				{"component": "td", "props": map[string]any{"colspan": 10, "class": "text-center text-medium-emphasis"}, "text": "暂无站点统计数据：请先在「站点管理」添加站点，或在插件设置中开启「立即运行一次」后保存"},
+				{"component": "td", "props": map[string]any{"colspan": 7, "class": "text-center text-medium-emphasis"}, "text": "暂无站点统计数据：请先在「站点管理」添加站点，或在插件设置中开启「立即运行一次」后保存"},
 			},
 		})
 	}
+
+	// 构建每日增量柱状图数据与明细表（倒序展示最新日期在前）。
+	chartDates := make([]string, 0, len(summary.DailyTrend))
+	chartUploadGiB := make([]float64, 0, len(summary.DailyTrend))
+	chartDownloadGiB := make([]float64, 0, len(summary.DailyTrend))
+	dailyRows := make([]map[string]any, 0, len(summary.DailyTrend))
+	for _, pt := range summary.DailyTrend {
+		chartDates = append(chartDates, pt.Date)
+		chartUploadGiB = append(chartUploadGiB, math.Round(pt.UploadDeltaBytes/(1024*1024*1024)*100)/100)
+		chartDownloadGiB = append(chartDownloadGiB, math.Round(pt.DownloadDeltaBytes/(1024*1024*1024)*100)/100)
+	}
+	for i := len(summary.DailyTrend) - 1; i >= 0; i-- {
+		pt := summary.DailyTrend[i]
+		dailyRows = append(dailyRows, map[string]any{
+			"component": "tr",
+			"content": []map[string]any{
+				{"component": "td", "text": pt.Date},
+				{
+					"component": "td",
+					"content": []map[string]any{
+						{
+							"component": "VChip",
+							"props":     map[string]any{"color": "success", "size": "x-small", "variant": "tonal"},
+							"text":      "+" + formatBytesHuman(pt.UploadDeltaBytes),
+						},
+					},
+				},
+				{
+					"component": "td",
+					"content": []map[string]any{
+						{
+							"component": "VChip",
+							"props":     map[string]any{"color": "info", "size": "x-small", "variant": "tonal"},
+							"text":      "+" + formatBytesHuman(pt.DownloadDeltaBytes),
+						},
+					},
+				},
+				{"component": "td", "text": formatBytesHuman(pt.TotalUploadBytes)},
+				{"component": "td", "text": formatBytesHuman(pt.TotalDownloadBytes)},
+				{"component": "td", "text": fmt.Sprintf("%d 站", pt.SiteCount)},
+			},
+		})
+	}
+	if len(dailyRows) == 0 {
+		dailyRows = append(dailyRows, map[string]any{
+			"component": "tr",
+			"content": []map[string]any{
+				{"component": "td", "props": map[string]any{"colspan": 6, "class": "text-center text-medium-emphasis"}, "text": "暂无每日增量记录"},
+			},
+		})
+	}
+
+	trendCardContent := []map[string]any{
+		{
+			"component": "VCardTitle",
+			"props":     map[string]any{"class": "text-subtitle-1"},
+			"text":      fmt.Sprintf("近 %d 天每日上传 / 下载增量趋势（单位：GiB）", summary.Days),
+		},
+	}
+	if len(chartDates) > 0 {
+		trendCardContent = append(trendCardContent, map[string]any{
+			"component": "VCardText",
+			"props":     map[string]any{"class": "pb-0"},
+			"content": []map[string]any{
+				{
+					"component": "VApexChart",
+					"props": map[string]any{
+						"type":   "bar",
+						"height": 220,
+						"options": map[string]any{
+							"chart": map[string]any{
+								"toolbar": map[string]any{"show": false},
+							},
+							"plotOptions": map[string]any{
+								"bar": map[string]any{
+									"columnWidth":  "45%",
+									"borderRadius": 4,
+								},
+							},
+							"colors":     []string{"#4CAF50", "#2196F3"},
+							"dataLabels": map[string]any{"enabled": false},
+							"xaxis": map[string]any{
+								"categories": chartDates,
+							},
+							"yaxis": map[string]any{
+								"title": map[string]any{"text": "GiB"},
+							},
+						},
+						"series": []map[string]any{
+							{"name": "上传增量 (GiB)", "data": chartUploadGiB},
+							{"name": "下载增量 (GiB)", "data": chartDownloadGiB},
+						},
+					},
+				},
+			},
+		})
+	}
+	trendCardContent = append(trendCardContent, map[string]any{
+		"component": "VTable",
+		"props":     map[string]any{"density": "compact"},
+		"content": []map[string]any{
+			{
+				"component": "thead",
+				"content": []map[string]any{
+					{
+						"component": "tr",
+						"content": []map[string]any{
+							{"component": "th", "text": "日期"},
+							{"component": "th", "text": "上传增量"},
+							{"component": "th", "text": "下载增量"},
+							{"component": "th", "text": "当日总上传"},
+							{"component": "th", "text": "当日总下载"},
+							{"component": "th", "text": "统计站点数"},
+						},
+					},
+				},
+			},
+			{"component": "tbody", "content": dailyRows},
+		},
+	})
 
 	historyRows := buildPluginHistoryRows(in.History)
 	updatedLabel := summary.UpdatedAt
@@ -349,10 +489,21 @@ func renderSiteStatisticPage(
 		{
 			"component": "VRow",
 			"content": []map[string]any{
-				statKPICard(12, 6, 3, "总上传量", formatBytesHuman(summary.TotalUploadBytes), fmt.Sprintf("近 %d 天 +%s", summary.Days, formatBytesHuman(summary.DeltaUploadBytes)), "success"),
-				statKPICard(12, 6, 3, "总下载量", formatBytesHuman(summary.TotalDownloadBytes), fmt.Sprintf("近 %d 天 +%s", summary.Days, formatBytesHuman(summary.DeltaDownloadBytes)), "info"),
-				statKPICard(12, 6, 3, "总做种体积", formatBytesHuman(summary.TotalSeedingSize), fmt.Sprintf("%.0f 个做种 · 综合分享率 %s", summary.TotalSeeding, formatRatio(summary.AverageRatio)), "primary"),
-				statKPICard(12, 6, 3, "总魔力值", formatBonus(summary.TotalBonus), fmt.Sprintf("已统计 %d / %d 站点 · %s", summary.ActiveSiteCount, summary.SiteCount, updatedLabel), "warning"),
+				statKPICard(12, 6, 3, "总上传量", formatBytesHuman(summary.TotalUploadBytes), fmt.Sprintf("今日 +%s · 近%d天 +%s", formatBytesHuman(summary.TodayUploadDelta), summary.Days, formatBytesHuman(summary.DeltaUploadBytes)), "success"),
+				statKPICard(12, 6, 3, "总下载量", formatBytesHuman(summary.TotalDownloadBytes), fmt.Sprintf("今日 +%s · 近%d天 +%s", formatBytesHuman(summary.TodayDownloadDelta), summary.Days, formatBytesHuman(summary.DeltaDownloadBytes)), "info"),
+				statKPICard(12, 6, 3, fmt.Sprintf("近 %d 天净增量", summary.Days), fmt.Sprintf("↑%s / ↓%s", formatBytesHuman(summary.DeltaUploadBytes), formatBytesHuman(summary.DeltaDownloadBytes)), fmt.Sprintf("今日 ↑%s / ↓%s", formatBytesHuman(summary.TodayUploadDelta), formatBytesHuman(summary.TodayDownloadDelta)), "primary"),
+				statKPICard(12, 6, 3, "做种 / 分享率 / 魔力", fmt.Sprintf("分享率 %s", formatRatio(summary.AverageRatio)), fmt.Sprintf("%.0f 做种 · 魔力 %s · %s", summary.TotalSeeding, formatBonus(summary.TotalBonus), updatedLabel), "warning"),
+				{
+					"component": "VCol",
+					"props":     map[string]any{"cols": 12},
+					"content": []map[string]any{
+						{
+							"component": "VCard",
+							"props":     map[string]any{"variant": "outlined"},
+							"content":   trendCardContent,
+						},
+					},
+				},
 				{
 					"component": "VCol",
 					"props":     map[string]any{"cols": 12},
@@ -364,7 +515,7 @@ func renderSiteStatisticPage(
 								{
 									"component": "VCardTitle",
 									"props":     map[string]any{"class": "text-subtitle-1"},
-									"text":      fmt.Sprintf("各站点数据明细（共 %d 站点）", len(summary.Sites)),
+									"text":      fmt.Sprintf("各站点数据与增量明细（共 %d 站点）", len(summary.Sites)),
 								},
 								{
 									"component": "VTable",
@@ -376,16 +527,13 @@ func renderSiteStatisticPage(
 												{
 													"component": "tr",
 													"content": []map[string]any{
-														{"component": "th", "text": "站点"},
-														{"component": "th", "text": "用户 / 等级"},
+														{"component": "th", "text": "站点 / 用户"},
 														{"component": "th", "text": "上传量"},
 														{"component": "th", "text": "下载量"},
-														{"component": "th", "text": "分享率"},
-														{"component": "th", "text": "做种数 / 体积"},
-														{"component": "th", "text": "魔力值"},
+														{"component": "th", "text": "今日增量(上/下)"},
 														{"component": "th", "text": fmt.Sprintf("近%d天增量(上/下)", summary.Days)},
-														{"component": "th", "text": "连通率"},
-														{"component": "th", "text": "数据时间"},
+														{"component": "th", "text": "分享率"},
+														{"component": "th", "text": "做种 / 魔力 / 连通"},
 													},
 												},
 											},
