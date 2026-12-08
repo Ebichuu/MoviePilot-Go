@@ -41,8 +41,8 @@ func pluginView(snapshot pluginengine.Plugin) map[string]any {
 		"plugin_config_prefix": snapshot.ID,
 		"plugin_order":         0,
 		"auth_level":           snapshot.Level,
-		"installed":                 snapshot.Installed,
-		"state":                     snapshot.Enabled,
+		"installed":            snapshot.Installed,
+		"state":                snapshot.Enabled,
 		// 内置 Go 原生插件可提供 Vuetify 详情页与仪表板，但不跟踪远端 Python 插件仓库更新。
 		"has_page":                  snapshot.HasPage,
 		"has_update":                false,

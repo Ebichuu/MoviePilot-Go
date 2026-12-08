@@ -16,11 +16,11 @@ type builtinAction struct {
 	run         func(env *ActionEnv) ActionResult
 }
 
-func (a builtinAction) Type() string            { return a.actionType }
-func (a builtinAction) Name() string            { return a.name }
-func (a builtinAction) Description() string     { return a.description }
+func (a builtinAction) Type() string             { return a.actionType }
+func (a builtinAction) Name() string             { return a.name }
+func (a builtinAction) Description() string      { return a.description }
 func (a builtinAction) Contract() ActionContract { return a.contract }
-func (a builtinAction) Data() map[string]any    { return cloneAnyMap(a.data) }
+func (a builtinAction) Data() map[string]any     { return cloneAnyMap(a.data) }
 func (a builtinAction) Execute(env *ActionEnv) ActionResult {
 	if env != nil {
 		env.EnsureContext()

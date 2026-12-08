@@ -21,11 +21,11 @@ import (
 )
 
 const (
-	defaultAPIKey     = "16CCEB3D-AB42-077D-36A1-F355324E4237"
-	authxSalt         = "NDzZTVxnRKP8Z0jXg1VAMonaG8akvh"
-	defaultTimeout    = 15 * time.Second
-	maxResponseBytes  = 8 << 20
-	defaultUserAgent  = "MoviePilot-Go/1.0"
+	defaultAPIKey    = "16CCEB3D-AB42-077D-36A1-F355324E4237"
+	authxSalt        = "NDzZTVxnRKP8Z0jXg1VAMonaG8akvh"
+	defaultTimeout   = 15 * time.Second
+	maxResponseBytes = 8 << 20
+	defaultUserAgent = "MoviePilot-Go/1.0"
 )
 
 // Config 描述飞牛影视连接配置（对齐 V2 `app/modules/trimemedia/trimemedia.py`）。

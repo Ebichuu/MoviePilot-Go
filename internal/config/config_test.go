@@ -20,6 +20,8 @@ func TestLoadDefaultsAndPrecedence(t *testing.T) {
 	t.Setenv("CONFIG_DIR", dir)
 	t.Setenv("MOVIEPILOT_ENV", "development")
 	t.Setenv("MOVIEPILOT_HTTP_ADDR", ":5000")
+	t.Setenv("MOVIEPILOT_TIMEZONE", "")
+	t.Setenv("TZ", "")
 	// 空值应视为未设置，不遮盖 app.env 中的 APP_DOMAIN。
 	t.Setenv("APP_DOMAIN", "")
 

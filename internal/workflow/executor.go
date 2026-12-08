@@ -654,8 +654,6 @@ func (e *WorkflowExecutor) releaseSuccessors(sourceID string, sourceSuccess bool
 	}
 }
 
-
-
 // evaluateTargetState applies the join policy of one target node over its
 // incoming edges and enqueues or skips it (§3.5).
 func (e *WorkflowExecutor) evaluateTargetState(targetID string) {

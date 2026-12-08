@@ -274,3 +274,18 @@ func (s *Store) CountTransferHistoryByDay(ctx context.Context, days int) ([]int,
 	}
 	return counts, nil
 }
+
+// CountTransferHistoryMonth 返回本月整理入库的电影与电视剧数量，对应仪表盘
+// `movie_count_month` / `tv_count_month`。
+func (s *Store) CountTransferHistoryMonth(ctx context.Context) (int, int, error) {
+	var movies, shows int
+	err := s.db.Pool.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE media_type IN ('电影', 'movie')),
+		       count(*) FILTER (WHERE media_type IN ('电视剧', 'tv'))
+		FROM organization_success_snapshots
+		WHERE created_at >= date_trunc('month', now())`).Scan(&movies, &shows)
+	if err != nil {
+		return 0, 0, fmt.Errorf("统计本月新增: %w", err)
+	}
+	return movies, shows, nil
+}

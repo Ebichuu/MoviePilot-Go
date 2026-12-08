@@ -20,13 +20,13 @@ const workflowSelectColumns = `
 
 func scanWorkflow(row pgx.Row) (workflow.Workflow, error) {
 	var (
-		wf             workflow.Workflow
-		rawEventCond   []byte
-		rawActions     []byte
-		rawFlows       []byte
-		rawContext     []byte
-		rawExecConfig  []byte
-		rawExecState   []byte
+		wf            workflow.Workflow
+		rawEventCond  []byte
+		rawActions    []byte
+		rawFlows      []byte
+		rawContext    []byte
+		rawExecConfig []byte
+		rawExecState  []byte
 	)
 	err := row.Scan(
 		&wf.ID,

@@ -40,19 +40,19 @@ type Definition struct {
 
 // Plugin 是对外可见的插件快照：不含函数，可安全交给 HTTP 层序列化。
 type Plugin struct {
-	ID          string
-	Name        string
-	Author      string
-	Version     string
-	Label       string
-	Icon        string
-	Description string
-	Level       int
-	Installed   bool
-	Enabled     bool
-	HasPage     bool
+	ID           string
+	Name         string
+	Author       string
+	Version      string
+	Label        string
+	Icon         string
+	Description  string
+	Level        int
+	Installed    bool
+	Enabled      bool
+	HasPage      bool
 	HasDashboard bool
-	Config      Config
+	Config       Config
 	// Fields 是配置项声明，供 HTTP 层生成表单或文档；切片是副本，
 	// 调用方改动不会影响注册表（Options 内的元素仍是共享值，但注册后不再变）。
 	Fields          []Field

@@ -64,10 +64,10 @@ func builtinDashboardWidget(in DashboardInput) (*DashboardWidget, error) {
 		RenderMode: "vuetify",
 		Cols:       map[string]any{"cols": 12, "md": 6},
 		Attrs: map[string]any{
-			"title":   in.Plugin.Name,
+			"title":    in.Plugin.Name,
 			"subtitle": in.Plugin.Description,
-			"refresh": 60,
-			"border":  true,
+			"refresh":  60,
+			"border":   true,
 		},
 		Elements: []map[string]any{
 			{

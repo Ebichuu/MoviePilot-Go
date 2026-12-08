@@ -49,14 +49,14 @@ type Library struct {
 
 // MediaItem 对应绿联搜索/分类返回的影片或剧集摘要。
 type MediaItem struct {
-	ID             string
-	Title          string
-	OriginalTitle  string
-	MediaType      string // "movie" | "tv"
-	Year           string
-	TMDBID         int64
-	MediaLibSetID  string
-	Path           string
+	ID            string
+	Title         string
+	OriginalTitle string
+	MediaType     string // "movie" | "tv"
+	Year          string
+	TMDBID        int64
+	MediaLibSetID string
+	Path          string
 }
 
 // Client 封装绿联加密会话与媒体库操作。

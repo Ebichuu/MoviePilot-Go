@@ -214,11 +214,11 @@ type ActionDescriptor struct {
 // ExecutionState is the structured resume state persisted in
 // Workflow.execution_state.
 type ExecutionState struct {
-	Version int            `json:"version"`
-	Nodes   map[string]any `json:"nodes"`
-	Outputs map[string]any `json:"outputs"`
+	Version int               `json:"version"`
+	Nodes   map[string]any    `json:"nodes"`
+	Outputs map[string]any    `json:"outputs"`
 	Errors  map[string]string `json:"errors"`
-	Runtime map[string]any `json:"runtime"`
+	Runtime map[string]any    `json:"runtime"`
 }
 
 // NewExecutionState returns an initialized v1 execution state.
