@@ -148,7 +148,7 @@ func (d Dependencies) registerProtectedCompatibility(router chi.Router) {
 	router.Get("/search/subtitle/title", d.searchSubtitleTitle)
 	router.Get("/search/subtitle/title/stream", d.searchSubtitleTitleStream)
 	router.Post("/search/recommend", refusal("未配置 AI 模型，无法生成推荐"))
-	router.Get("/subscribe/popular", refusal("未接入插件市场，无法获取热门订阅"))
+	router.Get("/subscribe/popular", d.popularSubscribes)
 	router.Get("/transfer/name", d.transferName)
 	router.Post("/transfer/episode-format/recommend", d.recommendEpisodeFormat)
 	router.Post("/media/scrape/{storage}", d.scrapeMedia)
