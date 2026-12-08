@@ -45,6 +45,8 @@ const (
 	defaultTMDBBaseURL         = "https://api.themoviedb.org"
 	defaultTMDBImageDomain     = "image.tmdb.org"
 	defaultDoubanBaseURL       = "https://frodo.douban.com/api/v2"
+	defaultDoubanAPIKey        = "0dad551ec0f84ed02907ff5c42e8ec70"
+	defaultDoubanSecretKey     = "bf7dddc7c9cfe6f7"
 	defaultBangumiBaseURL      = "https://api.bgm.tv"
 	defaultAniListEndpoint     = "https://graphql.anilist.co"
 	defaultTVDBBaseURL         = "https://api4.thetvdb.com/v4"
@@ -256,8 +258,8 @@ func Load() (Config, error) {
 		TMDBToken:       lookup("MOVIEPILOT_TMDB_TOKEN", "TMDB_API_KEY"),
 		TMDBImageDomain: defaultString(lookup("TMDB_IMAGE_DOMAIN", "MOVIEPILOT_TMDB_IMAGE_DOMAIN"), defaultTMDBImageDomain),
 		DoubanBaseURL:   defaultString(lookup("MOVIEPILOT_DOUBAN_BASE_URL"), defaultDoubanBaseURL),
-		DoubanAPIKey:    lookup("MOVIEPILOT_DOUBAN_API_KEY"),
-		DoubanSecretKey: lookup("MOVIEPILOT_DOUBAN_SECRET_KEY"),
+		DoubanAPIKey:    defaultString(lookup("MOVIEPILOT_DOUBAN_API_KEY"), defaultDoubanAPIKey),
+		DoubanSecretKey: defaultString(lookup("MOVIEPILOT_DOUBAN_SECRET_KEY"), defaultDoubanSecretKey),
 		BangumiBaseURL:  defaultString(lookup("MOVIEPILOT_BANGUMI_BASE_URL"), defaultBangumiBaseURL),
 		BangumiToken:    lookup("MOVIEPILOT_BANGUMI_TOKEN"),
 		AniListEndpoint: defaultString(lookup("MOVIEPILOT_ANILIST_ENDPOINT"), defaultAniListEndpoint),
