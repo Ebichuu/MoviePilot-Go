@@ -406,9 +406,19 @@ func (d Dependencies) currentUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d Dependencies) systemGlobal(w http.ResponseWriter, _ *http.Request) {
+	tmdbImageDomain := strings.TrimSpace(d.Config.TMDBImageDomain)
+	if tmdbImageDomain == "" {
+		tmdbImageDomain = "image.tmdb.org"
+	}
 	writeSuccess(w, map[string]any{
-		"APP_VERSION": backendVersion, "FRONTEND_VERSION": frontendVersion,
-		"PROJECT_NAME": "MoviePilot", "ENV": d.Config.Environment,
+		"APP_VERSION":        backendVersion,
+		"BACKEND_VERSION":    backendVersion,
+		"FRONTEND_VERSION":   frontendVersion,
+		"PROJECT_NAME":       "MoviePilot",
+		"ENV":                d.Config.Environment,
+		"TMDB_IMAGE_DOMAIN":  tmdbImageDomain,
+		"GLOBAL_IMAGE_CACHE": false,
+		"ADVANCED_MODE":      false,
 	})
 }
 
