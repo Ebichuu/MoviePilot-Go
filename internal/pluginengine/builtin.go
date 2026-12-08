@@ -32,7 +32,10 @@ type Services struct {
 	SyncMediaServers      Capability
 	SiteStatistic         Capability
 	SiteStatisticSnapshot SiteStatisticProvider
+	SiteStatisticNotify   EventHandler
+	SiteRefreshByDomain   SiteRefreshByDomainFunc
 	AutoSubscribe         Capability
+	AutoSubscribeHandler  AutoSubscribeAPIHandler
 }
 
 // BuiltinDefinitions 返回 5 个原生插件的完整定义（含配置表单、工作流动作、事件监听、仪表板与详情页）。

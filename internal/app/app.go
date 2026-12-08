@@ -522,10 +522,12 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	pluginRegistry, err := newPluginRegistryWithDeps(ctx, pluginState, jobManager, pluginExtraDeps{
 		Store:           store,
 		Discover:        mediaDiscover,
+		Metadata:        metadataCoordinator,
 		MediaServers:    mediaServerRuntime,
 		JobManager:      jobManager,
 		Notifier:        notificationSender,
 		DefaultUsername: cfg.BootstrapUsername,
+		ProxyHost:       cfg.ProxyHost,
 		Logger:          logger,
 	})
 	if err != nil {

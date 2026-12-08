@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -36,6 +38,14 @@ type Definition struct {
 	Dashboards      []DashboardSpec
 	Page            PageFunc
 	APIs            []APIEndpoint
+	// StaticFS 为 Vue 联邦插件内嵌的前端静态资源目录（对应 V2 `/plugin/file/{id}/*`）。
+	StaticFS fs.FS
+}
+
+// PluginRemote 对应 V2 `GET /api/v1/plugin/remotes` 单条远程联邦模块描述。
+type PluginRemote struct {
+	ID  string `json:"id"`
+	URL string `json:"url"`
 }
 
 // Plugin 是对外可见的插件快照：不含函数，可安全交给 HTTP 层序列化。
@@ -49,6 +59,9 @@ type Plugin struct {
 	Icon         string
 	Description  string
 	Level        int
+	RenderMode   string
+	RemoteAlias  string
+	RemoteEntry  string
 	Installed    bool
 	Enabled      bool
 	HasPage      bool
@@ -72,6 +85,7 @@ type record struct {
 	dashboards      []DashboardSpec
 	page            PageFunc
 	apis            []APIEndpoint
+	staticFS        fs.FS
 	installed       bool
 	enabled         bool
 	config          Config
@@ -87,6 +101,7 @@ func (r *record) clone() *record {
 		dashboards:      r.dashboards,
 		page:            r.page,
 		apis:            r.apis,
+		staticFS:        r.staticFS,
 		installed:       r.installed,
 		enabled:         r.enabled,
 		config:          cloneConfig(r.config),
@@ -137,6 +152,10 @@ func (r *record) plugin() Plugin {
 		})
 	}
 
+	renderMode := strings.TrimSpace(r.manifest.RenderMode)
+	if renderMode == "" {
+		renderMode = "vuetify"
+	}
 	return Plugin{
 		ID:              r.manifest.ID,
 		Name:            r.manifest.Name,
@@ -147,6 +166,9 @@ func (r *record) plugin() Plugin {
 		Icon:            r.manifest.Icon,
 		Description:     r.manifest.Description,
 		Level:           r.manifest.Level,
+		RenderMode:      renderMode,
+		RemoteAlias:     r.manifest.RemoteAlias,
+		RemoteEntry:     r.manifest.RemoteEntry,
 		Installed:       r.installed,
 		Enabled:         r.enabled,
 		HasPage:         r.page != nil,
@@ -293,9 +315,92 @@ func (r *Registry) addLocked(def Definition) {
 		dashboards:      append([]DashboardSpec(nil), def.Dashboards...),
 		page:            def.Page,
 		apis:            append([]APIEndpoint(nil), def.APIs...),
+		staticFS:        def.StaticFS,
 		config:          defaultsConfig(def.Manifest),
 	}
 	r.order = append(r.order, def.Manifest.ID)
+}
+
+// Remotes 返回所有已安装并启用且带有 Vue 联邦模块的插件清单（对应 V2 GET /plugin/remotes）。
+func (r *Registry) Remotes() []PluginRemote {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	remotes := make([]PluginRemote, 0)
+	for _, id := range r.order {
+		rec := r.records[id]
+		if rec == nil || !rec.installed || !rec.enabled {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(rec.manifest.RenderMode), "vue") {
+			continue
+		}
+		entry := strings.TrimLeft(strings.TrimSpace(rec.manifest.RemoteEntry), "/")
+		if entry == "" || rec.staticFS == nil {
+			continue
+		}
+		remotes = append(remotes, PluginRemote{
+			ID:  rec.manifest.ID,
+			URL: "plugin/file/" + rec.manifest.ID + "/" + entry,
+		})
+	}
+	return remotes
+}
+
+// ResolveID 将插件 ID 或 V2 别名（如 AutomaticSubscriptionAssistant）归一为注册表内的真实 ID。
+func (r *Registry) ResolveID(idOrAlias string) (string, bool) {
+	key := strings.TrimSpace(idOrAlias)
+	if key == "" {
+		return "", false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if _, ok := r.records[key]; ok {
+		return key, true
+	}
+	for id, rec := range r.records {
+		if rec == nil {
+			continue
+		}
+		if strings.EqualFold(id, key) || (rec.manifest.RemoteAlias != "" && strings.EqualFold(rec.manifest.RemoteAlias, key)) {
+			return id, true
+		}
+	}
+	return "", false
+}
+
+// ReadStaticFile 读取内嵌 Vue 联邦插件的静态资产（自动防御路径穿越）。
+func (r *Registry) ReadStaticFile(idOrAlias, relPath string) ([]byte, bool) {
+	resolvedID, ok := r.ResolveID(idOrAlias)
+	if !ok {
+		return nil, false
+	}
+	cleaned := path.Clean("/" + strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/"))
+	cleaned = strings.TrimPrefix(cleaned, "/")
+	if cleaned == "" || strings.HasPrefix(cleaned, "..") {
+		return nil, false
+	}
+	// 兼容请求带 frontend/ 前缀或直接从 dist/ 开始。
+	candidates := []string{cleaned}
+	if strings.HasPrefix(cleaned, "frontend/") {
+		candidates = append(candidates, strings.TrimPrefix(cleaned, "frontend/"))
+	}
+	r.mu.RLock()
+	rec := r.records[resolvedID]
+	var staticFS fs.FS
+	if rec != nil {
+		staticFS = rec.staticFS
+	}
+	r.mu.RUnlock()
+	if staticFS == nil {
+		return nil, false
+	}
+	for _, candidate := range candidates {
+		data, err := fs.ReadFile(staticFS, candidate)
+		if err == nil {
+			return data, true
+		}
+	}
+	return nil, false
 }
 
 // Restore 读取持久化状态并套用到已注册的插件上。

@@ -54,6 +54,9 @@ func (d Dependencies) registerPublicCompatibility(router chi.Router) {
 	router.With(d.requireAPITokenOrBearer).Get("/webhook/", webhookProbe)
 	router.With(d.requireAPITokenOrBearer).Post("/webhook/", d.handleWebhook)
 	router.Post("/subscribe/seerr", d.seerrSubscribe)
+	// Vue3 联邦插件远程清单与静态模块资源：前端启动与 ESM import() / <link> 加载不带 Bearer 头。
+	router.Get("/plugin/remotes", d.pluginRemotesHandler)
+	router.Get("/plugin/file/{plugin_id}/*", d.pluginStaticFile)
 }
 
 func (d Dependencies) registerProtectedCompatibility(router chi.Router) {
@@ -109,17 +112,17 @@ func (d Dependencies) registerProtectedCompatibility(router chi.Router) {
 	router.With(d.requireAdmin).Delete("/plugin/{plugin_id}", d.uninstallPlugin)
 	router.With(d.requireAdmin).Get("/plugin/dashboard/{plugin_id}", d.pluginDashboard)
 	router.With(d.requireAdmin).Get("/plugin/dashboard/{plugin_id}/{key}", d.pluginDashboard)
-	router.Get("/plugin/file/{plugin_id}/*", refusal("插件静态文件需要 Python 运行时：本项目没有插件包"))
-	// 前端取插件静态文件时也可能不带路径段（`/plugin/file/{id}?path=...`）：
-	// 只有通配路由时这里会落到 404「接口不存在」，与「明确拒绝」不是一回事。
-	router.Get("/plugin/file/{plugin_id}", refusal("插件静态文件需要 Python 运行时：本项目没有插件包"))
+	// 前端取插件静态文件时若不带路径段（`/plugin/file/{id}?path=...`）则拒绝。
+	router.Get("/plugin/file/{plugin_id}", refusal("插件静态文件需要指定资源路径"))
 	router.With(d.requireAdmin).Get("/plugin/form/{plugin_id}", d.pluginForm)
 	router.Get("/plugin/history/{plugin_id}", refusal("插件版本历史来自远端仓库：本项目不跟踪插件包版本"))
 	router.With(d.requireAdmin).Get("/plugin/install/{plugin_id}", d.installPlugin)
 	router.With(d.requireAdmin).Get("/plugin/page/{plugin_id}", d.pluginPage)
 	router.With(d.requireAdmin).Get("/plugin/data/{plugin_id}", d.pluginData)
 	router.With(d.requireAdmin).Delete("/plugin/data/{plugin_id}", d.deletePluginData)
-	router.With(d.requireAdmin).HandleFunc("/plugin/api/{plugin_id}/{endpoint}", d.invokePluginAPI)
+	router.With(d.requireAdmin).HandleFunc("/plugin/api/{plugin_id}/*", d.invokePluginAPI)
+	router.With(d.requireAdmin).HandleFunc("/plugin/AutomaticSubscriptionAssistant/*", d.invokePluginAliasAPI("auto_subscribe"))
+	router.With(d.requireAdmin).HandleFunc("/plugin/SiteStatistic/*", d.invokePluginAliasAPI("site_statistic"))
 	router.Get("/plugin/rating", refusal("插件评分依赖插件中心：本项目不连接远端插件库"))
 	router.Get("/plugin/rating/{plugin_id}", refusal("插件评分依赖插件中心：本项目不连接远端插件库"))
 	router.Post("/plugin/rating/{plugin_id}", refusal("插件评分依赖插件中心：本项目不连接远端插件库"))
@@ -256,7 +259,6 @@ func (d Dependencies) registerProtectedCompatibility(router chi.Router) {
 	router.With(d.requireAdmin).Post("/system/upgrade", systemUpgrade)
 	router.With(d.requireAdmin).Post("/system/setting/PLUGIN_MARKET/sync-wiki", systemSyncPluginWiki)
 	router.Get("/mediaserver/play/*", d.mediaServerPlay)
-	router.Get("/plugin/remotes", pluginRemotes)
 	router.Get("/plugin/sidebar_nav", pluginSidebarNav)
 	router.Get("/message/agent/mcp/servers", agentMCPServers)
 	d.registerRecommendRoutes(router)

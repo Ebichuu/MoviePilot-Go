@@ -61,6 +61,12 @@ type Manifest struct {
 	Description string
 	Icon        string
 	Label       string
+	// RenderMode 声明前端渲染模式："vuetify"（默认）或 "vue"（Vue3 联邦模块）。
+	RenderMode string
+	// RemoteAlias 为 Vue 联邦插件对应的 V2 插件类名别名（如 AutomaticSubscriptionAssistant）。
+	RemoteAlias string
+	// RemoteEntry 为 Vue 联邦模块相对入口路径（如 frontend/dist/assets/remoteEntry.js）。
+	RemoteEntry string
 	Fields      []Field
 }
 

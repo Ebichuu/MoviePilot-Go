@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
+	"path/filepath"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -260,6 +262,14 @@ func (d Dependencies) pluginForm(w http.ResponseWriter, r *http.Request) {
 		pluginFailure(w, err)
 		return
 	}
+	if strings.EqualFold(snapshot.RenderMode, "vue") {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"render_mode": "vue",
+			"model":       snapshot.Config,
+			"conf":        nil,
+		})
+		return
+	}
 	fields := make([]map[string]any, 0, len(snapshot.Fields))
 	for _, field := range snapshot.Fields {
 		fields = append(fields, pluginFieldView(field))
@@ -419,13 +429,25 @@ func (d Dependencies) pluginDashboard(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, widget)
 }
 
-// pluginPage 对应 V2 `GET /plugin/page/{plugin_id}`：返回 Vuetify 渲染模式与组件树。
+// pluginPage 对应 V2 `GET /plugin/page/{plugin_id}`：返回 Vuetify 或 Vue 联邦渲染模式与组件树。
 func (d Dependencies) pluginPage(w http.ResponseWriter, r *http.Request) {
 	if d.Plugins == nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "插件体系未启用"})
 		return
 	}
-	elements, err := d.Plugins.Page(r.Context(), pluginID(r))
+	id := pluginID(r)
+	if snap, snapErr := d.Plugins.Get(id); snapErr == nil && strings.EqualFold(snap.RenderMode, "vue") {
+		if !snap.Installed || !snap.Enabled {
+			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "插件未启用"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"render_mode": "vue",
+			"page":        []any{},
+		})
+		return
+	}
+	elements, err := d.Plugins.Page(r.Context(), id)
 	if err != nil {
 		switch {
 		case errors.Is(err, pluginengine.ErrPluginNotFound),
@@ -442,6 +464,69 @@ func (d Dependencies) pluginPage(w http.ResponseWriter, r *http.Request) {
 		"render_mode": "vuetify",
 		"page":        elements,
 	})
+}
+
+// pluginRemotesHandler 对应 V2 `GET /plugin/remotes?token=moviepilot`：返回已启用 Vue 联邦插件的远程入口列表。
+func (d Dependencies) pluginRemotesHandler(w http.ResponseWriter, r *http.Request) {
+	token := strings.TrimSpace(r.URL.Query().Get("token"))
+	if token != "" && token != "moviepilot" {
+		writeError(w, http.StatusForbidden, "Forbidden")
+		return
+	}
+	if d.Plugins == nil {
+		writeJSON(w, http.StatusOK, []any{})
+		return
+	}
+	remotes := d.Plugins.Remotes()
+	if remotes == nil {
+		remotes = []pluginengine.PluginRemote{}
+	}
+	writeJSON(w, http.StatusOK, remotes)
+}
+
+// pluginStaticFile 对应 V2 `GET /plugin/file/{plugin_id}/*`：安全提供内嵌 Vue 联邦插件静态文件。
+func (d Dependencies) pluginStaticFile(w http.ResponseWriter, r *http.Request) {
+	if d.Plugins == nil {
+		writeError(w, http.StatusNotFound, "插件静态文件不存在")
+		return
+	}
+	id := pluginID(r)
+	relPath := strings.TrimSpace(chi.URLParam(r, "*"))
+	if relPath == "" {
+		relPath = strings.TrimSpace(r.URL.Query().Get("path"))
+	}
+	if strings.Contains(id, "..") || strings.Contains(relPath, "..") || relPath == "" {
+		writeError(w, http.StatusForbidden, "Forbidden")
+		return
+	}
+	data, ok := d.Plugins.ReadStaticFile(id, relPath)
+	if !ok {
+		writeError(w, http.StatusNotFound, "插件静态文件不存在")
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(relPath))
+	ct := ""
+	switch ext {
+	case ".js", ".mjs":
+		ct = "application/javascript; charset=utf-8"
+	case ".css":
+		ct = "text/css; charset=utf-8"
+	case ".json":
+		ct = "application/json; charset=utf-8"
+	case ".svg":
+		ct = "image/svg+xml"
+	case ".png":
+		ct = "image/png"
+	default:
+		ct = mime.TypeByExtension(ext)
+		if ct == "" {
+			ct = "application/octet-stream"
+		}
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }
 
 // pluginData 对应 Go 原生插件数据查询 `GET /plugin/data/{plugin_id}`。
@@ -474,14 +559,30 @@ func (d Dependencies) deletePluginData(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, Response{Success: true, Message: "插件数据已清空"})
 }
 
-// invokePluginAPI 将 `/plugin/api/{plugin_id}/{endpoint}` 分派给 Go 原生插件声明的自定义接口。
+// invokePluginAPI 将 `/plugin/api/{plugin_id}/*` 分派给 Go 原生插件声明的自定义接口。
 func (d Dependencies) invokePluginAPI(w http.ResponseWriter, r *http.Request) {
+	endpoint := strings.TrimSpace(chi.URLParam(r, "*"))
+	if endpoint == "" {
+		endpoint = strings.TrimSpace(chi.URLParam(r, "endpoint"))
+	}
+	d.dispatchPluginAPI(w, r, pluginID(r), endpoint)
+}
+
+// invokePluginAliasAPI 将 V2 插件根路由 `/plugin/{Alias}/*` 分派给对应的 Go 原生插件。
+func (d Dependencies) invokePluginAliasAPI(targetPluginID string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		d.dispatchPluginAPI(w, r, targetPluginID, strings.TrimSpace(chi.URLParam(r, "*")))
+	}
+}
+
+func (d Dependencies) dispatchPluginAPI(w http.ResponseWriter, r *http.Request, id, endpoint string) {
 	registry, ok := d.pluginRegistry(w)
 	if !ok {
 		return
 	}
-	id := pluginID(r)
-	endpoint := strings.TrimSpace(chi.URLParam(r, "endpoint"))
+	if resolved, found := registry.ResolveID(id); found {
+		id = resolved
+	}
 	query := make(map[string]string, len(r.URL.Query()))
 	for key, values := range r.URL.Query() {
 		if len(values) > 0 {
