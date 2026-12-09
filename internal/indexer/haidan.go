@@ -59,6 +59,17 @@ func (a *HaidanAdapter) SiteID() int            { return a.id }
 func (a *HaidanAdapter) ResolverKind() string   { return "haidan" }
 func (a *HaidanAdapter) ResolverVersion() int16 { return downloadResolverVersionV1 }
 
+func (a *HaidanAdapter) SignIn(ctx context.Context, username, password string) (string, error) {
+	return a.SignInWithCode(ctx, username, password, "")
+}
+
+func (a *HaidanAdapter) SignInWithCode(ctx context.Context, username, password, code string) (string, error) {
+	if a == nil {
+		return "", siteTestFailure("站点适配器未初始化")
+	}
+	return signInNexusPHPForm(ctx, a.client, a.base, a.headers, "/takelogin.php", username, password, code)
+}
+
 func (a *HaidanAdapter) Search(ctx context.Context, query Query) ([]Resource, error) {
 	limit := min(max(query.Limit, 1), haidanPageSize)
 	endpoint, err := resolveSiteURL(a.base, "/torrents.php")

@@ -130,17 +130,17 @@ func TestDoubanPersonCreditsUsesWorkCollection(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	deps.doubanPersonCredits(recorder, chiRequest(http.MethodGet, "", map[string]string{"person_id": "1054"}, ""))
 
-	medias := decodeBody[[]metadata.Media](t, recorder)
+	medias := decodeBody[[]map[string]any](t, recorder)
 	if len(medias) != 1 {
 		t.Fatalf("作品 = %+v", medias)
 	}
-	if medias[0].ID != "11" || medias[0].Title != "作品A" || medias[0].Source != "douban" {
+	if medias[0]["douban_id"] != "11" || medias[0]["title"] != "作品A" || medias[0]["source"] != "douban" {
 		t.Fatalf("作品 = %+v", medias[0])
 	}
-	if medias[0].Year != 2021 {
-		t.Fatalf("年份 = %d", medias[0].Year)
+	if medias[0]["year"] != "2021" {
+		t.Fatalf("年份 = %#v", medias[0]["year"])
 	}
-	if medias[0].VoteAverage != 8.1 || medias[0].PosterURL != "https://img/11.jpg" {
+	if medias[0]["vote_average"] != 8.1 || medias[0]["poster_path"] != "https://img/11.jpg" {
 		t.Fatalf("评分/海报 = %+v", medias[0])
 	}
 }
@@ -165,20 +165,20 @@ func TestDoubanRecommendMediaType(t *testing.T) {
 	defer server.Close()
 	deps := doubanDeps(t, server.URL)
 
-	for typeName, wantType := range map[string]string{"电影": "movie", "电视剧": "tv"} {
+	for typeName, wantType := range map[string]string{"电影": "电影", "电视剧": "电视剧"} {
 		recorder := httptest.NewRecorder()
 		deps.doubanRecommend(recorder, chiRequest(http.MethodGet, "", map[string]string{
 			"doubanid": "7", "type_name": typeName,
 		}, ""))
-		medias := decodeBody[[]metadata.Media](t, recorder)
+		medias := decodeBody[[]map[string]any](t, recorder)
 		if len(medias) != 1 {
 			t.Fatalf("%s 推荐 = %+v", typeName, medias)
 		}
-		if medias[0].Type != wantType {
-			t.Fatalf("%s 类型 = %q，期望 %q", typeName, medias[0].Type, wantType)
+		if medias[0]["type"] != wantType {
+			t.Fatalf("%s 类型 = %#v，期望 %q", typeName, medias[0]["type"], wantType)
 		}
-		if medias[0].Year != 2019 {
-			t.Fatalf("%s 年份 = %d", typeName, medias[0].Year)
+		if medias[0]["year"] != "2019" {
+			t.Fatalf("%s 年份 = %#v", typeName, medias[0]["year"])
 		}
 	}
 }

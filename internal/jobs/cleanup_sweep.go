@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -39,8 +40,9 @@ type CleanupSweepResult struct {
 type cleanupSweepWorker struct {
 	river.WorkerDefaults[CleanupSweepArgs]
 
-	db     *pgxpool.Pool
-	logger *slog.Logger
+	db       *pgxpool.Pool
+	logger   *slog.Logger
+	progress *progressTracker
 }
 
 // Work 清理「已发布且超过保留期」的业务通知发件箱行。
@@ -51,15 +53,18 @@ func (w *cleanupSweepWorker) Work(ctx context.Context, job *river.Job[CleanupSwe
 	if w.db == nil {
 		return nil
 	}
+	w.progress.begin("cleanup_sweep", 20, "正在清理过期历史数据...")
 	cutoff := job.Args.Cutoff
 	if cutoff.IsZero() {
 		cutoff = time.Now().UTC().Add(-cleanupSweepRetention)
 	}
 	result, err := CleanupOldRecords(ctx, w.db, cutoff)
 	if err != nil {
+		w.progress.finish("cleanup_sweep", "过期数据清理执行失败")
 		w.log().Warn("清理任务失败", "cutoff", cutoff.Format(time.RFC3339), "err", err)
 		return err
 	}
+	w.progress.finish("cleanup_sweep", fmt.Sprintf("过期数据清理完成（移除 %d 条记录）", result.OutboxRows))
 	if result.OutboxRows > 0 {
 		w.log().Info("清理任务完成", "cutoff", cutoff.Format(time.RFC3339), "outbox_rows", result.OutboxRows)
 	}
@@ -87,11 +92,15 @@ func CleanupOldRecords(ctx context.Context, db *pgxpool.Pool, cutoff time.Time) 
 
 // registerCleanupSweepWorker 注册清理 worker。返回 false 表示本进程不启用。
 func registerCleanupSweepWorker(workers *river.Workers, db *pgxpool.Pool, logger *slog.Logger) (bool, error) {
+	return registerCleanupSweepWorkerWithProgress(workers, db, logger, nil)
+}
+
+func registerCleanupSweepWorkerWithProgress(workers *river.Workers, db *pgxpool.Pool, logger *slog.Logger, progress *progressTracker) (bool, error) {
 	if db == nil {
 		return false, nil
 	}
 	// river.AddWorker 在重复注册时 panic：kind 唯一性由本文件常量保证。
-	river.AddWorker(workers, &cleanupSweepWorker{db: db, logger: logger})
+	river.AddWorker(workers, &cleanupSweepWorker{db: db, logger: logger, progress: progress})
 	return true, nil
 }
 
@@ -121,5 +130,6 @@ func (m *Manager) EnqueueCleanupSweep(ctx context.Context) error {
 	if _, err := m.client.Insert(ctx, CleanupSweepArgs{Cutoff: time.Now().UTC().Add(-cleanupSweepRetention)}, &opts); err != nil {
 		return err
 	}
+	m.progress.markTriggered("cleanup_sweep", "正在准备清理过期数据...")
 	return nil
 }

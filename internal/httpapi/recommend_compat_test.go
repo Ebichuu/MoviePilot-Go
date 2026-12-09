@@ -267,3 +267,44 @@ func TestAniListDiscoverReturnsMediaList(t *testing.T) {
 		t.Fatalf("缺少海报: %#v", items[0])
 	}
 }
+
+func TestAniListDiscoverForwardsExploreFilterVariables(t *testing.T) {
+	var gotVariables map[string]any
+	var gotQuery string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var reqBody struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&reqBody)
+		gotQuery = reqBody.Query
+		gotVariables = reqBody.Variables
+		_, _ = w.Write([]byte(`{"data":{"Page":{"media":[
+			{"id":154587,"title":{"romaji":"Sousou no Frieren","english":"Frieren: Beyond Journey's End","native":"葬送のフリーレン"},
+			 "seasonYear":2023,"startDate":{"year":2023},"description":"芙莉莲",
+			 "coverImage":{"extraLarge":"https://img/frieren.jpg"},"averageScore":91,"episodes":28,"synonyms":[]}
+		]}}}`))
+	}))
+	defer server.Close()
+
+	client := newMetadataHTTPClient(t)
+	anilist := metadata.NewAniList(client, server.URL)
+	deps, _ := metadataDeps(t, anilist)
+	deps.Discover = metadata.NewDiscover(nil, nil, nil, anilist)
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/anilist/discover?sort=SCORE_DESC&format=TV&genre=Fantasy&season=FALL&season_year=2023&status=FINISHED&country=JP&page=2", nil)
+	deps.anilistDiscover(recorder, req)
+
+	items := decodeMediaArray(t, recorder.Body.Bytes())
+	if len(items) != 1 || items[0]["media_id"] != "154587" {
+		t.Fatalf("筛选结果异常: %#v", items)
+	}
+	if !strings.Contains(gotQuery, "genre: $genre") || !strings.Contains(gotQuery, "countryOfOrigin: $countryOfOrigin") {
+		t.Fatalf("GraphQL 未拼接筛选条件: %s", gotQuery)
+	}
+	if gotVariables["genre"] != "Fantasy" || gotVariables["format"] != "TV" || gotVariables["season"] != "FALL" ||
+		gotVariables["seasonYear"] != float64(2023) || gotVariables["status"] != "FINISHED" ||
+		gotVariables["countryOfOrigin"] != "JP" || gotVariables["page"] != float64(2) {
+		t.Fatalf("GraphQL 变量不匹配: %#v", gotVariables)
+	}
+}

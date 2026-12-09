@@ -64,6 +64,17 @@ func (a *HDDolbyAdapter) SiteID() int            { return a.id }
 func (a *HDDolbyAdapter) ResolverKind() string   { return "hddolby" }
 func (a *HDDolbyAdapter) ResolverVersion() int16 { return downloadResolverVersionV1 }
 
+func (a *HDDolbyAdapter) SignIn(ctx context.Context, username, password string) (string, error) {
+	return a.SignInWithCode(ctx, username, password, "")
+}
+
+func (a *HDDolbyAdapter) SignInWithCode(ctx context.Context, username, password, code string) (string, error) {
+	if a == nil {
+		return "", siteTestFailure("站点适配器未初始化")
+	}
+	return signInNexusPHPForm(ctx, a.client, a.site, a.headers, "/takelogin.php", username, password, code)
+}
+
 func (a *HDDolbyAdapter) Search(ctx context.Context, query Query) ([]Resource, error) {
 	if query.Page < 0 {
 		query.Page = 0

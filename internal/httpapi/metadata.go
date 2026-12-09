@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -31,18 +32,63 @@ func (d Dependencies) identifyMedia(
 		item, err := d.Metadata.Detail(ctx, source, id)
 		return item, err == nil, err
 	}
-	keyword := parsed.Name()
-	if keyword == "" {
-		keyword = strings.TrimSpace(fallbackTitle)
+	keywords := make([]string, 0, 3)
+	addKeyword := func(raw string) {
+		k := strings.TrimSpace(raw)
+		if k == "" {
+			return
+		}
+		for _, existing := range keywords {
+			if strings.EqualFold(existing, k) {
+				return
+			}
+		}
+		keywords = append(keywords, k)
 	}
+	addKeyword(parsed.Name())
+	addKeyword(parsed.ChineseName)
+	addKeyword(parsed.EnglishName)
+	if len(keywords) == 0 {
+		addKeyword(fallbackTitle)
+	}
+
 	year, _ := strconv.Atoi(parsed.Year)
-	match, found, err := d.Metadata.Recognize(ctx, metadata.Query{
-		Keyword: keyword,
-		Type:    metadataMediaType(parsed.Type),
-		Year:    year,
-		Source:  source,
-	})
-	return match.Media, found, err
+	mType := metadataMediaType(parsed.Type)
+	var lastErr error
+	for _, kw := range keywords {
+		match, found, err := d.Metadata.Recognize(ctx, metadata.Query{
+			Keyword: kw,
+			Type:    mType,
+			Year:    year,
+			Source:  source,
+		})
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if found {
+			return match.Media, true, nil
+		}
+	}
+	// 多季剧集（S02+）标题中的年份常为当季播出年份而非 TMDB 首播年份（Season 1），回退无年份精确剧集检索。
+	if year > 0 && parsed.Type == media.TypeTV && parsed.BeginSeason > 1 {
+		for _, kw := range keywords {
+			match, found, err := d.Metadata.Recognize(ctx, metadata.Query{
+				Keyword: kw,
+				Type:    mType,
+				Year:    0,
+				Source:  source,
+			})
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			if found {
+				return match.Media, true, nil
+			}
+		}
+	}
+	return metadata.Media{}, false, lastErr
 }
 
 func typedMetadataID(source, id string, mediaType media.MediaType) string {
@@ -119,7 +165,7 @@ func v2MediaInfoDefaults() map[string]any {
 		"origin_country":       []string{},
 		"original_name":        nil,
 		"production_companies": []any{},
-		"production_countries": []string{},
+		"production_countries": []any{},
 		"spoken_languages":     []any{},
 		"release_dates":        []any{},
 		"status":               nil,
@@ -159,7 +205,8 @@ func v2MediaInfo(item metadata.Media, season int) map[string]any {
 	}
 	info["names"] = aliases
 	info["mediaid_prefix"] = item.Source
-	info["media_id"] = item.ID
+	cleanID := strings.TrimPrefix(strings.TrimPrefix(item.ID, "movie:"), "tv:")
+	info["media_id"] = cleanID
 	info["seasons"] = seasons
 	info["season_info"] = seasonInfo
 	info["backdrop_path"] = item.BackdropURL
@@ -168,8 +215,14 @@ func v2MediaInfo(item metadata.Media, season int) map[string]any {
 	if item.OriginCountries != nil {
 		info["origin_country"] = item.OriginCountries
 	}
-	if item.ProductionCountries != nil {
-		info["production_countries"] = item.ProductionCountries
+	if len(item.ProductionCountries) > 0 {
+		countries := make([]any, 0, len(item.ProductionCountries))
+		for _, country := range item.ProductionCountries {
+			if trimmed := strings.TrimSpace(country); trimmed != "" {
+				countries = append(countries, map[string]any{"iso_3166_1": trimmed, "name": trimmed})
+			}
+		}
+		info["production_countries"] = countries
 	}
 	if item.GenreIDs != nil {
 		info["genre_ids"] = item.GenreIDs
@@ -186,7 +239,7 @@ func v2MediaInfo(item metadata.Media, season int) map[string]any {
 	// 详情页的「类型 / 片长 / 演员 / 导演」区块读这些字段：数据源给了就填，
 	// 没给就保持空数组/0，前端不渲染整块，而不是显示空白卡片。
 	info["actors"] = v2MediaPersons(item.Actors)
-	info["directors"] = v2MediaPersons(item.Directors)
+	info["directors"] = v2MediaDirectors(item.Directors)
 	if len(item.Genres) > 0 {
 		genres := make([]any, 0, len(item.Genres))
 		for _, name := range item.Genres {
@@ -213,6 +266,9 @@ func v2MediaInfo(item metadata.Media, season int) map[string]any {
 	}
 	if item.ReleaseDate != "" {
 		info["release_date"] = item.ReleaseDate
+		if mediaType == "电视剧" {
+			info["first_air_date"] = item.ReleaseDate
+		}
 	}
 	if item.VoteCount > 0 {
 		info["vote_count"] = item.VoteCount
@@ -225,7 +281,7 @@ func v2MediaInfo(item metadata.Media, season int) map[string]any {
 }
 
 // v2MediaPersons 把识别层的演职员转成 V2 `schemas.MediaPerson` 的 JSON 形状。
-// 前端 PersonCard 读 source / name / character，头像优先 profile_path（TMDB）。
+// 前端 PersonCard 读 source / name / character，头像优先 profile_path（TMDB）或 avatar（豆瓣）。
 func v2MediaPersons(people []metadata.MediaPerson) []any {
 	result := make([]any, 0, len(people))
 	for _, person := range people {
@@ -235,10 +291,203 @@ func v2MediaPersons(people []metadata.MediaPerson) []any {
 		}
 		if person.ProfilePath != "" {
 			entry["profile_path"] = person.ProfilePath
+			if strings.EqualFold(person.Source, "douban") {
+				entry["avatar"] = person.ProfilePath
+			}
 		}
 		result = append(result, entry)
 	}
 	return result
+}
+
+// v2MediaDirectors 在 MediaPerson 基础上补齐详情页导演列表依赖的 job / roles / url 字段，
+// 避免豆瓣详情页 `director.roles.join("、")` 因 roles 缺省抛 TypeError 导致白屏。
+func v2MediaDirectors(people []metadata.MediaPerson) []any {
+	result := make([]any, 0, len(people))
+	for _, person := range people {
+		job := strings.TrimSpace(person.Character)
+		if job == "" {
+			job = "Director"
+		}
+		roleLabel := strings.TrimSpace(person.Character)
+		if roleLabel == "" {
+			roleLabel = "导演"
+		}
+		entry := map[string]any{
+			"source":    person.Source,
+			"id":        person.ID,
+			"type":      person.Type,
+			"name":      person.Name,
+			"character": person.Character,
+			"job":       job,
+			"roles":     []string{roleLabel},
+		}
+		if person.ProfilePath != "" {
+			entry["profile_path"] = person.ProfilePath
+			if strings.EqualFold(person.Source, "douban") {
+				entry["avatar"] = person.ProfilePath
+			}
+		}
+		if strings.EqualFold(person.Source, "douban") && strings.TrimSpace(person.ID) != "" {
+			entry["url"] = "https://movie.douban.com/celebrity/" + strings.TrimSpace(person.ID) + "/"
+		}
+		result = append(result, entry)
+	}
+	return result
+}
+
+var releaseGroupSuffixRe = regexp.MustCompile(`(?i)[-@]([A-Za-z0-9]+(?:@[A-Za-z0-9]+)?)(?:\.[A-Za-z0-9]{2,4})?$`)
+var trailingBracketTagsRe = regexp.MustCompile(`(?:\s*\[[^\]]*\])+$`)
+
+var builtinWebSources = []struct {
+	pattern *regexp.Regexp
+	label   string
+}{
+	{regexp.MustCompile(`(?i)(?:^|[\s.\-_\[])(?:NF|Netflix)(?:$|[\s.\-_\]])`), "Netflix"},
+	{regexp.MustCompile(`(?i)(?:^|[\s.\-_\[])(?:DSNP|Disney\+)(?:$|[\s.\-_\]])`), "Disney+"},
+	{regexp.MustCompile(`(?i)(?:^|[\s.\-_\[])(?:AMZN|Amazon)(?:$|[\s.\-_\]])`), "Amazon"},
+	{regexp.MustCompile(`(?i)(?:^|[\s.\-_\[])(?:ATVP|AppleTV\+?)(?:$|[\s.\-_\]])`), "AppleTV+"},
+	{regexp.MustCompile(`(?i)(?:^|[\s.\-_\[])(?:HMAX|HBO\s*Max)(?:$|[\s.\-_\]])`), "Max"},
+	{regexp.MustCompile(`(?i)(?:^|[\s.\-_\[])(?:Baha|Bilibili|B-Global)(?:$|[\s.\-_\]])`), "Bilibili"},
+	{regexp.MustCompile(`(?i)(?:^|[\s.\-_\[])(?:iQIYI|IQ)(?:$|[\s.\-_\]])`), "iQIYI"},
+	{regexp.MustCompile(`(?i)(?:^|[\s.\-_\[])(?:WeTV|Tencent)(?:$|[\s.\-_\]])`), "Tencent"},
+	{regexp.MustCompile(`(?i)(?:^|[\s.\-_\[])(?:CR|Crunchyroll)(?:$|[\s.\-_\]])`), "Crunchyroll"},
+}
+
+// v2MetaInfo 将标题解析结果投影为 V2 `schemas.MetaInfo` JSON 形状：
+// 保留 ParseResult 原有全部字段，同时补齐前端 TorrentCard / TorrentFilterBar /
+// MediaInfoDialog / NameTestView 直接读取的 name、season_episode、org_string、
+// title、subtitle、edition、web_source、resource_team、release_group、resource_term 与 apply_words。
+func v2MetaInfo(parsed media.ParseResult, rawTitle, rawSubtitle string) map[string]any {
+	rawTitle = strings.TrimSpace(rawTitle)
+	rawSubtitle = strings.TrimSpace(rawSubtitle)
+	orgString := rawTitle
+	if orgString == "" {
+		orgString = strings.TrimSpace(parsed.OriginalName)
+	}
+	name := strings.TrimSpace(parsed.Name())
+	if name == "" {
+		name = orgString
+	}
+	seasonStr := strings.TrimSpace(parsed.Season())
+	episodeStr := strings.TrimSpace(parsed.Episode())
+	seasonEpisode := strings.TrimSpace(seasonStr + episodeStr)
+
+	editionParts := make([]string, 0, 2)
+	if rt := strings.TrimSpace(parsed.ResourceType); rt != "" {
+		editionParts = append(editionParts, rt)
+	}
+	if re := strings.TrimSpace(parsed.ResourceEffect); re != "" {
+		editionParts = append(editionParts, re)
+	}
+	edition := strings.Join(editionParts, " ")
+
+	webSource := extractMetaWebSource(orgString)
+	team := extractMetaReleaseGroup(orgString)
+
+	termParts := make([]string, 0, 4)
+	for _, p := range []string{edition, strings.TrimSpace(parsed.Resolution), strings.TrimSpace(parsed.VideoEncode), strings.TrimSpace(parsed.AudioEncode)} {
+		if p != "" {
+			termParts = append(termParts, p)
+		}
+	}
+
+	applied := parsed.AppliedWords
+	if applied == nil {
+		applied = []string{}
+	}
+
+	out := map[string]any{
+		"org_string":      orgString,
+		"title":           orgString,
+		"subtitle":        rawSubtitle,
+		"name":            name,
+		"cn_name":         parsed.ChineseName,
+		"en_name":         parsed.EnglishName,
+		"type":            string(parsed.Type),
+		"year":            parsed.Year,
+		"season_episode":  seasonEpisode,
+		"begin_season":    nilIfZero(parsed.BeginSeason),
+		"end_season":      nilIfZero(parsed.EndSeason),
+		"begin_episode":   nilIfZero(parsed.BeginEpisode),
+		"end_episode":     nilIfZero(parsed.EndEpisode),
+		"total_season":    0,
+		"total_episode":   0,
+		"resource_type":   optionalText(strings.TrimSpace(parsed.ResourceType)),
+		"resource_effect": optionalText(strings.TrimSpace(parsed.ResourceEffect)),
+		"resource_pix":    optionalText(strings.TrimSpace(parsed.Resolution)),
+		"resource_team":   optionalText(team),
+		"release_group":   optionalText(team),
+		"video_encode":    optionalText(strings.TrimSpace(parsed.VideoEncode)),
+		"audio_encode":    optionalText(strings.TrimSpace(parsed.AudioEncode)),
+		"edition":         edition,
+		"web_source":      webSource,
+		"resource_term":   strings.Join(termParts, " "),
+		"part":            optionalText(strings.TrimSpace(parsed.Part)),
+		"apply_words":     applied,
+	}
+	if parsed.OriginalName != "" {
+		out["original_name"] = parsed.OriginalName
+	}
+	if parsed.VideoBit != "" {
+		out["video_bit"] = parsed.VideoBit
+	}
+	if parsed.FPS > 0 {
+		out["fps"] = parsed.FPS
+	}
+	if parsed.MediaSource != "" {
+		out["media_source"] = parsed.MediaSource
+	}
+	if parsed.MediaID != "" {
+		out["media_id"] = parsed.MediaID
+	}
+	if parsed.EpisodeGroup != "" {
+		out["episode_group"] = parsed.EpisodeGroup
+	}
+	return out
+}
+
+func nilIfZero(v int) any {
+	if v == 0 {
+		return nil
+	}
+	return v
+}
+
+func extractMetaWebSource(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	for _, item := range builtinWebSources {
+		if item.pattern.MatchString(raw) {
+			return item.label
+		}
+	}
+	return ""
+}
+
+func extractMetaReleaseGroup(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	// 去除末尾圆括号/方括号补充标签（如 `[免费]`）后再提取 `-GROUP`。
+	cleaned := strings.TrimSpace(trailingBracketTagsRe.ReplaceAllString(trimmed, ""))
+	m := releaseGroupSuffixRe.FindStringSubmatch(cleaned)
+	if len(m) < 2 {
+		return ""
+	}
+	candidate := strings.TrimSpace(m[1])
+	upper := strings.ToUpper(candidate)
+	switch upper {
+	case "", "DL", "RIP", "RAY", "HD", "HDR", "HDR10", "DV", "AAC", "AC3", "DTS", "FLAC",
+		"X264", "X265", "H264", "H265", "HEVC", "AVC", "10BIT", "8BIT", "1080P", "2160P", "720P", "4K":
+		return ""
+	}
+	if len(candidate) < 2 || len(candidate) > 24 {
+		return ""
+	}
+	return candidate
 }
 
 func v2MediaSeasons(item metadata.Media, requestedSeason int) (map[int]any, []metadata.SeasonInfo) {

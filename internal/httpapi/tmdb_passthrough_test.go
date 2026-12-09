@@ -24,90 +24,133 @@ func tmdbDeps(t *testing.T, baseURL string) (Dependencies, *bytes.Buffer) {
 }
 
 func TestTMDBPassthroughEndpointPaths(t *testing.T) {
+	var gotPath string
+	var gotQuery string
+	var gotAuth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
+		gotAuth = r.Header.Get("Authorization")
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 7, "origin": "tmdb"})
+	}))
+
+	deps, _ := tmdbDeps(t, server.URL)
+	recorder := httptest.NewRecorder()
+	deps.tmdbPerson(recorder, chiRequest(http.MethodGet, "", map[string]string{"person_id": "5"}, ""))
+	server.Close()
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("人物: 状态码 = %d", recorder.Code)
+	}
+	// 人物详情原始 JSON 原样透传，供 PersonDetailView 读取 birthday/biography 等字段。
+	if !strings.Contains(recorder.Body.String(), `"origin":"tmdb"`) {
+		t.Fatalf("人物: 响应体 = %s", recorder.Body.String())
+	}
+	if gotPath != "/3/person/5" {
+		t.Fatalf("人物: 上游路径 = %q，期望 /3/person/5", gotPath)
+	}
+	if gotAuth != "Bearer tmdb-token" {
+		t.Fatalf("人物: Authorization = %q", gotAuth)
+	}
+	if !strings.Contains(gotQuery, "language=zh-CN") {
+		t.Fatalf("人物: 查询参数 = %q，缺少 language=zh-CN", gotQuery)
+	}
+	if strings.Contains(gotQuery, "tmdb-token") {
+		t.Fatalf("人物: 凭据不应出现在查询串: %q", gotQuery)
+	}
+}
+
+func TestTMDBMediaListEndpointsReturnV2MediaInfoArray(t *testing.T) {
 	cases := []struct {
-		name    string
-		handler func(Dependencies, http.ResponseWriter, *http.Request)
-		params  map[string]string
-		path    string
-		query   map[string]string
+		name         string
+		handler      func(Dependencies, http.ResponseWriter, *http.Request)
+		params       map[string]string
+		rawQuery     string
+		wantPath     string
+		wantQuery    string
+		upstreamJSON string
+		wantTitle    string
+		wantType     string
+		wantMediaID  string
 	}{
 		{
-			name:    "合集",
-			handler: func(d Dependencies, w http.ResponseWriter, r *http.Request) { d.tmdbCollection(w, r) },
-			params:  map[string]string{"collection_id": "42"},
-			path:    "/3/collection/42",
+			name:         "合集",
+			handler:      func(d Dependencies, w http.ResponseWriter, r *http.Request) { d.tmdbCollection(w, r) },
+			params:       map[string]string{"collection_id": "42"},
+			wantPath:     "/3/collection/42",
+			upstreamJSON: `{"id":42,"name":"沙丘系列","parts":[{"id":438631,"media_type":"movie","title":"沙丘","release_date":"2021-09-15","poster_path":"/dune.jpg"}]}`,
+			wantTitle:    "沙丘",
+			wantType:     "电影",
+			wantMediaID:  "438631",
 		},
 		{
-			name:    "人物",
-			handler: func(d Dependencies, w http.ResponseWriter, r *http.Request) { d.tmdbPerson(w, r) },
-			params:  map[string]string{"person_id": "5"},
-			path:    "/3/person/5",
+			name:         "人物作品",
+			handler:      func(d Dependencies, w http.ResponseWriter, r *http.Request) { d.tmdbPersonCredits(w, r) },
+			params:       map[string]string{"person_id": "5"},
+			wantPath:     "/3/person/5/combined_credits",
+			upstreamJSON: `{"id":5,"cast":[{"id":693134,"media_type":"movie","title":"沙丘2","release_date":"2024-02-27"},{"id":693134,"media_type":"movie","title":"沙丘2","release_date":"2024-02-27"}]}`,
+			wantTitle:    "沙丘2",
+			wantType:     "电影",
+			wantMediaID:  "693134",
 		},
 		{
-			name:    "人物作品",
-			handler: func(d Dependencies, w http.ResponseWriter, r *http.Request) { d.tmdbPersonCredits(w, r) },
-			params:  map[string]string{"person_id": "5"},
-			path:    "/3/person/5/combined_credits",
+			name:         "推荐",
+			handler:      func(d Dependencies, w http.ResponseWriter, r *http.Request) { d.tmdbRecommend(w, r) },
+			params:       map[string]string{"tmdbid": "3", "type_name": string(media.TypeTV)},
+			wantPath:     "/3/tv/3/recommendations",
+			wantQuery:    "page=1",
+			upstreamJSON: `{"page":1,"results":[{"id":1399,"media_type":"tv","name":"权力的游戏","first_air_date":"2011-04-17"}]}`,
+			wantTitle:    "权力的游戏",
+			wantType:     "电视剧",
+			wantMediaID:  "1399",
 		},
 		{
-			name:    "推荐",
-			handler: func(d Dependencies, w http.ResponseWriter, r *http.Request) { d.tmdbRecommend(w, r) },
-			params:  map[string]string{"tmdbid": "3", "type_name": string(media.TypeTV)},
-			path:    "/3/tv/3/recommendations",
-		},
-		{
-			name:    "相似",
-			handler: func(d Dependencies, w http.ResponseWriter, r *http.Request) { d.tmdbSimilar(w, r) },
-			params:  map[string]string{"tmdbid": "3", "type_name": "电影"},
-			path:    "/3/movie/3/similar",
-			// 相似接口必须带 page=1，否则 TMDB 会返回默认页但与 V2 语义不一致。
-			query: map[string]string{"page": "1"},
+			name:         "相似",
+			handler:      func(d Dependencies, w http.ResponseWriter, r *http.Request) { d.tmdbSimilar(w, r) },
+			params:       map[string]string{"tmdbid": "3", "type_name": "电影"},
+			wantPath:     "/3/movie/3/similar",
+			wantQuery:    "page=1",
+			upstreamJSON: `{"page":1,"results":[{"id":603,"title":"黑客帝国","release_date":"1999-03-31"}]}`,
+			wantTitle:    "黑客帝国",
+			wantType:     "电影",
+			wantMediaID:  "603",
 		},
 	}
 
-	for _, testCase := range cases {
-		var gotPath string
-		var gotQuery string
-		var gotAuth string
+	for _, tc := range cases {
+		var gotPath, gotQuery, gotAuth string
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			gotPath = r.URL.Path
 			gotQuery = r.URL.RawQuery
 			gotAuth = r.Header.Get("Authorization")
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": 7, "origin": "tmdb"})
+			_, _ = w.Write([]byte(tc.upstreamJSON))
 		}))
-
 		deps, _ := tmdbDeps(t, server.URL)
 		recorder := httptest.NewRecorder()
-		testCase.handler(deps, recorder, chiRequest(http.MethodGet, "", testCase.params, ""))
+		tc.handler(deps, recorder, chiRequest(http.MethodGet, "", tc.params, tc.rawQuery))
 		server.Close()
 
 		if recorder.Code != http.StatusOK {
-			t.Fatalf("%s: 状态码 = %d", testCase.name, recorder.Code)
+			t.Fatalf("%s: 状态码 = %d", tc.name, recorder.Code)
 		}
-		// 原始 JSON 必须原样透传，不能被包装或裁剪。
-		if !strings.Contains(recorder.Body.String(), `"origin":"tmdb"`) {
-			t.Fatalf("%s: 响应体 = %s", testCase.name, recorder.Body.String())
+		if gotPath != tc.wantPath {
+			t.Fatalf("%s: 上游路径 = %q，期望 %q", tc.name, gotPath, tc.wantPath)
 		}
-		if gotPath != testCase.path {
-			t.Fatalf("%s: 上游路径 = %q，期望 %q", testCase.name, gotPath, testCase.path)
+		if tc.wantQuery != "" && !strings.Contains(gotQuery, tc.wantQuery) {
+			t.Fatalf("%s: 查询参数 = %q，缺少 %s", tc.name, gotQuery, tc.wantQuery)
 		}
-		for key, want := range testCase.query {
-			if !strings.Contains(gotQuery, key+"="+want) {
-				t.Fatalf("%s: 查询参数 = %q，缺少 %s=%s", testCase.name, gotQuery, key, want)
-			}
+		if gotAuth != "Bearer tmdb-token" || !strings.Contains(gotQuery, "language=zh-CN") || strings.Contains(gotQuery, "tmdb-token") {
+			t.Fatalf("%s: 鉴权或查询参数异常 auth=%q query=%q", tc.name, gotAuth, gotQuery)
 		}
-		// 凭据与语言必须由客户端补上，不能指望调用方传。
-		// v4 Read Access Token 走 Authorization 头，绝不能出现在 URL 里（会进日志）。
-		if gotAuth != "Bearer tmdb-token" {
-			t.Fatalf("%s: Authorization = %q", testCase.name, gotAuth)
+		var items []map[string]any
+		if err := json.Unmarshal(recorder.Body.Bytes(), &items); err != nil {
+			t.Fatalf("%s: 响应不是 V2 MediaInfo 数组: %v; body=%s", tc.name, err, recorder.Body.String())
 		}
-		for _, needle := range []string{"language=zh-CN"} {
-			if !strings.Contains(gotQuery, needle) {
-				t.Fatalf("%s: 查询参数 = %q，缺少 %s", testCase.name, gotQuery, needle)
-			}
+		if len(items) != 1 {
+			t.Fatalf("%s: 条目数 = %d，期望 1; body=%s", tc.name, len(items), recorder.Body.String())
 		}
-		if strings.Contains(gotQuery, "tmdb-token") {
-			t.Fatalf("%s: 凭据不应出现在查询串: %q", testCase.name, gotQuery)
+		if items[0]["title"] != tc.wantTitle || items[0]["type"] != tc.wantType || items[0]["media_id"] != tc.wantMediaID {
+			t.Fatalf("%s: 首条 = %#v", tc.name, items[0])
 		}
 	}
 }
@@ -136,7 +179,7 @@ func TestTMDBPassthroughUpstreamFailure(t *testing.T) {
 	deps, logs := tmdbDeps(t, server.URL)
 
 	recorder := httptest.NewRecorder()
-	deps.tmdbCollection(recorder, chiRequest(http.MethodGet, "", map[string]string{"collection_id": "8"}, ""))
+	deps.tmdbPerson(recorder, chiRequest(http.MethodGet, "", map[string]string{"person_id": "8"}, ""))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("上游失败仍应返回 200 以符合 V2 前端约定，实际 %d", recorder.Code)
@@ -148,9 +191,15 @@ func TestTMDBPassthroughUpstreamFailure(t *testing.T) {
 	if strings.Contains(body, "tmdb-token") {
 		t.Fatal("响应绝不能泄露 TMDB 凭据")
 	}
+	// 列表型接口上游失败降级为空数组 []，避免前端 MediaCardListView 报 e.map is not a function。
+	listRecorder := httptest.NewRecorder()
+	deps.tmdbCollection(listRecorder, chiRequest(http.MethodGet, "", map[string]string{"collection_id": "8"}, ""))
+	if strings.TrimSpace(listRecorder.Body.String()) != "[]" {
+		t.Fatalf("合集上游失败应降级为 []，实际 %s", listRecorder.Body.String())
+	}
 	// 日志里要能定位是哪个路径失败，但不含凭据。
 	logOutput := logs.String()
-	if !strings.Contains(logOutput, "collection/8") {
+	if !strings.Contains(logOutput, "person/8") || !strings.Contains(logOutput, "collection/8") {
 		t.Fatalf("日志缺少请求路径: %s", logOutput)
 	}
 	if strings.Contains(logOutput, "tmdb-token") {

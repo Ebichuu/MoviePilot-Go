@@ -25,31 +25,31 @@ type SiteStore interface {
 }
 
 type siteRequest struct {
-	ID            int             `json:"id"`
-	Name          string          `json:"name"`
-	Domain        string          `json:"domain"`
-	URL           string          `json:"url"`
-	Adapter       string          `json:"adapter"`
-	Parser        string          `json:"parser"`
-	Pri           siteOptionalInt `json:"pri"`
-	RSS           *string         `json:"rss"`
-	Cookie        *string         `json:"cookie"`
-	UA            *string         `json:"ua"`
-	APIKey        *string         `json:"apikey"`
-	Token         *string         `json:"token"`
-	Proxy         siteFlag        `json:"proxy"`
-	Filter        *string         `json:"filter"`
-	Render        siteFlag        `json:"render"`
-	Public        siteFlag        `json:"public"`
-	Note          any             `json:"note"`
-	Timeout       siteOptionalInt `json:"timeout"`
-	LimitInterval siteOptionalInt `json:"limit_interval"`
-	LimitCount    siteOptionalInt `json:"limit_count"`
-	LimitSeconds  siteOptionalInt `json:"limit_seconds"`
-	IsActive      *bool           `json:"is_active"`
-	Enabled       *bool           `json:"enabled"`
-	Downloader    *string         `json:"downloader"`
-	Config        map[string]any  `json:"config"`
+	ID            siteOptionalInt  `json:"id"`
+	Name          string           `json:"name"`
+	Domain        string           `json:"domain"`
+	URL           string           `json:"url"`
+	Adapter       string           `json:"adapter"`
+	Parser        string           `json:"parser"`
+	Pri           siteOptionalInt  `json:"pri"`
+	RSS           *string          `json:"rss"`
+	Cookie        *string          `json:"cookie"`
+	UA            *string          `json:"ua"`
+	APIKey        *string          `json:"apikey"`
+	Token         *string          `json:"token"`
+	Proxy         siteFlag         `json:"proxy"`
+	Filter        *string          `json:"filter"`
+	Render        siteFlag         `json:"render"`
+	Public        siteFlag         `json:"public"`
+	Note          any              `json:"note"`
+	Timeout       siteOptionalInt  `json:"timeout"`
+	LimitInterval siteOptionalInt  `json:"limit_interval"`
+	LimitCount    siteOptionalInt  `json:"limit_count"`
+	LimitSeconds  siteOptionalInt  `json:"limit_seconds"`
+	IsActive      siteOptionalBool `json:"is_active"`
+	Enabled       siteOptionalBool `json:"enabled"`
+	Downloader    *string          `json:"downloader"`
+	Config        map[string]any   `json:"config"`
 }
 
 func (d Dependencies) siteStore() SiteStore {
@@ -169,7 +169,7 @@ func (d Dependencies) updateSite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	id := input.ID
+	id := input.ID.Value
 	routeID := strings.TrimSpace(chi.URLParam(r, "siteid"))
 	if routeID != "" {
 		parsedRouteID, routeErr := parseSiteID(routeID)
@@ -298,8 +298,8 @@ func decodeSiteRequest(r *http.Request) (siteRequest, error) {
 
 func (input siteRequest) toSite(create bool, current database.Site) (database.Site, error) {
 	site := current
-	if !create && input.ID > 0 {
-		site.ID = input.ID
+	if !create && input.ID.Value > 0 {
+		site.ID = input.ID.Value
 	}
 	if input.Name != "" {
 		site.Name = strings.TrimSpace(input.Name)
@@ -314,20 +314,28 @@ func (input siteRequest) toSite(create bool, current database.Site) (database.Si
 	if adapter == "" {
 		adapter = configString(input.Config, "adapter")
 	}
-	if adapter == "" && create {
-		if configString(input.Config, "format") != "" {
+	if adapter == "" && (create || strings.TrimSpace(site.Adapter) == "") {
+		if configString(input.Config, "format") != "" || configString(site.Config, "format") != "" {
 			adapter = "declarative"
 		} else {
-			adapter = inferSiteAdapter(input.URL, input.Name)
+			targetURL := input.URL
+			if strings.TrimSpace(targetURL) == "" {
+				targetURL = site.URL
+			}
+			targetName := input.Name
+			if strings.TrimSpace(targetName) == "" {
+				targetName = site.Name
+			}
+			adapter = inferSiteAdapter(targetURL, targetName)
 		}
 	}
 	if adapter != "" {
 		site.Adapter = adapter
 	}
-	if input.IsActive != nil {
-		site.Enabled = *input.IsActive
-	} else if input.Enabled != nil {
-		site.Enabled = *input.Enabled
+	if input.IsActive.Set {
+		site.Enabled = input.IsActive.Value
+	} else if input.Enabled.Set {
+		site.Enabled = input.Enabled.Value
 	} else if create {
 		site.Enabled = true
 	}
@@ -455,7 +463,35 @@ func (d Dependencies) validateSite(site database.Site) error {
 	if d.SiteValidator == nil {
 		return nil
 	}
-	return d.SiteValidator(site)
+	if err := d.SiteValidator(site); err != nil {
+		if isMissingSiteCredentialError(err) {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// isMissingSiteCredentialError 允许先保存尚未填写 Cookie/APIKey 的站点（以便后续通过 CookieCloud 或账号密码登录补全凭据），
+// 同时保留 URL、SSRF、协议格式及凭据格式等全部安全校验。
+func isMissingSiteCredentialError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	for _, token := range []string{
+		"未配置 Cookie",
+		"未配置 API Key",
+		"未配置 API AuthKey",
+		"未配置 Passkey",
+		"未配置 apikey",
+		"未配置 Token",
+	} {
+		if strings.Contains(msg, token) {
+			return true
+		}
+	}
+	return false
 }
 
 func (d Dependencies) reloadSites(ctx context.Context) error {

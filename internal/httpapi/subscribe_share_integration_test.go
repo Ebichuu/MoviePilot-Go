@@ -224,8 +224,15 @@ func TestSubscribeShareStoreIntegration(t *testing.T) {
 	recorder = httptest.NewRecorder()
 	Dependencies{Store: deps.Store}.subscribeFileList(recorder, httpapiClaimsRequest(http.MethodGet,
 		"/subscribe/files/1", map[string]string{"subscribe_id": intToString(showID)}, aliceClaims))
-	if files := decodeMapList(t, recorder); len(files) != 0 {
-		t.Fatalf("已知订阅文件 = %d", len(files))
+	var fileInfo map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &fileInfo); err != nil {
+		t.Fatalf("解析订阅文件信息失败: %v (%s)", err, recorder.Body.String())
+	}
+	if _, hasSub := fileInfo["subscribe"].(map[string]any); !hasSub {
+		t.Fatalf("已知订阅文件缺少 subscribe 字段: %#v", fileInfo)
+	}
+	if _, hasEps := fileInfo["episodes"].(map[string]any); !hasEps {
+		t.Fatalf("已知订阅文件缺少 episodes 字段: %#v", fileInfo)
 	}
 
 	// 删除：非法 ID、他人分享、本人分享。

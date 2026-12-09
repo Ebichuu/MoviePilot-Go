@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -244,6 +245,7 @@ type rssSweepWorker struct {
 	handler      RSSSweepHandler
 	now          func() time.Time
 	recordOutput func(context.Context, RSSSweepState) error
+	progress     *progressTracker
 }
 
 func (w *rssSweepWorker) Work(ctx context.Context, job *river.Job[RSSSweepArgs]) error {
@@ -271,9 +273,12 @@ func (w *rssSweepWorker) Work(ctx context.Context, job *river.Job[RSSSweepArgs])
 		return river.JobCancel(ErrInvalidRSSSweepArgs)
 	}
 
-	nextState, handlerErr := w.handler.HandleRSSSweep(ctx, job.Args.Cutoff.UTC(), state)
+	w.progress.begin("subscribe_refresh", 15, "正在扫描到期订阅 RSS 站点...")
+	workCtx := withTrackerProgress(ctx, w.progress, "subscribe_refresh")
+	nextState, handlerErr := w.handler.HandleRSSSweep(workCtx, job.Args.Cutoff.UTC(), state)
 	if nextState.Initialized {
 		if err := validateInitializedRSSSweepState(nextState); err != nil {
+			w.progress.finish("subscribe_refresh", "订阅 RSS 刷新参数校验失败")
 			return river.JobCancel(ErrInvalidRSSSweepArgs)
 		}
 		recordOutput := w.recordOutput
@@ -283,23 +288,34 @@ func (w *rssSweepWorker) Work(ctx context.Context, job *river.Job[RSSSweepArgs])
 			}
 		}
 		if err := recordOutput(ctx, nextState); err != nil {
+			w.progress.finish("subscribe_refresh", "订阅 RSS 刷新状态落库失败")
 			if contextErr := sanitizedRSSContextError(ctx, err); contextErr != nil {
 				return contextErr
 			}
 			return ErrRSSSweepExecution
 		}
 	} else if handlerErr == nil || errors.Is(handlerErr, ErrRSSSweepPending) {
+		w.progress.finish("subscribe_refresh", "订阅 RSS 刷新结束")
 		return river.JobCancel(ErrInvalidRSSSweepArgs)
 	}
 	if contextErr := sanitizedRSSContextError(ctx, handlerErr); contextErr != nil {
+		w.progress.finish("subscribe_refresh", "订阅 RSS 刷新已取消")
 		return contextErr
 	}
 	if errors.Is(handlerErr, ErrRSSSweepPending) {
+		w.progress.hold(
+			"subscribe_refresh",
+			rssSweepPendingSnooze+5*time.Second,
+			55,
+			fmt.Sprintf("等待 %d 个站点 RSS 轮询与匹配完成...", len(nextState.SiteIDs)),
+		)
 		return river.JobSnooze(rssSweepPendingSnooze)
 	}
 	if handlerErr != nil {
+		w.progress.finish("subscribe_refresh", "订阅 RSS 刷新执行结束")
 		return ErrRSSSweepExecution
 	}
+	w.progress.finish("subscribe_refresh", fmt.Sprintf("订阅 RSS 刷新完成（共 %d 个站点）", len(nextState.SiteIDs)))
 	return nil
 }
 
@@ -350,10 +366,14 @@ func validateInitializedRSSSweepState(state RSSSweepState) error {
 func (*rssSweepWorker) Timeout(*river.Job[RSSSweepArgs]) time.Duration { return rssSweepJobTimeout }
 
 func registerRSSSweepWorker(workers *river.Workers, handler RSSSweepHandler) (bool, error) {
+	return registerRSSSweepWorkerWithProgress(workers, handler, nil)
+}
+
+func registerRSSSweepWorkerWithProgress(workers *river.Workers, handler RSSSweepHandler, progress *progressTracker) (bool, error) {
 	if handler == nil {
 		return false, nil
 	}
-	if err := river.AddWorkerSafely(workers, &rssSweepWorker{handler: handler}); err != nil {
+	if err := river.AddWorkerSafely(workers, &rssSweepWorker{handler: handler, progress: progress}); err != nil {
 		return false, errors.New("注册 RSS 增量扫描 worker 失败")
 	}
 	return true, nil
@@ -404,8 +424,9 @@ func rssSweepPeriodicArgs() (river.JobArgs, *river.InsertOpts) {
 
 type rssPollWorker struct {
 	river.WorkerDefaults[RSSPollArgs]
-	handler RSSPollHandler
-	now     func() time.Time
+	handler  RSSPollHandler
+	now      func() time.Time
+	progress *progressTracker
 }
 
 func (w *rssPollWorker) Work(ctx context.Context, job *river.Job[RSSPollArgs]) error {
@@ -430,6 +451,7 @@ func (w *rssPollWorker) Work(ctx context.Context, job *river.Job[RSSPollArgs]) e
 	}
 	args := job.Args
 	args.Cutoff = args.Cutoff.UTC()
+	w.progress.update("subscribe_refresh", 45, fmt.Sprintf("正在轮询站点 #%d RSS...", args.SiteID))
 	err := w.handler.HandleRSSPoll(ctx, args)
 	if contextErr := sanitizedRSSContextError(ctx, err); contextErr != nil {
 		return contextErr
@@ -449,10 +471,14 @@ func (w *rssPollWorker) Work(ctx context.Context, job *river.Job[RSSPollArgs]) e
 func (*rssPollWorker) Timeout(*river.Job[RSSPollArgs]) time.Duration { return rssPollJobTimeout }
 
 func registerRSSPollWorker(workers *river.Workers, handler RSSPollHandler) (bool, error) {
+	return registerRSSPollWorkerWithProgress(workers, handler, nil)
+}
+
+func registerRSSPollWorkerWithProgress(workers *river.Workers, handler RSSPollHandler, progress *progressTracker) (bool, error) {
 	if handler == nil {
 		return false, nil
 	}
-	if err := river.AddWorkerSafely(workers, &rssPollWorker{handler: handler}); err != nil {
+	if err := river.AddWorkerSafely(workers, &rssPollWorker{handler: handler, progress: progress}); err != nil {
 		return false, errors.New("注册 RSS 站点轮询 worker 失败")
 	}
 	return true, nil
@@ -460,8 +486,9 @@ func registerRSSPollWorker(workers *river.Workers, handler RSSPollHandler) (bool
 
 type rssMatchWorker struct {
 	river.WorkerDefaults[RSSMatchArgs]
-	handler RSSMatchHandler
-	now     func() time.Time
+	handler  RSSMatchHandler
+	now      func() time.Time
+	progress *progressTracker
 }
 
 func (w *rssMatchWorker) Work(ctx context.Context, job *river.Job[RSSMatchArgs]) error {
@@ -486,6 +513,7 @@ func (w *rssMatchWorker) Work(ctx context.Context, job *river.Job[RSSMatchArgs])
 	}
 	args := job.Args
 	args.Cutoff = args.Cutoff.UTC()
+	w.progress.update("subscribe_refresh", 80, "正在匹配 RSS 缓存与订阅规则...")
 	err := w.handler.HandleRSSMatch(ctx, args)
 	if contextErr := sanitizedRSSContextError(ctx, err); contextErr != nil {
 		return contextErr
@@ -502,10 +530,14 @@ func (w *rssMatchWorker) Work(ctx context.Context, job *river.Job[RSSMatchArgs])
 func (*rssMatchWorker) Timeout(*river.Job[RSSMatchArgs]) time.Duration { return rssMatchJobTimeout }
 
 func registerRSSMatchWorker(workers *river.Workers, handler RSSMatchHandler) (bool, error) {
+	return registerRSSMatchWorkerWithProgress(workers, handler, nil)
+}
+
+func registerRSSMatchWorkerWithProgress(workers *river.Workers, handler RSSMatchHandler, progress *progressTracker) (bool, error) {
 	if handler == nil {
 		return false, nil
 	}
-	if err := river.AddWorkerSafely(workers, &rssMatchWorker{handler: handler}); err != nil {
+	if err := river.AddWorkerSafely(workers, &rssMatchWorker{handler: handler, progress: progress}); err != nil {
 		return false, errors.New("注册 RSS 全局匹配 worker 失败")
 	}
 	return true, nil

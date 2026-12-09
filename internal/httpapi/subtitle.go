@@ -7,12 +7,16 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/moviepilot-go/moviepilot-go/internal/organization"
+	"github.com/moviepilot-go/moviepilot-go/internal/storage"
 	"github.com/moviepilot-go/moviepilot-go/internal/subtitle"
 )
 
@@ -170,20 +174,23 @@ func writeSubtitleSSEError(w http.ResponseWriter, message string) {
 }
 
 type downloadSubtitleRequest struct {
-	SubtitleIn *subtitle.Subtitle `json:"subtitle_in"`
-	SavePath   string             `json:"save_path"`
-	TMDBID     *int               `json:"tmdbid"`
-	MediaID    string             `json:"media_id"`
+	SubtitleIn  *subtitle.Subtitle `json:"subtitle_in"`
+	Storage     dtFlexString       `json:"storage"`
+	SavePath    dtFlexString       `json:"save_path"`
+	TMDBID      dtFlexOptInt       `json:"tmdbid"`
+	MediaSource dtFlexString       `json:"media_source"`
+	MediaID     any                `json:"media_id"`
 	// 兼容直接扁平传入 Subtitle 字段
-	Site       int    `json:"site"`
-	SiteName   string `json:"site_name"`
-	Title      string `json:"title"`
-	Enclosure  string `json:"enclosure"`
-	SubtitleID string `json:"subtitle_id"`
-	FileName   string `json:"file_name"`
+	Site       dtFlexInt    `json:"site"`
+	SiteName   dtFlexString `json:"site_name"`
+	Title      dtFlexString `json:"title"`
+	Enclosure  dtFlexString `json:"enclosure"`
+	SubtitleID dtFlexString `json:"subtitle_id"`
+	FileName   dtFlexString `json:"file_name"`
 }
 
-// downloadSubtitle 对应 V2 `POST /api/v1/download/subtitle`。
+// downloadSubtitle 对应 V2 `POST /api/v1/download/subtitle`：
+// 同时支持本地目录落盘与 `<storage>:<path>`（115/阿里云盘/SMB/AList/Rclone）远端存储流式直传。
 func (d Dependencies) downloadSubtitle(w http.ResponseWriter, r *http.Request) {
 	var req downloadSubtitleRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -195,12 +202,12 @@ func (d Dependencies) downloadSubtitle(w http.ResponseWriter, r *http.Request) {
 		item = *req.SubtitleIn
 	} else {
 		item = subtitle.Subtitle{
-			Site:       req.Site,
-			SiteName:   req.SiteName,
-			Title:      req.Title,
-			Enclosure:  req.Enclosure,
-			SubtitleID: req.SubtitleID,
-			FileName:   req.FileName,
+			Site:       int(req.Site),
+			SiteName:   string(req.SiteName),
+			Title:      string(req.Title),
+			Enclosure:  string(req.Enclosure),
+			SubtitleID: string(req.SubtitleID),
+			FileName:   string(req.FileName),
 		}
 	}
 	if strings.TrimSpace(item.Enclosure) == "" && strings.TrimSpace(item.SubtitleID) == "" {
@@ -213,13 +220,27 @@ func (d Dependencies) downloadSubtitle(w http.ResponseWriter, r *http.Request) {
 		coord = subtitle.NewCoordinator(nil, d.Config.SubtitleLanguages)
 	}
 
-	saveDir, err := d.resolveSubtitleSaveDir(req.SavePath)
-	if err != nil {
-		writeJSON(w, http.StatusOK, Response{Success: false, Message: err.Error()})
+	storageName, targetPath := d.resolveSubtitleStorageTarget(r.Context(), string(req.Storage), string(req.SavePath))
+	if storageName == "local" {
+		saveDir, err := d.resolveSubtitleSaveDir(targetPath)
+		if err != nil {
+			writeJSON(w, http.StatusOK, Response{Success: false, Message: err.Error()})
+			return
+		}
+		savedFiles, err := coord.Download(r.Context(), item, saveDir)
+		if err != nil {
+			writeJSON(w, http.StatusOK, Response{Success: false, Message: err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, Response{
+			Success: true,
+			Message: "字幕下载成功",
+			Data:    map[string]any{"storage": "local", "files": savedFiles},
+		})
 		return
 	}
 
-	savedFiles, err := coord.Download(r.Context(), item, saveDir)
+	uploadedFiles, err := d.downloadSubtitleToRemoteStorage(r.Context(), coord, item, storageName, targetPath)
 	if err != nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: err.Error()})
 		return
@@ -227,8 +248,167 @@ func (d Dependencies) downloadSubtitle(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, Response{
 		Success: true,
 		Message: "字幕下载成功",
-		Data:    map[string]any{"files": savedFiles},
+		Data:    map[string]any{"storage": storageName, "files": uploadedFiles},
 	})
+}
+
+// resolveSubtitleStorageTarget 解析前端 `AddSubtitleDownloadDialog` 传入的 `<storage>:<download_path>`、
+// 显式 `storage` 字段，或在两者皆空时回退读取 `Directories` 默认下载目录。
+func (d Dependencies) resolveSubtitleStorageTarget(ctx context.Context, explicitStorage, rawSavePath string) (string, string) {
+	storageName := strings.ToLower(strings.TrimSpace(explicitStorage))
+	savePath := strings.TrimSpace(rawSavePath)
+
+	// 识别 `<storage>:<path>` 前缀；排除单字母 Windows 盘符（如 `D:\Movies` 或 `C:/Movies`）。
+	if idx := strings.Index(savePath, ":"); idx >= 2 {
+		prefix := strings.ToLower(strings.TrimSpace(savePath[:idx]))
+		if isSubtitleStorageScheme(prefix) {
+			if storageName == "" {
+				storageName = prefix
+			}
+			savePath = strings.TrimSpace(savePath[idx+1:])
+		}
+	}
+
+	if storageName == "" && savePath == "" {
+		if defStorage, defPath := d.defaultDirectoryForSubtitle(ctx); defPath != "" {
+			storageName = defStorage
+			savePath = defPath
+		}
+	}
+
+	if storageName == "" {
+		storageName = "local"
+	}
+	return storageName, savePath
+}
+
+func isSubtitleStorageScheme(prefix string) bool {
+	if prefix == "" {
+		return false
+	}
+	for _, r := range prefix {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func (d Dependencies) defaultDirectoryForSubtitle(ctx context.Context) (string, string) {
+	settingStore := d.userConfigStore()
+	if settingStore == nil {
+		return "", ""
+	}
+	var dirs []struct {
+		Storage      string `json:"storage"`
+		DownloadPath string `json:"download_path"`
+		LibraryPath  string `json:"library_path"`
+		Priority     int    `json:"priority"`
+	}
+	found, err := settingStore.GetSetting(ctx, "Directories", &dirs)
+	if err != nil || !found || len(dirs) == 0 {
+		return "", ""
+	}
+	sort.SliceStable(dirs, func(i, j int) bool {
+		return dirs[i].Priority < dirs[j].Priority
+	})
+	for _, dir := range dirs {
+		p := strings.TrimSpace(dir.DownloadPath)
+		if p == "" {
+			p = strings.TrimSpace(dir.LibraryPath)
+		}
+		if p == "" {
+			continue
+		}
+		st := strings.ToLower(strings.TrimSpace(dir.Storage))
+		if st == "" {
+			st = "local"
+		}
+		return st, p
+	}
+	return "", ""
+}
+
+func (d Dependencies) downloadSubtitleToRemoteStorage(
+	ctx context.Context,
+	coord *subtitle.Coordinator,
+	item subtitle.Subtitle,
+	storageName string,
+	rawRemotePath string,
+) ([]string, error) {
+	provider := d.storageProvider()
+	if provider == nil {
+		return nil, fmt.Errorf("未配置存储服务，无法将字幕保存到 %s", storageName)
+	}
+	if named, ok := provider.(interface{ Names() []string }); ok {
+		supported := false
+		for _, n := range named.Names() {
+			if strings.EqualFold(strings.TrimSpace(n), storageName) {
+				supported = true
+				break
+			}
+		}
+		if !supported {
+			return nil, fmt.Errorf("暂不支持将字幕保存到 %s 存储", storageName)
+		}
+	}
+	writer, ok := provider.(storage.FileWriter)
+	if !ok {
+		return nil, fmt.Errorf("暂不支持将字幕保存到 %s 存储", storageName)
+	}
+
+	trimmed := strings.TrimSpace(strings.ReplaceAll(rawRemotePath, `\`, "/"))
+	if trimmed == "" {
+		trimmed = "/subtitles"
+	}
+	for _, seg := range strings.Split(trimmed, "/") {
+		if seg == ".." {
+			return nil, errors.New("远端字幕保存目录无效")
+		}
+	}
+	hasLeadingSlash := strings.HasPrefix(trimmed, "/")
+	cleanRel := strings.TrimPrefix(path.Clean("/"+trimmed), "/")
+	if cleanRel != "" && organization.IsVideoFilename(path.Base(cleanRel)) {
+		parent := path.Dir(cleanRel)
+		if parent == "." {
+			cleanRel = ""
+		} else {
+			cleanRel = parent
+		}
+	}
+
+	tmpDir, err := os.MkdirTemp("", "mp-subtitle-remote-*")
+	if err != nil {
+		return nil, fmt.Errorf("创建临时字幕目录失败：%w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	localFiles, err := coord.Download(ctx, item, tmpDir)
+	if err != nil {
+		return nil, err
+	}
+	if len(localFiles) == 0 {
+		return nil, errors.New("未下载到有效字幕文件")
+	}
+
+	uploaded := make([]string, 0, len(localFiles))
+	for _, localFile := range localFiles {
+		fileName := filepath.Base(localFile)
+		destRel := fileName
+		if cleanRel != "" && cleanRel != "." {
+			destRel = path.Join(cleanRel, fileName)
+		}
+		remoteDest := formatRemoteScrapePath(destRel, hasLeadingSlash)
+		if err := uploadScrapedFileToStorage(ctx, writer, storageName, remoteDest, localFile); err != nil {
+			if errors.Is(err, storage.ErrUnsupportedStorage) {
+				return nil, fmt.Errorf("暂不支持将字幕保存到 %s 存储", storageName)
+			}
+			return nil, fmt.Errorf("上传字幕到 %s (%s) 失败：%w", storageName, remoteDest, err)
+		}
+		uploaded = append(uploaded, remoteDest)
+	}
+	return uploaded, nil
 }
 
 func (d Dependencies) resolveSubtitleSaveDir(requested string) (string, error) {

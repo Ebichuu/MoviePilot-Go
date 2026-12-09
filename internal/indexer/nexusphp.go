@@ -46,6 +46,7 @@ type NexusPHPAdapter struct {
 	headers     http.Header
 	searchPath  string
 	searchParam string
+	signinPath  string
 	rssPath     string
 	passkey     string
 	useProxy    bool
@@ -93,6 +94,10 @@ func NewNexusPHPAdapter(client *HTTPClient, id int, name, baseURL string, config
 	if searchParam == "" {
 		searchParam = "search"
 	}
+	signinPath := configString(config, "signin_path")
+	if signinPath == "" {
+		signinPath = "/takelogin.php"
+	}
 	rssPath := configString(config, "rss", "rss_path")
 	if rssPath != "" {
 		if _, err := resolveSiteURL(base, rssPath); err != nil {
@@ -118,6 +123,7 @@ func NewNexusPHPAdapter(client *HTTPClient, id int, name, baseURL string, config
 		headers:     headers,
 		searchPath:  searchPath,
 		searchParam: searchParam,
+		signinPath:  signinPath,
 		rssPath:     rssPath,
 		passkey:     configString(config, "passkey"),
 		useProxy:    nexusPHPConfigBool(config, "proxy"),
@@ -158,6 +164,87 @@ func (a *NexusPHPAdapter) Name() string           { return a.name }
 func (a *NexusPHPAdapter) SiteID() int            { return a.id }
 func (a *NexusPHPAdapter) ResolverKind() string   { return "nexusphp" }
 func (a *NexusPHPAdapter) ResolverVersion() int16 { return downloadResolverVersionV1 }
+
+// SignIn 执行标准 NexusPHP 账密登录并返回会话 Cookie。
+func (a *NexusPHPAdapter) SignIn(ctx context.Context, username, password string) (string, error) {
+	return a.SignInWithCode(ctx, username, password, "")
+}
+
+// SignInWithCode 执行标准 NexusPHP `takelogin.php` 账密 + 两步验证码（2FA）登录并返回会话 Cookie。
+func (a *NexusPHPAdapter) SignInWithCode(ctx context.Context, username, password, code string) (string, error) {
+	if a == nil || a.client == nil {
+		return "", siteTestFailure("站点适配器未初始化")
+	}
+	path := strings.TrimSpace(a.signinPath)
+	if path == "" {
+		path = "/takelogin.php"
+	}
+	return signInNexusPHPForm(a.requestContext(ctx), a.client, a.base, a.headers, path, username, password, code)
+}
+
+func signInNexusPHPForm(
+	ctx context.Context,
+	client *HTTPClient,
+	base *url.URL,
+	baseHeaders http.Header,
+	signinPath string,
+	username, password, code string,
+) (string, error) {
+	if client == nil || base == nil {
+		return "", siteTestFailure("站点适配器未初始化")
+	}
+	endpoint, err := resolveSiteURL(base, signinPath)
+	if err != nil {
+		return "", siteTestFailure("站点登录地址无效")
+	}
+	form := url.Values{}
+	form.Set("username", username)
+	form.Set("password", password)
+	form.Set("logout", "no")
+	if trimmedCode := strings.TrimSpace(code); trimmedCode != "" {
+		form.Set("two_step_code", trimmedCode)
+		form.Set("code", trimmedCode)
+	}
+	headers := make(http.Header)
+	if baseHeaders != nil {
+		if ua := baseHeaders.Get("User-Agent"); ua != "" {
+			headers.Set("User-Agent", ua)
+		}
+	}
+	if headers.Get("User-Agent") == "" {
+		headers.Set("User-Agent", defaultSiteUserAgent)
+	}
+	if referer, refErr := resolveSiteURL(base, "/login.php"); refErr == nil {
+		headers.Set("Referer", referer)
+	}
+	cookies, status, err := client.signInForm(ctx, endpoint, headers, form)
+	if err != nil {
+		return "", err
+	}
+	if status >= 400 {
+		return "", &HTTPStatusError{StatusCode: status}
+	}
+	return formatSignedInCookies(cookies)
+}
+
+func formatSignedInCookies(cookies []*http.Cookie) (string, error) {
+	pairs := make([]string, 0, len(cookies))
+	for _, cookie := range cookies {
+		if cookie == nil {
+			continue
+		}
+		name := strings.TrimSpace(cookie.Name)
+		val := strings.TrimSpace(cookie.Value)
+		if name == "" || val == "" || strings.EqualFold(val, "deleted") {
+			continue
+		}
+		pairs = append(pairs, name+"="+val)
+	}
+	if len(pairs) == 0 {
+		return "", siteTestFailure("站点未返回登录 Cookie，请确认账号密码、两步验证码，或该站点开启了图形验证码需使用 CookieCloud 同步")
+	}
+	return strings.Join(pairs, "; "), nil
+}
 
 // Search 在 NexusPHP 站点的 torrents.php 执行关键词或 IMDb 搜索。
 func (a *NexusPHPAdapter) Search(ctx context.Context, query Query) ([]Resource, error) {
@@ -659,19 +746,83 @@ func nexusPHPExtractID(rawURL string) string {
 	return ""
 }
 
+var (
+	nexusPHPBrTagRE       = regexp.MustCompile(`(?i)<br\s*/?>`)
+	nexusPHPPromoPrefixRE = regexp.MustCompile(`^(?:\s*(?:\(新\)|（新）|\[(?:热门|置顶|推荐|免费|2X免费|50%|30%|官方|禁转|驻站|限转|首发)\]|剩余时间\s*[:：]\s*(?:\d+\s*天)?\s*(?:\d+\s*时|\d+\s*小时)?\s*(?:\d+\s*分(?:钟)?)?))+`)
+)
+
+var nexusPHPBadgeWords = map[string]struct{}{
+	"新": {}, "(新)": {}, "（新）": {}, "热门": {}, "[热门]": {}, "置顶": {}, "[置顶]": {},
+	"推荐": {}, "[推荐]": {}, "免费": {}, "2x免费": {}, "50%": {}, "30%": {},
+	"官方": {}, "禁转": {}, "限转": {}, "驻站": {}, "首发": {}, "独占": {}, "自购": {}, "自压": {},
+	"国语": {}, "粤语": {}, "中字": {}, "双语": {}, "简繁": {}, "特效": {},
+	"hdr": {}, "hdr10": {}, "hdr10+": {}, "dovi": {}, "杜比": {}, "高码": {},
+	"分集": {}, "完结": {}, "合集": {}, "短剧": {},
+}
+
+func isNexusPHPBadgeElement(sel *goquery.Selection) bool {
+	if sel == nil {
+		return false
+	}
+	cls := strings.ToLower(strings.TrimSpace(sel.AttrOr("class", "")))
+	for _, marker := range []string{"tag", "label", "badge", "hot", "new", "free", "promo"} {
+		if strings.Contains(cls, marker) {
+			return true
+		}
+	}
+	text := strings.ToLower(strings.TrimSpace(sel.Text()))
+	if text == "" {
+		return true
+	}
+	if _, ok := nexusPHPBadgeWords[text]; ok {
+		return true
+	}
+	style := strings.ToLower(strings.TrimSpace(sel.AttrOr("style", "")))
+	if strings.Contains(style, "background") && len([]rune(text)) <= 6 && !strings.ContainsAny(text, " |/") {
+		return true
+	}
+	return false
+}
+
+func cleanNexusPHPSubtitleText(raw string) string {
+	text := strings.Join(strings.Fields(raw), " ")
+	text = strings.TrimSpace(nexusPHPPromoPrefixRE.ReplaceAllString(text, ""))
+	return text
+}
+
+func extractCleanSubtitleFromSelection(sel *goquery.Selection) string {
+	clone := sel.Clone()
+	clone.Find("a, img").Remove()
+	clone.Find("span, font, b").Each(func(_ int, child *goquery.Selection) {
+		if isNexusPHPBadgeElement(child) {
+			child.Remove()
+		}
+	})
+	return cleanNexusPHPSubtitleText(clone.Text())
+}
+
 func nexusPHPExtractDescription(row, detailLink *goquery.Selection) string {
 	// 优先取常见副标题元素，避免把整个单元格标签拼进描述。
 	for _, selector := range []string{".torrent-subtitle", ".subtitle", "table.torrentname td.embedded"} {
 		if sel := row.Find(selector).First(); sel.Length() > 0 {
 			if selector == "table.torrentname td.embedded" {
-				// 去掉链接与徽章，仅取最后一个 <br> 后的文本节点。
-				clone := sel.Clone()
-				clone.Find("a, img, span.tags, span.label, font.tag").Remove()
-				text := strings.Join(strings.Fields(clone.Text()), " ")
-				if text != "" {
+				// 优先截取最后一个 <br> 之后的副标题行，剥离第一行的标题、促销剩余时间与徽章。
+				if rawHTML, err := sel.Html(); err == nil && nexusPHPBrTagRE.MatchString(rawHTML) {
+					parts := nexusPHPBrTagRE.Split(rawHTML, -1)
+					for idx := len(parts) - 1; idx >= 1; idx-- {
+						fragDoc, fragErr := goquery.NewDocumentFromReader(strings.NewReader("<div>" + parts[idx] + "</div>"))
+						if fragErr != nil {
+							continue
+						}
+						if text := extractCleanSubtitleFromSelection(fragDoc.Find("div").First()); text != "" {
+							return text
+						}
+					}
+				}
+				if text := extractCleanSubtitleFromSelection(sel); text != "" {
 					return text
 				}
-			} else if text := strings.Join(strings.Fields(sel.Text()), " "); text != "" {
+			} else if text := cleanNexusPHPSubtitleText(sel.Text()); text != "" {
 				return text
 			}
 		}
@@ -679,9 +830,7 @@ func nexusPHPExtractDescription(row, detailLink *goquery.Selection) string {
 	if detailLink != nil {
 		parent := detailLink.Parent()
 		if parent.Length() > 0 {
-			clone := parent.Clone()
-			clone.Find("a, img, span, font").Remove()
-			if text := strings.Join(strings.Fields(clone.Text()), " "); text != "" {
+			if text := extractCleanSubtitleFromSelection(parent); text != "" {
 				return text
 			}
 		}
@@ -736,17 +885,39 @@ func nexusPHPExtractPromo(row *goquery.Selection) (float64, float64) {
 	return down, up
 }
 
+var nexusPHPLabelIgnoreWords = map[string]struct{}{
+	"新": {}, "(新)": {}, "（新）": {}, "热门": {}, "[热门]": {}, "置顶": {}, "[置顶]": {},
+	"推荐": {}, "[推荐]": {}, "免费": {}, "2x免费": {}, "50%": {}, "30%": {}, "2x": {}, "free": {}, "2xfree": {},
+}
+
 func nexusPHPExtractLabels(row *goquery.Selection) []string {
 	seen := make(map[string]struct{})
 	var labels []string
-	row.Find("span.tags, span.label, span.tag, font.tag").Each(func(_ int, sel *goquery.Selection) {
-		text := strings.TrimSpace(sel.Text())
-		if text == "" || len(text) > 32 {
+	addLabel := func(raw string) {
+		text := strings.TrimSpace(raw)
+		if text == "" || len(text) > 32 || strings.Contains(text, "剩余时间") {
+			return
+		}
+		if _, ignore := nexusPHPLabelIgnoreWords[strings.ToLower(text)]; ignore {
 			return
 		}
 		if _, dup := seen[text]; !dup {
 			seen[text] = struct{}{}
 			labels = append(labels, text)
+		}
+	}
+	row.Find("span.tags, span.label, span.tag, span.optiontag, font.tag").Each(func(_ int, sel *goquery.Selection) {
+		addLabel(sel.Text())
+	})
+	// NexusPHP v1.8+（如 ZMPT 等站点）使用内联 background 样式渲染「官方」「驻站」「中字」等标签徽章。
+	scope := row.Find("table.torrentname")
+	if scope.Length() == 0 {
+		scope = row
+	}
+	scope.Find("span[style*='background'], font[style*='background']").Each(func(_ int, sel *goquery.Selection) {
+		text := strings.TrimSpace(sel.Text())
+		if len([]rune(text)) <= 8 && !strings.ContainsAny(text, " |/:：") {
+			addLabel(text)
 		}
 	})
 	return labels

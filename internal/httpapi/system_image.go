@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 )
 
 const (
@@ -26,32 +28,47 @@ const (
 )
 
 // systemImageProxy 对应 V2 `GET /system/img/{proxy}?imgurl=...`：由后端代理并缓存图片，
-// 避免前端直连图床被防盗链或跨域策略拦掉。`proxy` 路径参数与 `proxy` 查询参数在 V2 里
-// 表示是否走网络代理，本实现没有出站代理配置，因此按直连处理。
+// 避免前端直连图床被防盗链或跨域策略拦掉。`proxy` 路径或查询参数为 1/true（或命中海外媒体图床）时自动走 `PROXY_HOST`。
 func (d Dependencies) systemImageProxy(w http.ResponseWriter, r *http.Request) {
 	imageURL := strings.TrimSpace(r.URL.Query().Get("imgurl"))
 	useCache := true
 	if raw := strings.TrimSpace(r.URL.Query().Get("cache")); raw != "" {
 		useCache = raw == "1" || strings.EqualFold(raw, "true")
 	}
-	d.serveProxiedImage(w, r, imageURL, useCache)
+	wantProxy := isTruthyFlag(strings.Trim(chi.URLParam(r, "*"), "/")) || isTruthyFlag(r.URL.Query().Get("proxy"))
+	d.serveProxiedImage(w, r, imageURL, useCache, wantProxy)
 }
 
-// systemCacheImage 对应 V2 `GET /system/cache/image?url=...`：只走本地缓存策略。
+// systemCacheImage 对应 V2 `GET /system/cache/image?url=...`：本地缓存 + 海外媒体图床自动走 `PROXY_HOST`。
 func (d Dependencies) systemCacheImage(w http.ResponseWriter, r *http.Request) {
 	imageURL := strings.TrimSpace(r.URL.Query().Get("url"))
-	d.serveProxiedImage(w, r, imageURL, true)
+	d.serveProxiedImage(w, r, imageURL, true, false)
 }
 
-func (d Dependencies) serveProxiedImage(w http.ResponseWriter, r *http.Request, rawURL string, useCache bool) {
+func isTruthyFlag(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	return trimmed == "1" || strings.EqualFold(trimmed, "true")
+}
+
+func (d Dependencies) serveProxiedImage(w http.ResponseWriter, r *http.Request, rawURL string, useCache bool, explicitProxy bool) {
+	rawURL = rewriteTMDBImageHost(rawURL, d.effectiveTMDBImageDomain(r.Context()))
 	parsed, err := url.Parse(rawURL)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		writeError(w, http.StatusBadRequest, "图片地址不合法")
 		return
 	}
-	if err := ensurePublicImageHost(parsed.Hostname()); err != nil {
-		writeError(w, http.StatusForbidden, "图片地址不允许访问")
-		return
+
+	host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+	proxyHost := d.effectiveProxyHost(r.Context())
+	useOutboundProxy := proxyHost != "" && (explicitProxy || shouldProxyMediaImageHost(host)) && !isDomesticDirectImageHost(host)
+
+	// 当走外部代理访问已知公共媒体图床（如 image.tmdb.org）时，交由代理远端解析 DNS，
+	// 避免宿主本地 DNS 污染（返回 127.0.0.1 / 0.0.0.0 / 解析失败）误触发 403；其余域名与所有字面量 IP 仍强制执行公网校验。
+	if !(useOutboundProxy && isTrustedMediaImageDomain(host)) {
+		if err := ensurePublicImageHost(host); err != nil {
+			writeError(w, http.StatusForbidden, "图片地址不允许访问")
+			return
+		}
 	}
 
 	etag := imageProxyETag(rawURL)
@@ -70,7 +87,7 @@ func (d Dependencies) serveProxiedImage(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
-	content, contentType, err := fetchImage(r, rawURL)
+	content, contentType, err := d.fetchImageWithProxy(r, rawURL, useOutboundProxy)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "图片下载失败")
 		return
@@ -86,6 +103,43 @@ func (d Dependencies) serveProxiedImage(w http.ResponseWriter, r *http.Request, 
 		w.Header().Set("Content-Type", contentType)
 	}
 	writeImageResponse(w, content, etag)
+}
+
+func shouldProxyMediaImageHost(host string) bool {
+	return isTrustedMediaImageDomain(host) || strings.HasSuffix(host, ".githubusercontent.com")
+}
+
+func isTrustedMediaImageDomain(host string) bool {
+	if net.ParseIP(host) != nil {
+		return false
+	}
+	for _, suffix := range []string{
+		"tmdb.org",
+		"themoviedb.org",
+		"fanart.tv",
+		"thetvdb.com",
+		"anilist.co",
+		"bgm.tv",
+	} {
+		if host == suffix || strings.HasSuffix(host, "."+suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isDomesticDirectImageHost(host string) bool {
+	for _, suffix := range []string{
+		"doubanio.com",
+		"douban.com",
+		"meituan.net",
+		"maoyan.com",
+	} {
+		if host == suffix || strings.HasSuffix(host, "."+suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 func writeImageResponse(w http.ResponseWriter, content []byte, etag string) {
@@ -104,27 +158,55 @@ func writeImageResponse(w http.ResponseWriter, content []byte, etag string) {
 //	accept  = image/avif,image/webp,image/apng,image/*,*/*;q=0.8
 //	referer = doubanio.com 固定 https://movie.douban.com/
 //
-// 豆瓣图床校验 Referer，缺了直接回 418，代理再把它翻成 502——
+// 豆瓣/猫眼图床校验 Referer，缺了直接回 418/403，代理再把它翻成 502——
 // 前端看到的就是「海报和演员头像全都不显示」。
 func imageProxyHeaders(rawURL string) http.Header {
 	headers := http.Header{}
 	headers.Set("User-Agent", imageProxyUserAgent)
 	headers.Set("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
-	if parsed, err := url.Parse(rawURL); err == nil &&
-		strings.Contains(strings.ToLower(parsed.Host), "doubanio.com") {
-		headers.Set("Referer", "https://movie.douban.com/")
+	if parsed, err := url.Parse(rawURL); err == nil {
+		lowerHost := strings.ToLower(parsed.Host)
+		switch {
+		case strings.Contains(lowerHost, "doubanio.com"):
+			headers.Set("Referer", "https://movie.douban.com/")
+		case strings.Contains(lowerHost, "meituan.net"), strings.Contains(lowerHost, "maoyan.com"):
+			headers.Set("Referer", "https://piaofang.maoyan.com/")
+		}
 	}
 	return headers
 }
 
 func fetchImage(r *http.Request, rawURL string) ([]byte, string, error) {
+	return (Dependencies{}).fetchImageWithProxy(r, rawURL, false)
+}
+
+func (d Dependencies) fetchImageWithProxy(r *http.Request, rawURL string, useProxy bool) ([]byte, string, error) {
 	ctx := r.Context()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, "", err
 	}
 	request.Header = imageProxyHeaders(rawURL)
+
 	client := &http.Client{Timeout: imageProxyTimeout}
+	if useProxy {
+		if proxyRaw := d.effectiveProxyHost(ctx); proxyRaw != "" {
+			if proxyURL, pErr := url.Parse(proxyRaw); pErr == nil && proxyURL.Scheme != "" && proxyURL.Host != "" {
+				var transport *http.Transport
+				if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+					transport = base.Clone()
+				} else {
+					transport = &http.Transport{}
+				}
+				transport.Proxy = http.ProxyURL(proxyURL)
+				client = &http.Client{
+					Transport: transport,
+					Timeout:   imageProxyTimeout,
+				}
+			}
+		}
+	}
+
 	response, err := client.Do(request)
 	if err != nil {
 		return nil, "", err

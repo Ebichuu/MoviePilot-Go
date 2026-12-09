@@ -201,7 +201,75 @@ func readMediaServersRequest(r *http.Request, maxBytes int64) ([]mediaconfig.Ser
 	if err != nil || int64(len(value)) > maxBytes {
 		return nil, errors.New("读取媒体服务器设置请求失败")
 	}
-	return mediaconfig.Decode(value)
+	return mediaconfig.Decode(sanitizeMediaServersRawJSON(value))
+}
+
+// sanitizeMediaServersRawJSON 兼容前端 VTextField(clearable/number) 在清空 sync_interval
+// 或传入数字字符串时的输出，并剥离 V2 历史配置中的 `switchs` 字段，保持其余严格校验不变。
+func sanitizeMediaServersRawJSON(raw []byte) []byte {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var items []map[string]any
+	if err := decoder.Decode(&items); err != nil || items == nil {
+		return raw
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return raw
+	}
+
+	changed := false
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		if _, hasSwitchs := item["switchs"]; hasSwitchs {
+			delete(item, "switchs")
+			changed = true
+		}
+		if v, exists := item["sync_interval"]; exists {
+			switch typed := v.(type) {
+			case nil:
+				item["sync_interval"] = 0
+				changed = true
+			case string:
+				trimmed := strings.TrimSpace(typed)
+				if trimmed == "" {
+					item["sync_interval"] = 0
+					changed = true
+				} else if parsed, err := strconv.Atoi(trimmed); err == nil {
+					item["sync_interval"] = parsed
+					changed = true
+				}
+			}
+		}
+		if cfgMap, ok := item["config"].(map[string]any); ok && cfgMap != nil {
+			if v, exists := cfgMap["scan_type"]; exists {
+				switch typed := v.(type) {
+				case nil:
+					cfgMap["scan_type"] = 0
+					changed = true
+				case string:
+					trimmed := strings.TrimSpace(typed)
+					if trimmed == "" {
+						cfgMap["scan_type"] = 0
+						changed = true
+					} else if parsed, err := strconv.Atoi(trimmed); err == nil {
+						cfgMap["scan_type"] = parsed
+						changed = true
+					}
+				}
+			}
+		}
+	}
+	if !changed {
+		return raw
+	}
+	encoded, err := json.Marshal(items)
+	if err != nil {
+		return raw
+	}
+	return encoded
 }
 
 func (d Dependencies) mediaServerClients(w http.ResponseWriter, r *http.Request) {

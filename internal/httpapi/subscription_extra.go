@@ -29,7 +29,7 @@ func (d Dependencies) getSubscription(w http.ResponseWriter, r *http.Request) {
 		if item.ID != id {
 			continue
 		}
-		writeJSON(w, http.StatusOK, item.V2())
+		writeJSON(w, http.StatusOK, d.projectSingleSubscriptionV2(r.Context(), item))
 		return
 	}
 	writeJSON(w, http.StatusOK, emptySubscription())
@@ -47,11 +47,7 @@ func (d Dependencies) listAllSubscriptions(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, "查询订阅失败")
 		return
 	}
-	result := make([]map[string]any, 0, len(items))
-	for _, item := range items {
-		result = append(result, item.V2())
-	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, d.projectSubscriptionsV2(r.Context(), items, false))
 }
 
 // deleteSubscriptionByMedia 对应 V2 `DELETE /subscribe/media/{mediaid}`：按媒体键删除
@@ -103,21 +99,21 @@ func (d Dependencies) subscribeSearch(w http.ResponseWriter, r *http.Request) {
 	keyword := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("keyword")))
 	page := parseHistoryInt(r.URL.Query().Get("page"), 1, 1, 10000)
 	count := parseHistoryInt(r.URL.Query().Get("count"), 30, 1, 100)
-	result := make([]map[string]any, 0, len(items))
+	filtered := make([]database.Subscription, 0, len(items))
 	for _, item := range items {
 		if keyword != "" && !strings.Contains(strings.ToLower(item.Name), keyword) {
 			continue
 		}
-		result = append(result, item.V2())
+		filtered = append(filtered, item)
 	}
 	start := (page - 1) * count
-	if start >= len(result) {
+	if start >= len(filtered) {
 		writeJSON(w, http.StatusOK, []map[string]any{})
 		return
 	}
 	end := start + count
-	if end > len(result) {
-		end = len(result)
+	if end > len(filtered) {
+		end = len(filtered)
 	}
-	writeJSON(w, http.StatusOK, result[start:end])
+	writeJSON(w, http.StatusOK, d.projectSubscriptionsV2(r.Context(), filtered[start:end], false))
 }

@@ -41,6 +41,7 @@ type searchMediaTarget struct {
 	mediaInfo map[string]any
 	names     []string
 	year      string
+	imdbID    string
 }
 
 func (d Dependencies) resolveSearchMediaTarget(r *http.Request) (string, *searchMediaTarget) {
@@ -48,6 +49,7 @@ func (d Dependencies) resolveSearchMediaTarget(r *http.Request) (string, *search
 	keyword := strings.TrimSpace(query.Get("title"))
 	year := strings.TrimSpace(query.Get("year"))
 	mtypeRaw := strings.TrimSpace(query.Get("mtype"))
+	area := strings.ToLower(strings.TrimSpace(query.Get("area")))
 	season, _ := strconv.Atoi(strings.TrimSpace(query.Get("season")))
 	mediaKey := strings.TrimSpace(mediaKeyParam(r, "mediaid"))
 
@@ -63,21 +65,49 @@ func (d Dependencies) resolveSearchMediaTarget(r *http.Request) (string, *search
 			}
 			lookupCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 			item, err := d.Metadata.Detail(lookupCtx, source, typedMetadataID(source, id, parsedType))
+			var imdbID string
+			if area == "imdbid" && strings.EqualFold(source, "themoviedb") {
+				if tmdb, ok := d.tmdbClient(); ok {
+					tmdbKind := "movie"
+					if parsedType == media.TypeTV || strings.EqualFold(item.Type, "tv") {
+						tmdbKind = "tv"
+					}
+					cleanID := strings.TrimPrefix(strings.TrimPrefix(id, "movie:"), "tv:")
+					if ext, extErr := tmdb.Raw(lookupCtx, tmdbKind+"/"+cleanID+"/external_ids", nil); extErr == nil {
+						if rawIMDB, _ := ext["imdb_id"].(string); strings.HasPrefix(strings.ToLower(strings.TrimSpace(rawIMDB)), "tt") {
+							imdbID = strings.TrimSpace(rawIMDB)
+						}
+					}
+				}
+			}
 			cancel()
 			if err == nil && strings.TrimSpace(item.Title) != "" {
 				if keyword == "" {
 					keyword = strings.TrimSpace(item.Title)
 				}
+				if area == "imdbid" && imdbID != "" {
+					keyword = imdbID
+				}
 				if year == "" && item.Year > 0 {
 					year = strconv.Itoa(item.Year)
 				}
+				info := v2MediaInfo(item, season)
+				if imdbID != "" {
+					info["imdb_id"] = imdbID
+				}
 				rawNames := append([]string{keyword, item.Title, item.OriginalTitle}, item.Aliases...)
+				if imdbID != "" {
+					rawNames = append(rawNames, imdbID)
+				}
 				names := collectSearchTargetNames(rawNames...)
 				target = &searchMediaTarget{
-					mediaInfo: v2MediaInfo(item, season),
+					mediaInfo: info,
 					names:     names,
 					year:      year,
+					imdbID:    imdbID,
 				}
+			} else if area == "imdbid" && imdbID != "" {
+				keyword = imdbID
 			}
 		}
 	}
@@ -140,8 +170,14 @@ func normalizeSearchMatchText(value string) string {
 	return b.String()
 }
 
-func (t *searchMediaTarget) matches(parsed media.ParseResult, rawTitle, description string) bool {
-	if t == nil || len(t.names) == 0 {
+func (t *searchMediaTarget) matches(parsed media.ParseResult, rawTitle, description, resourceIMDBID string) bool {
+	if t == nil {
+		return false
+	}
+	if t.imdbID != "" && resourceIMDBID != "" && strings.EqualFold(strings.TrimSpace(t.imdbID), strings.TrimSpace(resourceIMDBID)) {
+		return true
+	}
+	if len(t.names) == 0 {
 		return false
 	}
 	if t.year != "" && parsed.Year != "" && parsed.Year != t.year {
@@ -372,19 +408,33 @@ func searchContexts(resources []indexer.Resource, location *time.Location) []map
 func searchContextsWithTarget(resources []indexer.Resource, location *time.Location, target *searchMediaTarget) []map[string]any {
 	items := make([]map[string]any, 0, len(resources))
 	for _, resource := range resources {
-		parsed := media.Parse(resource.Title, media.Options{})
+		parsed := media.ParseWithSubtitle(resource.Title, resource.Description, media.Options{})
 		var mediaInfo any
 		matchSource := "unknown"
 		recognized := false
 		isTarget := false
-		if target != nil && target.matches(parsed, resource.Title, resource.Description) {
+		if target != nil && target.matches(parsed, resource.Title, resource.Description, resource.IMDBID) {
 			mediaInfo = target.mediaInfo
 			matchSource = "title"
+			if target.imdbID != "" && strings.EqualFold(strings.TrimSpace(target.imdbID), strings.TrimSpace(resource.IMDBID)) {
+				matchSource = "imdbid"
+			}
 			recognized = true
 			isTarget = true
 		}
+		dlFactor := 1.0
+		if resource.DownloadVolumeFactor != nil {
+			dlFactor = *resource.DownloadVolumeFactor
+		}
+		ulFactor := 1.0
+		if resource.UploadVolumeFactor != nil {
+			ulFactor = *resource.UploadVolumeFactor
+		}
+		factorResource := resource
+		factorResource.DownloadVolumeFactor = &dlFactor
+		factorResource.UploadVolumeFactor = &ulFactor
 		items = append(items, map[string]any{
-			"meta_info": parsed,
+			"meta_info": v2MetaInfo(parsed, resource.Title, resource.Description),
 			"torrent_info": map[string]any{
 				"title": resource.Title, "description": resource.Description, "site": resource.SiteID, "site_name": resource.Site,
 				// 凭据永远不投影到 V2 响应；下载通过服务端资源地址完成。
@@ -393,8 +443,8 @@ func searchContextsWithTarget(resources []indexer.Resource, location *time.Locat
 				"size": resource.SizeBytes, "seeders": resource.Seeders, "peers": resource.Peers, "grabs": resource.Grabs,
 				"pubdate": publishedDate(resource.PublishedAt, location), "date_elapsed": elapsed(resource.PublishedAt),
 				"imdbid": optionalText(resource.IMDBID), "labels": normalizedLabels(resource.Labels), "category": optionalText(resource.Category), "pri_order": resource.PriOrder,
-				"freedate": publishedDate(resource.FreeDate, location), "freedate_diff": freedateDiff(resource.FreeDate, location), "volume_factor": volumeFactor(resource), "hit_and_run": resource.HitAndRun,
-				"downloadvolumefactor": resource.DownloadVolumeFactor, "uploadvolumefactor": resource.UploadVolumeFactor,
+				"freedate": publishedDate(resource.FreeDate, location), "freedate_diff": freedateDiff(resource.FreeDate, location), "volume_factor": volumeFactor(factorResource), "hit_and_run": resource.HitAndRun,
+				"downloadvolumefactor": dlFactor, "uploadvolumefactor": ulFactor,
 			},
 			"media_info": mediaInfo, "resource_source": "search", "match_source": matchSource,
 			"candidate_recognized": recognized, "media_info_is_target": isTarget,

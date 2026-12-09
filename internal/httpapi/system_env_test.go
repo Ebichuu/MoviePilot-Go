@@ -88,6 +88,68 @@ func TestSystemEnvRoutesShareV1AndV2Handlers(t *testing.T) {
 	}
 }
 
+func TestSystemEnvDefaultsAndMetadataHotReloadSync(t *testing.T) {
+	envSettings := config.NewEnvironmentSettings(config.Config{
+		ConfigDir:         t.TempDir(),
+		BootstrapUsername: "superadmin",
+	}, nil)
+	kv := &memorySettingsKV{}
+	reloaded := 0
+	user := auth.User{ID: 1, Username: "superadmin", SuperUser: true}
+	authService := auth.NewService(nil, "system-env-test-jwt-secret", "system-env-test-resource-secret", time.Hour)
+	token, err := authService.AccessToken(user)
+	if err != nil {
+		t.Fatalf("AccessToken() error = %v", err)
+	}
+	handler := NewRouter(Dependencies{
+		Config: config.Config{
+			MaxRequestBody:    1 << 20,
+			FrontendDir:       t.TempDir(),
+			ConfigDir:         "custom-cfg",
+			BootstrapUsername: "superadmin",
+		},
+		EnvironmentSettings: envSettings,
+		UserConfigs:         kv,
+		Users:               fakeUserLookup{user: user},
+		Auth:                authService,
+		Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+		ReloadMetadata: func(context.Context) error {
+			reloaded++
+			return nil
+		},
+	})
+
+	getResp := performSystemEnvRequest(handler, http.MethodGet, "/api/v1/system/env", "", token)
+	getPayload := decodeSystemEnvResponse(t, getResp, http.StatusOK)
+	data := getPayload.Data.(map[string]any)
+	if data["SUPERUSER"] != "superadmin" || data["CONFIG_DIR"] != "custom-cfg" || data["DB_TYPE"] != "postgresql" || data["SUBSCRIBE_MODE"] != "spider" {
+		t.Fatalf("unexpected system/env defaults = %#v", data)
+	}
+
+	postResp := performSystemEnvRequest(
+		handler,
+		http.MethodPost,
+		"/api/v1/system/env",
+		`{"TMDB_API_KEY":"tmdb-123","PROXY_HOST":"http://127.0.0.1:7890","GLOBAL_IMAGE_CACHE":true}`,
+		token,
+	)
+	postPayload := decodeSystemEnvResponse(t, postResp, http.StatusOK)
+	if !postPayload.Success {
+		t.Fatalf("post payload = %#v", postPayload)
+	}
+	if reloaded != 1 {
+		t.Fatalf("ReloadMetadata calls = %d, want 1", reloaded)
+	}
+	var savedKey string
+	if found, err := kv.GetSetting(context.Background(), "TMDB_API_KEY", &savedKey); err != nil || !found || savedKey != "tmdb-123" {
+		t.Fatalf("mirrored TMDB_API_KEY = %q (found=%v, err=%v)", savedKey, found, err)
+	}
+	var savedCache bool
+	if found, err := kv.GetSetting(context.Background(), "GLOBAL_IMAGE_CACHE", &savedCache); err != nil || !found || !savedCache {
+		t.Fatalf("mirrored GLOBAL_IMAGE_CACHE = %v (found=%v, err=%v)", savedCache, found, err)
+	}
+}
+
 func TestSystemEnvRoutesRequireCurrentSuperuser(t *testing.T) {
 	tests := []struct {
 		name       string

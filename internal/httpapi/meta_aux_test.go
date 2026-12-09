@@ -225,28 +225,53 @@ func TestAniListPassthroughCreditsAndRecommend(t *testing.T) {
 		var body map[string]any
 		_ = json.Unmarshal(payload, &body)
 		bodies = append(bodies, body)
-		_, _ = w.Write([]byte(`{"data":{"Page":{"media":[{"id":7}]}}}`))
+		query, _ := body["query"].(string)
+		switch {
+		case strings.Contains(query, "staffMedia"):
+			_, _ = w.Write([]byte(`{"data":{"Staff":{"staffMedia":{"nodes":[{"id":21,"title":{"romaji":"One Piece","english":"One Piece"},"seasonYear":1999,"coverImage":{"extraLarge":"https://img/op.jpg"}}]}}}}`))
+		case strings.Contains(query, "recommendations"):
+			_, _ = w.Write([]byte(`{"data":{"Media":{"recommendations":{"nodes":[{"mediaRecommendation":{"id":154587,"title":{"romaji":"Frieren","english":"Frieren"},"seasonYear":2023,"coverImage":{"large":"https://img/fr.jpg"}}}]}}}}`))
+		case strings.Contains(query, "Staff(id:$id)"):
+			_, _ = w.Write([]byte(`{"data":{"Staff":{"id":9,"name":{"full":"梶裕贵","native":"梶裕貴"},"image":{"large":"https://img/kaji.jpg"},"description":"声优简介"}}}`))
+		default:
+			_, _ = w.Write([]byte(`{"data":{}}`))
+		}
 	}))
 	defer server.Close()
 
 	deps, _ := metadataDeps(t, metadata.NewAniList(newMetadataHTTPClient(t), server.URL))
 	handlers := []struct {
-		name    string
-		handler http.HandlerFunc
-		param   map[string]string
+		name      string
+		handler   http.HandlerFunc
+		param     map[string]string
+		wantTitle string
 	}{
-		{name: "人物作品", handler: deps.anilistPersonCredits, param: map[string]string{"person_id": "9"}},
-		{name: "推荐", handler: deps.anilistRecommend, param: map[string]string{"anilist_id": "7"}},
+		{name: "人物作品", handler: deps.anilistPersonCredits, param: map[string]string{"person_id": "9"}, wantTitle: "One Piece"},
+		{name: "推荐", handler: deps.anilistRecommend, param: map[string]string{"anilist_id": "7"}, wantTitle: "Frieren"},
 	}
 	for _, test := range handlers {
 		recorder := httptest.NewRecorder()
 		test.handler(recorder, chiRequest("GET", "", test.param, ""))
-		if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"Page"`) {
-			t.Fatalf("%s = (%d, %s)", test.name, recorder.Code, recorder.Body.String())
+		var list []map[string]any
+		if err := json.Unmarshal(recorder.Body.Bytes(), &list); err != nil {
+			t.Fatalf("%s 应返回 MediaInfo 数组: %v (%s)", test.name, err, recorder.Body.String())
+		}
+		if len(list) != 1 || list[0]["title"] != test.wantTitle || list[0]["source"] != "anilist" {
+			t.Fatalf("%s = %#v", test.name, list)
 		}
 	}
 
-	if len(bodies) != len(handlers) {
+	personRec := httptest.NewRecorder()
+	deps.anilistPerson(personRec, chiRequest("GET", "", map[string]string{"person_id": "9"}, ""))
+	var person map[string]any
+	if err := json.Unmarshal(personRec.Body.Bytes(), &person); err != nil {
+		t.Fatalf("anilistPerson 解码失败: %v (%s)", err, personRec.Body.String())
+	}
+	if person["id"] != float64(9) || person["name"] != "梶裕贵" || person["biography"] != "声优简介" {
+		t.Fatalf("anilistPerson = %#v", person)
+	}
+
+	if len(bodies) != len(handlers)+1 {
 		t.Fatalf("上游请求数 = %d", len(bodies))
 	}
 	for index, body := range bodies {

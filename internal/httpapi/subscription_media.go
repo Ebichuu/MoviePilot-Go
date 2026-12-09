@@ -46,7 +46,7 @@ func (d Dependencies) subscriptionByMedia(w http.ResponseWriter, r *http.Request
 		if season > 0 && item.Season != nil && *item.Season != season {
 			continue
 		}
-		writeJSON(w, http.StatusOK, item.V2())
+		writeJSON(w, http.StatusOK, d.projectSingleSubscriptionV2(r.Context(), item))
 		return
 	}
 	writeJSON(w, http.StatusOK, emptySubscription())
@@ -66,11 +66,7 @@ func (d Dependencies) listUserSubscriptions(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusInternalServerError, "查询订阅失败")
 		return
 	}
-	result := make([]map[string]any, 0, len(items))
-	for _, item := range items {
-		result = append(result, item.V2())
-	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, d.projectSubscriptionsV2(r.Context(), items, false))
 }
 
 // splitMediaKey 解析 V2 的媒体键，并把 tmdb 归一到 themoviedb。

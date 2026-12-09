@@ -3,11 +3,14 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -16,7 +19,10 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
+	"github.com/moviepilot-go/moviepilot-go/internal/storage"
 )
+
+const maxRemoteScrapeListDepth = 4
 
 // ManualScraper 承载单文件或目录的元数据 NFO + 海报/背景图刮削能力。
 type ManualScraper interface {
@@ -34,22 +40,18 @@ type MediaServerRefresher interface {
 }
 
 type scrapeFileItemRequest struct {
-	Storage string `json:"storage"`
-	Type    string `json:"type"`
-	Name    string `json:"name"`
-	Path    string `json:"path"`
+	Storage dtFlexString `json:"storage"`
+	Type    dtFlexString `json:"type"`
+	Name    dtFlexString `json:"name"`
+	Path    dtFlexString `json:"path"`
 }
 
 // scrapeMedia 对应 V2 `POST /api/v1/media/scrape/{storage}`：
-// 识别本地媒体文件/目录并写入 NFO 与海报/背景图。
+// 识别本地或远端存储（115/阿里云盘/SMB/Alist/Rclone）媒体文件与目录，生成并上传 NFO 与海报/背景图。
 func (d Dependencies) scrapeMedia(w http.ResponseWriter, r *http.Request) {
 	storageName := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "storage")))
 	if storageName == "" {
 		storageName = "local"
-	}
-	if storageName != "local" {
-		writeJSON(w, http.StatusOK, Response{Success: false, Message: fmt.Sprintf("暂不支持对 %s 存储执行刮削", storageName)})
-		return
 	}
 	if d.Scraper == nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "未配置 TMDB 刮削服务，无法刮削媒体文件"})
@@ -61,7 +63,10 @@ func (d Dependencies) scrapeMedia(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "刮削请求 JSON 无效"})
 		return
 	}
-	targetPath := strings.TrimSpace(item.Path)
+	if storageName == "" && strings.TrimSpace(string(item.Storage)) != "" {
+		storageName = strings.ToLower(strings.TrimSpace(string(item.Storage)))
+	}
+	targetPath := strings.TrimSpace(string(item.Path))
 	if targetPath == "" {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "刮削路径无效"})
 		return
@@ -78,41 +83,353 @@ func (d Dependencies) scrapeMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	var explicitTMDBID int
 	if mediaIDStr != "" {
-		parsedID, err := strconv.Atoi(mediaIDStr)
-		if err != nil || parsedID <= 0 {
-			writeJSON(w, http.StatusOK, Response{Success: false, Message: "媒体ID格式无效"})
-			return
+		cleanID := mediaIDStr
+		if idx := strings.Index(cleanID, ":"); idx > 0 {
+			prefix := strings.ToLower(strings.TrimSpace(cleanID[:idx]))
+			if prefix == "tmdb" || prefix == "themoviedb" || prefix == "douban" || prefix == "bangumi" || prefix == "anilist" {
+				if mediaSource == "" {
+					mediaSource = prefix
+				}
+				cleanID = strings.TrimSpace(cleanID[idx+1:])
+			}
 		}
 		if mediaSource == "themoviedb" || mediaSource == "tmdb" {
+			parsedID, err := strconv.Atoi(cleanID)
+			if err != nil || parsedID <= 0 {
+				writeJSON(w, http.StatusOK, Response{Success: false, Message: "媒体ID格式无效"})
+				return
+			}
 			explicitTMDBID = parsedID
+		} else {
+			if cleanID == "" {
+				writeJSON(w, http.StatusOK, Response{Success: false, Message: "媒体ID格式无效"})
+				return
+			}
+			if meta, ok := d.lookupManualMetadata(r.Context(), mediaSource, cleanID, typeName); ok {
+				if parsedTMDB, tErr := strconv.Atoi(strings.TrimSpace(meta.TMDBID)); tErr == nil && parsedTMDB > 0 {
+					explicitTMDBID = parsedTMDB
+				} else if strings.TrimSpace(meta.Title) != "" {
+					synthetic := media.ParseResult{Year: ""}
+					if meta.Year > 0 {
+						synthetic = media.Parse(fmt.Sprintf("%s (%d)", meta.Title, meta.Year), media.Options{})
+					} else {
+						synthetic = media.Parse(meta.Title, media.Options{})
+					}
+					normHint := normalizeScrapeMediaType(typeName, "")
+					if normHint == "" && meta.Type != "" {
+						normHint = normalizeScrapeMediaType(meta.Type, "")
+					}
+					if id, resolvedType, resolveErr := d.resolveScrapeTMDBID(r.Context(), synthetic, normHint); resolveErr == nil && id > 0 {
+						explicitTMDBID = id
+						if typeName == "" && resolvedType != "" {
+							typeName = resolvedType
+						}
+					}
+				}
+			}
 		}
 	}
 
-	info, err := os.Stat(targetPath)
-	if err != nil {
-		writeJSON(w, http.StatusOK, Response{Success: false, Message: "刮削路径不存在"})
-		return
-	}
+	var (
+		scrapedCount int
+		resolvedID   int
+		uploaded     int
+		scrapeErr    error
+	)
 
-	scrapedCount, resolvedID, scrapeErr := d.scrapeLocalPath(r.Context(), targetPath, info.IsDir(), typeName, explicitTMDBID)
+	if storageName == "local" {
+		resolvedLocal := d.resolveLocalStoragePath(targetPath)
+		info, err := os.Stat(resolvedLocal)
+		if err != nil {
+			writeJSON(w, http.StatusOK, Response{Success: false, Message: "刮削路径不存在"})
+			return
+		}
+		scrapedCount, resolvedID, scrapeErr = d.scrapeLocalPath(r.Context(), resolvedLocal, info.IsDir(), typeName, explicitTMDBID)
+	} else {
+		isDir, hasTypeHint := inferRemoteScrapeIsDir(string(item.Type), targetPath)
+		scrapedCount, resolvedID, uploaded, scrapeErr = d.scrapeRemoteStoragePath(
+			r.Context(), storageName, targetPath, isDir, hasTypeHint, typeName, explicitTMDBID,
+		)
+	}
 	if scrapeErr != nil {
-		writeJSON(w, http.StatusOK, Response{Success: false, Message: "刮削失败：" + scrapeErr.Error()})
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: scrapeErr.Error()})
 		return
 	}
 
-	name := strings.TrimSpace(item.Name)
+	name := strings.TrimSpace(string(item.Name))
 	if name == "" {
-		name = filepath.Base(targetPath)
+		if storageName == "local" {
+			name = filepath.Base(targetPath)
+		} else {
+			name = path.Base(strings.TrimRight(strings.ReplaceAll(targetPath, `\`, "/"), "/"))
+		}
+	}
+	data := map[string]any{
+		"storage": storageName,
+		"path":    targetPath,
+		"tmdb_id": resolvedID,
+		"scraped": scrapedCount,
+	}
+	if storageName != "local" {
+		data["uploaded"] = uploaded
 	}
 	writeJSON(w, http.StatusOK, Response{
 		Success: true,
 		Message: name + " 刮削完成",
-		Data: map[string]any{
-			"path":    targetPath,
-			"tmdb_id": resolvedID,
-			"scraped": scrapedCount,
-		},
+		Data:    data,
 	})
+}
+
+// scrapeStoragePath 供手动整理后置钩子统一调用本地或远端单文件/目录刮削。
+func (d Dependencies) scrapeStoragePath(
+	ctx context.Context,
+	storageName string,
+	targetPath string,
+	isDir bool,
+	typeHint string,
+	explicitTMDBID int,
+) (int, int, error) {
+	norm := strings.ToLower(strings.TrimSpace(storageName))
+	if norm == "" || norm == "local" {
+		return d.scrapeLocalPath(ctx, targetPath, isDir, typeHint, explicitTMDBID)
+	}
+	count, resolvedID, _, err := d.scrapeRemoteStoragePath(ctx, norm, targetPath, isDir, true, typeHint, explicitTMDBID)
+	return count, resolvedID, err
+}
+
+func inferRemoteScrapeIsDir(itemType, rawPath string) (isDir bool, hasHint bool) {
+	switch strings.ToLower(strings.TrimSpace(itemType)) {
+	case "dir", "folder", "directory":
+		return true, true
+	case "file":
+		return false, true
+	}
+	slash := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(rawPath), `\`, "/"), "/")
+	if slash == "" {
+		return true, false
+	}
+	return !organization.IsVideoFilename(path.Base(slash)), false
+}
+
+func (d Dependencies) scrapeRemoteStoragePath(
+	ctx context.Context,
+	storageName string,
+	targetPath string,
+	isDir bool,
+	hasTypeHint bool,
+	typeHint string,
+	explicitTMDBID int,
+) (scrapedCount int, resolvedID int, uploadedCount int, err error) {
+	provider := d.storageProvider()
+	if provider == nil {
+		return 0, 0, 0, fmt.Errorf("暂不支持对 %s 存储执行刮削", storageName)
+	}
+	if named, ok := provider.(interface{ Names() []string }); ok {
+		supported := false
+		for _, n := range named.Names() {
+			if strings.EqualFold(strings.TrimSpace(n), storageName) {
+				supported = true
+				break
+			}
+		}
+		if !supported {
+			return 0, 0, 0, fmt.Errorf("暂不支持对 %s 存储执行刮削", storageName)
+		}
+	}
+	writer, ok := provider.(storage.FileWriter)
+	if !ok {
+		return 0, 0, 0, fmt.Errorf("暂不支持对 %s 存储执行刮削", storageName)
+	}
+
+	relClean, hasLeadingSlash, normErr := normalizeRemoteScrapePath(targetPath)
+	if normErr != nil {
+		return 0, 0, 0, normErr
+	}
+
+	var remoteVideoRels []string
+	if isDir {
+		videos, listErr := listRemoteVideosRecursive(
+			ctx, provider, storageName, formatRemoteScrapePath(relClean, hasLeadingSlash), maxRemoteScrapeListDepth,
+		)
+		if listErr != nil {
+			if errors.Is(listErr, storage.ErrUnsupportedStorage) {
+				return 0, 0, 0, fmt.Errorf("暂不支持对 %s 存储执行刮削", storageName)
+			}
+			// 若未显式声明 type="dir" 且路径本身是单文件扩展名以外的场景失败，直接汇报目录读取错误。
+			if hasTypeHint || !organization.IsVideoFilename(path.Base(relClean)) {
+				return 0, 0, 0, fmt.Errorf("读取远端目录失败：%w", listErr)
+			}
+			isDir = false
+		} else {
+			remoteVideoRels = videos
+		}
+	}
+
+	stageRoot, mkErr := os.MkdirTemp("", "mp-remote-scrape-*")
+	if mkErr != nil {
+		return 0, 0, 0, fmt.Errorf("创建临时刮削目录失败：%w", mkErr)
+	}
+	defer func() { _ = os.RemoveAll(stageRoot) }()
+
+	stagedTarget := filepath.Join(stageRoot, filepath.FromSlash(relClean))
+	stagedPlaceholders := make(map[string]struct{})
+
+	if isDir {
+		if err := os.MkdirAll(stagedTarget, 0o755); err != nil {
+			return 0, 0, 0, fmt.Errorf("准备临时刮削目录失败：%w", err)
+		}
+		for _, videoRel := range remoteVideoRels {
+			localPlaceholder := filepath.Join(stageRoot, filepath.FromSlash(videoRel))
+			if err := os.MkdirAll(filepath.Dir(localPlaceholder), 0o755); err != nil {
+				return 0, 0, 0, fmt.Errorf("准备临时视频占位目录失败：%w", err)
+			}
+			if err := os.WriteFile(localPlaceholder, nil, 0o600); err != nil {
+				return 0, 0, 0, fmt.Errorf("写入临时视频占位文件失败：%w", err)
+			}
+			stagedPlaceholders[filepath.Clean(localPlaceholder)] = struct{}{}
+		}
+	} else {
+		if err := os.MkdirAll(filepath.Dir(stagedTarget), 0o755); err != nil {
+			return 0, 0, 0, fmt.Errorf("准备临时文件目录失败：%w", err)
+		}
+		if err := os.WriteFile(stagedTarget, nil, 0o600); err != nil {
+			return 0, 0, 0, fmt.Errorf("写入临时视频占位文件失败：%w", err)
+		}
+		stagedPlaceholders[filepath.Clean(stagedTarget)] = struct{}{}
+	}
+
+	scrapedCount, resolvedID, scrapeErr := d.scrapeLocalPathWithBoundary(
+		ctx, stagedTarget, stageRoot, isDir, typeHint, explicitTMDBID,
+	)
+	if scrapeErr != nil {
+		return 0, resolvedID, 0, fmt.Errorf("刮削失败：%w", scrapeErr)
+	}
+
+	var generatedFiles []string
+	_ = filepath.WalkDir(stageRoot, func(p string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil || entry.IsDir() {
+			return nil
+		}
+		cleaned := filepath.Clean(p)
+		if _, isPlaceholder := stagedPlaceholders[cleaned]; isPlaceholder {
+			return nil
+		}
+		if strings.HasSuffix(strings.ToLower(entry.Name()), ".tmp") {
+			return nil
+		}
+		generatedFiles = append(generatedFiles, cleaned)
+		return nil
+	})
+	sort.Strings(generatedFiles)
+
+	for _, localFile := range generatedFiles {
+		rel, relErr := filepath.Rel(stageRoot, localFile)
+		if relErr != nil {
+			continue
+		}
+		remoteDest := formatRemoteScrapePath(filepath.ToSlash(rel), hasLeadingSlash)
+		if uploadErr := uploadScrapedFileToStorage(ctx, writer, storageName, remoteDest, localFile); uploadErr != nil {
+			if errors.Is(uploadErr, storage.ErrUnsupportedStorage) {
+				return scrapedCount, resolvedID, uploadedCount, fmt.Errorf("暂不支持对 %s 存储执行刮削", storageName)
+			}
+			return scrapedCount, resolvedID, uploadedCount, fmt.Errorf("上传刮削元数据 %s 失败：%w", remoteDest, uploadErr)
+		}
+		uploadedCount++
+	}
+
+	return scrapedCount, resolvedID, uploadedCount, nil
+}
+
+func uploadScrapedFileToStorage(
+	ctx context.Context,
+	writer storage.FileWriter,
+	storageName string,
+	remoteDest string,
+	localFile string,
+) error {
+	f, err := os.Open(localFile)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	return writer.Write(ctx, storageName, remoteDest, f, info.Size())
+}
+
+func normalizeRemoteScrapePath(raw string) (relClean string, hasLeadingSlash bool, err error) {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(raw, `\`, "/"))
+	if trimmed == "" {
+		return "", false, errors.New("刮削路径无效")
+	}
+	for _, seg := range strings.Split(trimmed, "/") {
+		if seg == ".." {
+			return "", false, errors.New("刮削路径无效")
+		}
+	}
+	hasLeadingSlash = strings.HasPrefix(trimmed, "/")
+	cleaned := strings.TrimPrefix(path.Clean("/"+trimmed), "/")
+	if cleaned == "" || cleaned == "." {
+		return "", hasLeadingSlash, errors.New("不能直接对存储根目录执行刮削，请选择具体媒体目录或文件")
+	}
+	return cleaned, hasLeadingSlash, nil
+}
+
+func formatRemoteScrapePath(relSlash string, hasLeadingSlash bool) string {
+	clean := strings.TrimPrefix(path.Clean("/"+strings.ReplaceAll(relSlash, `\`, "/")), "/")
+	if hasLeadingSlash {
+		return "/" + clean
+	}
+	return clean
+}
+
+func listRemoteVideosRecursive(
+	ctx context.Context,
+	provider storage.Provider,
+	storageName string,
+	remoteDir string,
+	remainingDepth int,
+) ([]string, error) {
+	items, err := provider.List(ctx, storageName, remoteDir, "", "")
+	if err != nil {
+		return nil, err
+	}
+	baseRel := strings.TrimPrefix(path.Clean("/"+strings.ReplaceAll(remoteDir, `\`, "/")), "/")
+	hasLeadingSlash := strings.HasPrefix(strings.ReplaceAll(remoteDir, `\`, "/"), "/")
+	var videos []string
+	for _, item := range items {
+		itemRel := ""
+		if strings.TrimSpace(item.Path) != "" {
+			if rel, _, normErr := normalizeRemoteScrapePath(item.Path); normErr == nil {
+				itemRel = rel
+			}
+		}
+		if itemRel == "" && strings.TrimSpace(item.Name) != "" {
+			itemRel = path.Join(baseRel, strings.TrimSpace(item.Name))
+		}
+		if itemRel == "" {
+			continue
+		}
+		isSubDir := strings.EqualFold(strings.TrimSpace(item.Type), "dir") ||
+			strings.EqualFold(strings.TrimSpace(item.Type), "folder")
+		if isSubDir {
+			if remainingDepth > 1 {
+				subVideos, subErr := listRemoteVideosRecursive(
+					ctx, provider, storageName, formatRemoteScrapePath(itemRel, hasLeadingSlash), remainingDepth-1,
+				)
+				if subErr == nil {
+					videos = append(videos, subVideos...)
+				}
+			}
+			continue
+		}
+		if organization.IsVideoFilename(path.Base(itemRel)) {
+			videos = append(videos, itemRel)
+		}
+	}
+	return videos, nil
 }
 
 func (d Dependencies) scrapeLocalPath(
@@ -122,8 +439,47 @@ func (d Dependencies) scrapeLocalPath(
 	typeHint string,
 	explicitTMDBID int,
 ) (int, int, error) {
-	parsed := media.Parse(filepath.Base(targetPath), media.Options{})
+	count, tmdbID, err := d.scrapeLocalPathWithBoundary(ctx, targetPath, "", isDir, typeHint, explicitTMDBID)
+	return count, tmdbID, err
+}
+
+func (d Dependencies) scrapeLocalPathWithBoundary(
+	ctx context.Context,
+	targetPath string,
+	boundaryRoot string,
+	isDir bool,
+	typeHint string,
+	explicitTMDBID int,
+) (int, int, error) {
+	var videos []string
+	if isDir {
+		_ = filepath.WalkDir(targetPath, func(p string, entry fs.DirEntry, walkErr error) error {
+			if walkErr != nil || entry.IsDir() {
+				return nil
+			}
+			if organization.IsVideoFilename(entry.Name()) {
+				videos = append(videos, p)
+			}
+			return nil
+		})
+	}
+
+	parseTarget := filepath.Base(targetPath)
+	if isScrapeSeasonDir(parseTarget) {
+		parent := filepath.Dir(targetPath)
+		if parent != targetPath && (boundaryRoot == "" || (isWithinBoundary(boundaryRoot, parent) && filepath.Clean(parent) != filepath.Clean(boundaryRoot))) {
+			parseTarget = filepath.Base(parent)
+		}
+	}
+	parsed := media.Parse(parseTarget, media.Options{})
+	if strings.TrimSpace(parsed.Name()) == "" && len(videos) > 0 {
+		parsed = media.Parse(filepath.Base(videos[0]), media.Options{})
+	}
 	mediaType := normalizeScrapeMediaType(typeHint, parsed.Type)
+	if mediaType == "" && len(videos) > 0 {
+		vp := media.Parse(filepath.Base(videos[0]), media.Options{})
+		mediaType = normalizeScrapeMediaType("", vp.Type)
+	}
 
 	tmdbID := explicitTMDBID
 	if tmdbID <= 0 {
@@ -138,17 +494,21 @@ func (d Dependencies) scrapeLocalPath(
 	}
 
 	if !isDir {
+		fileParsed := media.Parse(filepath.Base(targetPath), media.Options{})
 		if mediaType == "电视剧" {
-			if err := d.Scraper.ScrapeTVShowNFO(ctx, tmdbID, filepath.Dir(targetPath)); err != nil {
+			showRoot := resolveScrapeTVShowRoot(filepath.Dir(targetPath), boundaryRoot)
+			tvShowNFO := filepath.Join(showRoot, "tvshow.nfo")
+			if err := d.Scraper.ScrapeTVShowNFO(ctx, tmdbID, tvShowNFO); err != nil {
 				return 0, tmdbID, err
 			}
-			_ = d.Scraper.ScrapeTVShowImages(ctx, tmdbID, filepath.Dir(targetPath))
-			season := max(parsed.BeginSeason, 1)
-			if parsed.BeginEpisode > 0 {
-				if err := d.Scraper.ScrapeEpisodeNFO(ctx, tmdbID, season, parsed.BeginEpisode, targetPath); err != nil {
+			_ = d.Scraper.ScrapeTVShowImages(ctx, tmdbID, tvShowNFO)
+			season := max(fileParsed.BeginSeason, max(parsed.BeginSeason, 1))
+			ep := fileParsed.BeginEpisode
+			if ep > 0 {
+				if err := d.Scraper.ScrapeEpisodeNFO(ctx, tmdbID, season, ep, targetPath); err != nil {
 					return 0, tmdbID, err
 				}
-				_ = d.Scraper.ScrapeEpisodeImages(ctx, tmdbID, season, parsed.BeginEpisode, targetPath)
+				_ = d.Scraper.ScrapeEpisodeImages(ctx, tmdbID, season, ep, targetPath)
 			}
 			return 1, tmdbID, nil
 		}
@@ -159,23 +519,13 @@ func (d Dependencies) scrapeLocalPath(
 		return 1, tmdbID, nil
 	}
 
-	// 目录模式：遍历目录内所有视频文件，电影按单文件刮削，剧集先写 tvshow.nfo 再逐集刮削。
-	var videos []string
-	_ = filepath.WalkDir(targetPath, func(p string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil || entry.IsDir() {
-			return nil
-		}
-		if organization.IsVideoFilename(entry.Name()) {
-			videos = append(videos, p)
-		}
-		return nil
-	})
-
 	if mediaType == "电视剧" {
-		if err := d.Scraper.ScrapeTVShowNFO(ctx, tmdbID, targetPath); err != nil {
+		showRoot := resolveScrapeTVShowRoot(targetPath, boundaryRoot)
+		tvShowNFO := filepath.Join(showRoot, "tvshow.nfo")
+		if err := d.Scraper.ScrapeTVShowNFO(ctx, tmdbID, tvShowNFO); err != nil {
 			return 0, tmdbID, err
 		}
-		_ = d.Scraper.ScrapeTVShowImages(ctx, tmdbID, targetPath)
+		_ = d.Scraper.ScrapeTVShowImages(ctx, tmdbID, tvShowNFO)
 		count := 1
 		for _, v := range videos {
 			vp := media.Parse(filepath.Base(v), media.Options{})
@@ -192,10 +542,11 @@ func (d Dependencies) scrapeLocalPath(
 	}
 
 	if len(videos) == 0 {
-		if err := d.Scraper.ScrapeMovieNFO(ctx, tmdbID, targetPath); err != nil {
+		movieNFO := filepath.Join(targetPath, "movie.nfo")
+		if err := d.Scraper.ScrapeMovieNFO(ctx, tmdbID, movieNFO); err != nil {
 			return 0, tmdbID, err
 		}
-		_ = d.Scraper.ScrapeMovieImages(ctx, tmdbID, targetPath)
+		_ = d.Scraper.ScrapeMovieImages(ctx, tmdbID, movieNFO)
 		return 1, tmdbID, nil
 	}
 
@@ -208,6 +559,48 @@ func (d Dependencies) scrapeLocalPath(
 		count++
 	}
 	return count, tmdbID, nil
+}
+
+func resolveScrapeTVShowRoot(dir, boundaryRoot string) string {
+	cleaned := filepath.Clean(dir)
+	if isScrapeSeasonDir(filepath.Base(cleaned)) {
+		parent := filepath.Dir(cleaned)
+		if parent != cleaned && (boundaryRoot == "" || isWithinBoundary(boundaryRoot, parent)) {
+			return parent
+		}
+	}
+	return cleaned
+}
+
+func isWithinBoundary(boundaryRoot, candidate string) bool {
+	rel, err := filepath.Rel(filepath.Clean(boundaryRoot), filepath.Clean(candidate))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func isScrapeSeasonDir(name string) bool {
+	value := strings.ToLower(strings.TrimSpace(name))
+	if value == "special" || value == "specials" {
+		return true
+	}
+	if strings.HasPrefix(value, "第") && strings.HasSuffix(value, "季") {
+		num := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(value, "第"), "季"))
+		if _, err := strconv.Atoi(num); err == nil {
+			return true
+		}
+	}
+	for _, prefix := range []string{"season", "s"} {
+		if !strings.HasPrefix(value, prefix) {
+			continue
+		}
+		rest := strings.TrimLeft(strings.TrimPrefix(value, prefix), " ._-")
+		if rest == "" {
+			continue
+		}
+		if _, err := strconv.Atoi(rest); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (d Dependencies) resolveScrapeTMDBID(ctx context.Context, parsed media.ParseResult, mediaType string) (int, string, error) {

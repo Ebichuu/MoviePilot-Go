@@ -58,6 +58,41 @@ func (a *TorrentLeechAdapter) SiteID() int            { return a.id }
 func (a *TorrentLeechAdapter) ResolverKind() string   { return "torrentleech" }
 func (a *TorrentLeechAdapter) ResolverVersion() int16 { return downloadResolverVersionV1 }
 
+func (a *TorrentLeechAdapter) SignIn(ctx context.Context, username, password string) (string, error) {
+	return a.SignInWithCode(ctx, username, password, "")
+}
+
+func (a *TorrentLeechAdapter) SignInWithCode(ctx context.Context, username, password, code string) (string, error) {
+	if a == nil || a.client == nil || a.base == nil {
+		return "", siteTestFailure("站点适配器未初始化")
+	}
+	endpoint, err := resolveSiteURL(a.base, "/user/account/login/")
+	if err != nil {
+		return "", siteTestFailure("站点登录地址无效")
+	}
+	form := url.Values{}
+	form.Set("username", username)
+	form.Set("password", password)
+	if trimmedCode := strings.TrimSpace(code); trimmedCode != "" {
+		form.Set("2fa", trimmedCode)
+		form.Set("code", trimmedCode)
+	}
+	headers := make(http.Header)
+	if a.headers != nil && a.headers.Get("User-Agent") != "" {
+		headers.Set("User-Agent", a.headers.Get("User-Agent"))
+	} else {
+		headers.Set("User-Agent", defaultSiteUserAgent)
+	}
+	cookies, status, err := a.client.signInForm(ctx, endpoint, headers, form)
+	if err != nil {
+		return "", err
+	}
+	if status >= 400 {
+		return "", &HTTPStatusError{StatusCode: status}
+	}
+	return formatSignedInCookies(cookies)
+}
+
 func (a *TorrentLeechAdapter) Search(ctx context.Context, query Query) ([]Resource, error) {
 	keyword := strings.TrimSpace(query.Keyword)
 	if containsHan(keyword) {

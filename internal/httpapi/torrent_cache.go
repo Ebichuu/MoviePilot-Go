@@ -162,6 +162,31 @@ func (d Dependencies) reidentifyTorrentCacheItem(w http.ResponseWriter, r *http.
 	query := r.URL.Query()
 	titleHint := strings.TrimSpace(query.Get("title"))
 	yearHint := strings.TrimSpace(query.Get("year"))
+	mediaSource := strings.ToLower(strings.TrimSpace(query.Get("media_source")))
+	if mediaSource == "tmdb" {
+		mediaSource = "themoviedb"
+	}
+	mediaID := strings.TrimSpace(query.Get("media_id"))
+	if mediaID == "" {
+		for _, pair := range []struct {
+			param  string
+			source string
+		}{
+			{"tmdbid", "themoviedb"},
+			{"doubanid", "douban"},
+			{"bangumiid", "bangumi"},
+			{"anilistid", "anilist"},
+		} {
+			if val := strings.TrimSpace(query.Get(pair.param)); val != "" {
+				mediaID = val
+				if mediaSource == "" {
+					mediaSource = pair.source
+				}
+				break
+			}
+		}
+	}
+	mediaID = strings.TrimPrefix(strings.TrimPrefix(mediaID, "movie:"), "tv:")
 
 	parsed := media.Parse(item.Title, media.Options{})
 	recognizedTitle := titleHint
@@ -172,21 +197,65 @@ func (d Dependencies) reidentifyTorrentCacheItem(w http.ResponseWriter, r *http.
 	if year == "" {
 		year = parsed.Year
 	}
+	resolvedType := string(parsed.Type)
 
 	var matched metadata.Media
-	if d.Metadata != nil && recognizedTitle != "" {
-		yearInt, _ := strconv.Atoi(strings.TrimSpace(year))
-		if results, searchErr := d.Metadata.Search(r.Context(), metadata.Query{
-			Keyword: recognizedTitle,
-			Year:    yearInt,
-		}); searchErr == nil && len(results.Matches) > 0 {
-			matched = results.Matches[0].Media
-			if strings.TrimSpace(matched.Title) != "" {
-				recognizedTitle = strings.TrimSpace(matched.Title)
+	var matchedFound bool
+	if d.Metadata != nil {
+		if mediaID != "" {
+			source := mediaSource
+			if source == "" {
+				source = "themoviedb"
 			}
-			if matched.Year > 0 {
-				year = strconv.Itoa(matched.Year)
+			primaryType := parsed.Type
+			if metadataMediaType(primaryType) == "" {
+				if parsed.BeginSeason > 0 || parsed.BeginEpisode > 0 {
+					primaryType = media.TypeTV
+				} else {
+					primaryType = media.TypeMovie
+				}
 			}
+			primaryID := typedMetadataID(source, mediaID, primaryType)
+			if detail, detailErr := d.Metadata.Detail(r.Context(), source, primaryID); detailErr == nil {
+				matched = detail
+				matchedFound = true
+			} else if source == "themoviedb" || source == "douban" {
+				for _, candidatePrefix := range []string{"movie:", "tv:"} {
+					altID := candidatePrefix + mediaID
+					if altID == primaryID {
+						continue
+					}
+					if detail, altErr := d.Metadata.Detail(r.Context(), source, altID); altErr == nil {
+						matched = detail
+						matchedFound = true
+						break
+					}
+				}
+			}
+		} else if recognizedTitle != "" {
+			yearInt, _ := strconv.Atoi(strings.TrimSpace(year))
+			if results, searchErr := d.Metadata.Search(r.Context(), metadata.Query{
+				Keyword: recognizedTitle,
+				Year:    yearInt,
+				Source:  mediaSource,
+			}); searchErr == nil && len(results.Matches) > 0 {
+				matched = results.Matches[0].Media
+				matchedFound = true
+			}
+		}
+	}
+	if matchedFound {
+		if strings.TrimSpace(matched.Title) != "" {
+			recognizedTitle = strings.TrimSpace(matched.Title)
+		}
+		if matched.Year > 0 {
+			year = strconv.Itoa(matched.Year)
+		}
+		switch strings.ToLower(strings.TrimSpace(matched.Type)) {
+		case "movie":
+			resolvedType = string(media.TypeMovie)
+		case "tv", "anime":
+			resolvedType = string(media.TypeTV)
 		}
 	}
 
@@ -207,8 +276,8 @@ func (d Dependencies) reidentifyTorrentCacheItem(w http.ResponseWriter, r *http.
 			"domain":     item.Domain,
 			"media_name": recognizedTitle,
 			"media_year": year,
-			"media_type": string(parsed.Type),
-			"media_id":   matched.ID,
+			"media_type": resolvedType,
+			"media_id":   strings.TrimPrefix(strings.TrimPrefix(matched.ID, "movie:"), "tv:"),
 			"source":     matched.Source,
 		},
 	})

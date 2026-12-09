@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,8 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/subscriptionflow"
 	"github.com/moviepilot-go/moviepilot-go/internal/telegrambot"
 )
+
+const maxAutoDownloadTrackedEpisodes = 5000
 
 type cachedTelegramResource struct {
 	siteID          int
@@ -39,6 +42,12 @@ type telegramMediaServices struct {
 	store        *database.Store
 	submissions  *downloadflow.SubmissionService
 	username     string
+
+	// 以下钩子仅在单元测试中按需注入，生产态为 nil 时自动走真实运行时依赖。
+	detailFn           func(ctx context.Context, source, id string) (metadata.Media, error)
+	existingEpisodesFn func(ctx context.Context, query subscriptionflow.ExistingEpisodesQuery) ([]subscription.Episode, error)
+	createSubFn        func(ctx context.Context, input database.NewSubscription) (int64, error)
+	downloadOneFn      func(ctx context.Context, userID int64, username string, candidate telegrambot.MediaCandidate, torrent telegrambot.TorrentCandidate, savePath string) (string, error)
 
 	mu        sync.RWMutex
 	resources map[string]cachedTelegramResource
@@ -123,7 +132,7 @@ func (s *telegramMediaServices) CheckMediaExists(
 	ctx context.Context,
 	candidate telegrambot.MediaCandidate,
 ) (bool, string, error) {
-	if s == nil || s.mediaServers == nil {
+	if s == nil || (s.mediaServers == nil && s.existingEpisodesFn == nil) {
 		return false, "", nil
 	}
 	mediaSource := ""
@@ -137,7 +146,7 @@ func (s *telegramMediaServices) CheckMediaExists(
 		if season <= 0 {
 			season = 1
 		}
-		episodes, err := s.mediaServers.FindExistingEpisodes(ctx, subscriptionflow.ExistingEpisodesQuery{
+		episodes, err := s.findExistingEpisodes(ctx, subscriptionflow.ExistingEpisodesQuery{
 			Title:       candidate.Title,
 			Year:        strings.TrimSpace(candidate.Year),
 			MediaSource: mediaSource,
@@ -156,6 +165,9 @@ func (s *telegramMediaServices) CheckMediaExists(
 			return false, "", nil
 		}
 		return false, fmt.Sprintf("第 %d 季媒体库已有 %d 集", season, count), nil
+	}
+	if s.mediaServers == nil {
+		return false, "", nil
 	}
 	found, err := s.mediaServers.FindExistingMovie(ctx, subscriptionflow.ExistingMovieQuery{
 		Title:       candidate.Title,
@@ -235,19 +247,17 @@ func (s *telegramMediaServices) SubscribeMedia(
 	candidate telegrambot.MediaCandidate,
 	bestVersion bool,
 ) (string, error) {
-	if s == nil || s.store == nil {
+	if s == nil || (s.store == nil && s.createSubFn == nil) {
 		return "", errors.New("订阅存储未就绪")
 	}
-	owner := firstNonEmpty(username, s.username)
-	if owner == "" {
-		owner = telegramOwnerUsername(ctx, s.store)
-	}
+	owner := s.resolveOwner(ctx, username)
 	if owner == "" {
 		return "", errors.New("未找到可用的管理员账号")
 	}
 	cfg := map[string]any{
 		"best_version": bestVersion,
 	}
+	s.enrichTelegramSubscriptionArtwork(ctx, candidate, cfg)
 	var season *int
 	if candidate.Type == "电视剧" {
 		v := candidate.Season
@@ -256,13 +266,8 @@ func (s *telegramMediaServices) SubscribeMedia(
 		}
 		season = &v
 	}
-	mediaSource := ""
-	mediaID := ""
-	if candidate.TMDBID > 0 {
-		mediaSource = "themoviedb"
-		mediaID = strconv.Itoa(candidate.TMDBID)
-	}
-	id, err := s.store.CreateSubscription(ctx, database.NewSubscription{
+	mediaSource, mediaID, state := telegramSubscriptionIdentity(candidate)
+	id, err := s.createSubscription(ctx, database.NewSubscription{
 		Username:    owner,
 		Name:        candidate.Title,
 		MediaType:   candidate.Type,
@@ -270,7 +275,7 @@ func (s *telegramMediaServices) SubscribeMedia(
 		Season:      season,
 		MediaSource: mediaSource,
 		MediaID:     mediaID,
-		State:       subscription.PendingSearch,
+		State:       state,
 		Config:      cfg,
 	})
 	if err != nil {
@@ -294,10 +299,7 @@ func (s *telegramMediaServices) DownloadTorrent(
 	if s == nil || s.submissions == nil || s.store == nil {
 		return "", errors.New("下载服务未就绪")
 	}
-	owner := firstNonEmpty(username, s.username)
-	if owner == "" {
-		owner = telegramOwnerUsername(ctx, s.store)
-	}
+	owner := s.resolveOwner(ctx, username)
 	if owner == "" {
 		return "", errors.New("未找到可用的管理员账号")
 	}
@@ -361,6 +363,10 @@ func (s *telegramMediaServices) DownloadTorrent(
 	return fmt.Sprintf("已提交下载：%s（任务 %s）", torrent.Title, id.String()[:8]), nil
 }
 
+// AutoDownload 复刻 V2 `downloadchain.batch_download`（Telegram `download:0`「🤖 自动选择下载」）：
+//   - 电影：按做种数降序依次尝试下载，全部失败时自动回退添加电影订阅；
+//   - 电视剧：结合 TMDB 当季总集数与媒体库已有集数计算缺失集，优先尝试整季合集（无已存在集时），
+//     再按互补集数贪心批量提交多集/单集种子，若仍有剩余未出/未命中集则自动补建带 `note` 的防重订阅。
 func (s *telegramMediaServices) AutoDownload(
 	ctx context.Context,
 	userID int64,
@@ -372,13 +378,559 @@ func (s *telegramMediaServices) AutoDownload(
 	if len(torrents) == 0 {
 		return "", errors.New("没有可下载的资源")
 	}
-	best := torrents[0]
-	for _, item := range torrents[1:] {
-		if item.Seeders > best.Seeders {
-			best = item
+
+	if candidate.Type != "电视剧" {
+		return s.autoDownloadMovie(ctx, userID, username, candidate, torrents, savePath)
+	}
+	return s.autoDownloadTVSeason(ctx, userID, username, candidate, torrents, savePath)
+}
+
+func (s *telegramMediaServices) autoDownloadMovie(
+	ctx context.Context,
+	userID int64,
+	username string,
+	candidate telegrambot.MediaCandidate,
+	torrents []telegrambot.TorrentCandidate,
+	savePath string,
+) (string, error) {
+	ordered := append([]telegrambot.TorrentCandidate(nil), torrents...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		return ordered[i].Seeders > ordered[j].Seeders
+	})
+
+	var firstErr error
+	for _, item := range ordered {
+		msg, err := s.downloadOne(ctx, userID, username, candidate, item, savePath)
+		if err == nil {
+			return msg, nil
+		}
+		if firstErr == nil {
+			firstErr = err
 		}
 	}
-	return s.DownloadTorrent(ctx, userID, username, candidate, best, savePath)
+
+	if subID, subErr := s.createFallbackSubscription(ctx, username, candidate, 0, 0, 0, nil, savePath); subErr == nil && subID > 0 {
+		return fmt.Sprintf("当前资源下载未成功，已自动添加订阅：%s（#%d）", candidate.Title, subID), nil
+	}
+	if firstErr != nil {
+		return "", firstErr
+	}
+	return "", errors.New("没有可下载的资源")
+}
+
+type parsedTVTorrentCandidate struct {
+	torrent  telegrambot.TorrentCandidate
+	episodes []int
+	tried    bool
+}
+
+func (s *telegramMediaServices) autoDownloadTVSeason(
+	ctx context.Context,
+	userID int64,
+	username string,
+	candidate telegrambot.MediaCandidate,
+	torrents []telegrambot.TorrentCandidate,
+	savePath string,
+) (string, error) {
+	season := candidate.Season
+	if season <= 0 {
+		season = 1
+	}
+
+	totalEpisodes := s.resolveSeasonTotalEpisodes(ctx, candidate.TMDBID, season)
+	existingSet := s.resolveExistingSeasonEpisodes(ctx, candidate, season)
+
+	missingSet := make(map[int]struct{})
+	if totalEpisodes > 0 {
+		for ep := 1; ep <= totalEpisodes; ep++ {
+			if _, exists := existingSet[ep]; !exists {
+				missingSet[ep] = struct{}{}
+			}
+		}
+		if len(missingSet) == 0 {
+			return fmt.Sprintf("%s 第 %d 季共 %d 集媒体库已全部存在，无需重复下载", candidate.Title, season, totalEpisodes), nil
+		}
+	}
+
+	var packs []parsedTVTorrentCandidate
+	var episodeCands []parsedTVTorrentCandidate
+	for _, t := range torrents {
+		parsed := media.Parse(t.Title, media.Options{})
+		if parsed.BeginSeason > 0 && !intSliceContains(parsed.SeasonList(), season) {
+			continue
+		}
+		eps, err := parsed.EpisodeList()
+		if err != nil {
+			continue
+		}
+		if len(eps) == 0 {
+			packs = append(packs, parsedTVTorrentCandidate{torrent: t})
+		} else {
+			episodeCands = append(episodeCands, parsedTVTorrentCandidate{torrent: t, episodes: eps})
+		}
+	}
+	sort.SliceStable(packs, func(i, j int) bool {
+		return packs[i].torrent.Seeders > packs[j].torrent.Seeders
+	})
+
+	var (
+		downloadedTitles []string
+		lastDownloadMsg  string
+		firstDownloadErr error
+		coveredSet       = make(map[int]struct{})
+		fullPackGrabbed  bool
+	)
+
+	// 第一阶段：若当前季媒体库尚无任何单集，优先尝试高做种整季合集包。
+	if len(existingSet) == 0 && len(packs) > 0 {
+		for idx := range packs {
+			packs[idx].tried = true
+			msg, err := s.downloadOne(ctx, userID, username, candidate, packs[idx].torrent, savePath)
+			if err != nil {
+				if firstDownloadErr == nil {
+					firstDownloadErr = err
+				}
+				continue
+			}
+			downloadedTitles = append(downloadedTitles, packs[idx].torrent.Title)
+			lastDownloadMsg = msg
+			fullPackGrabbed = true
+			for ep := 1; ep <= totalEpisodes; ep++ {
+				coveredSet[ep] = struct{}{}
+			}
+			clear(missingSet)
+			break
+		}
+	}
+
+	// 第二阶段：贪心互补挑选多集/单集种子，覆盖缺失集且尽量避免重复覆盖。
+	if !fullPackGrabbed && (totalEpisodes == 0 || len(missingSet) > 0) {
+		for {
+			bestIdx := -1
+			bestOverlap := 0
+			bestMinEp := 0
+			bestNewNeeded := 0
+			bestSeeders := -1
+
+			for idx := range episodeCands {
+				if episodeCands[idx].tried {
+					continue
+				}
+				newNeeded, overlap, minEp := scoreEpisodeCandidate(episodeCands[idx].episodes, totalEpisodes, existingSet, coveredSet, missingSet)
+				if newNeeded <= 0 {
+					continue
+				}
+				if isBetterEpisodeCandidate(
+					bestIdx,
+					overlap, minEp, newNeeded, episodeCands[idx].torrent.Seeders,
+					bestOverlap, bestMinEp, bestNewNeeded, bestSeeders,
+				) {
+					bestIdx = idx
+					bestOverlap = overlap
+					bestMinEp = minEp
+					bestNewNeeded = newNeeded
+					bestSeeders = episodeCands[idx].torrent.Seeders
+				}
+			}
+
+			if bestIdx < 0 {
+				break
+			}
+
+			episodeCands[bestIdx].tried = true
+			msg, err := s.downloadOne(ctx, userID, username, candidate, episodeCands[bestIdx].torrent, savePath)
+			if err != nil {
+				if firstDownloadErr == nil {
+					firstDownloadErr = err
+				}
+				continue
+			}
+			downloadedTitles = append(downloadedTitles, episodeCands[bestIdx].torrent.Title)
+			lastDownloadMsg = msg
+			for _, ep := range episodeCands[bestIdx].episodes {
+				if ep >= 1 && ep <= maxAutoDownloadTrackedEpisodes {
+					coveredSet[ep] = struct{}{}
+					delete(missingSet, ep)
+				}
+			}
+			if totalEpisodes > 0 && len(missingSet) == 0 {
+				break
+			}
+		}
+	}
+
+	// 兜底：若媒体库已有部分集导致跳过了第一阶段，但站点仅有整季合集而无任何可用分集，尝试整季合集避免落空。
+	if !fullPackGrabbed && len(downloadedTitles) == 0 && len(packs) > 0 {
+		for idx := range packs {
+			if packs[idx].tried {
+				continue
+			}
+			packs[idx].tried = true
+			msg, err := s.downloadOne(ctx, userID, username, candidate, packs[idx].torrent, savePath)
+			if err != nil {
+				if firstDownloadErr == nil {
+					firstDownloadErr = err
+				}
+				continue
+			}
+			downloadedTitles = append(downloadedTitles, packs[idx].torrent.Title)
+			lastDownloadMsg = msg
+			fullPackGrabbed = true
+			for ep := 1; ep <= totalEpisodes; ep++ {
+				coveredSet[ep] = struct{}{}
+			}
+			clear(missingSet)
+			break
+		}
+	}
+
+	needFallbackSub := !fullPackGrabbed && ((totalEpisodes > 0 && len(missingSet) > 0) || len(downloadedTitles) == 0)
+	var fallbackSubID int64
+	if needFallbackSub {
+		noteEpisodes := sortedIntSetUnion(existingSet, coveredSet)
+		subID, subErr := s.createFallbackSubscription(
+			ctx, username, candidate, season, totalEpisodes, len(missingSet), noteEpisodes, savePath,
+		)
+		if subErr == nil && subID > 0 {
+			fallbackSubID = subID
+		}
+	}
+
+	if len(downloadedTitles) > 0 {
+		if fallbackSubID > 0 {
+			return fmt.Sprintf(
+				"已自动择优提交 %d 个下载任务（覆盖 %d 集），剩余 %d 集已自动添加补全订阅：%s 第 %d 季（#%d）",
+				len(downloadedTitles), len(coveredSet), len(missingSet), candidate.Title, season, fallbackSubID,
+			), nil
+		}
+		if len(downloadedTitles) == 1 && lastDownloadMsg != "" {
+			return lastDownloadMsg, nil
+		}
+		return fmt.Sprintf(
+			"已自动互补提交 %d 个下载任务（共覆盖 %d 集）：%s",
+			len(downloadedTitles), len(coveredSet), strings.Join(downloadedTitles, "、"),
+		), nil
+	}
+
+	if fallbackSubID > 0 {
+		return fmt.Sprintf(
+			"当前暂无匹配的缺失剧集资源可下载，已自动添加订阅：%s 第 %d 季（#%d）",
+			candidate.Title, season, fallbackSubID,
+		), nil
+	}
+	if firstDownloadErr != nil {
+		return "", firstDownloadErr
+	}
+	return "", errors.New("未找到匹配当前季缺失剧集的可下载资源")
+}
+
+func scoreEpisodeCandidate(
+	episodes []int,
+	totalEpisodes int,
+	existingSet map[int]struct{},
+	coveredSet map[int]struct{},
+	missingSet map[int]struct{},
+) (newNeeded int, overlap int, minNewEp int) {
+	seenInTorrent := make(map[int]struct{}, len(episodes))
+	for _, ep := range episodes {
+		if ep < 1 || ep > maxAutoDownloadTrackedEpisodes {
+			continue
+		}
+		if _, dup := seenInTorrent[ep]; dup {
+			continue
+		}
+		seenInTorrent[ep] = struct{}{}
+
+		_, inExisting := existingSet[ep]
+		_, inCovered := coveredSet[ep]
+		if inExisting || inCovered {
+			overlap++
+			continue
+		}
+		needed := true
+		if totalEpisodes > 0 {
+			_, needed = missingSet[ep]
+		}
+		if needed {
+			newNeeded++
+			if minNewEp == 0 || ep < minNewEp {
+				minNewEp = ep
+			}
+		}
+	}
+	return newNeeded, overlap, minNewEp
+}
+
+func isBetterEpisodeCandidate(
+	currentBestIdx int,
+	overlap, minNewEp, newNeeded, seeders int,
+	bestOverlap, bestMinNewEp, bestNewNeeded, bestSeeders int,
+) bool {
+	if currentBestIdx < 0 {
+		return true
+	}
+	// 1. 优先选零重叠互补种子；
+	// 2. 在零重叠候选内从最早缺失集依次向右推进，避免中间留洞导致后续被迫重复下载重叠分集；
+	// 3. 起点相同时优先单次覆盖集数更多、重叠更少、做种数更高的种子。
+	candZeroOverlap := overlap == 0
+	bestZeroOverlap := bestOverlap == 0
+	if candZeroOverlap != bestZeroOverlap {
+		return candZeroOverlap
+	}
+	if candZeroOverlap && minNewEp != bestMinNewEp {
+		return minNewEp < bestMinNewEp
+	}
+	if newNeeded != bestNewNeeded {
+		return newNeeded > bestNewNeeded
+	}
+	if overlap != bestOverlap {
+		return overlap < bestOverlap
+	}
+	if minNewEp != bestMinNewEp {
+		return minNewEp < bestMinNewEp
+	}
+	return seeders > bestSeeders
+}
+
+func (s *telegramMediaServices) resolveSeasonTotalEpisodes(ctx context.Context, tmdbID, season int) int {
+	if s == nil || tmdbID <= 0 {
+		return 0
+	}
+	var (
+		detail metadata.Media
+		err    error
+	)
+	if s.detailFn != nil {
+		detail, err = s.detailFn(ctx, "themoviedb", "tv:"+strconv.Itoa(tmdbID))
+	} else if s.metadata != nil {
+		detail, err = s.metadata.Detail(ctx, "themoviedb", "tv:"+strconv.Itoa(tmdbID))
+	} else {
+		return 0
+	}
+	if err != nil {
+		return 0
+	}
+	for _, si := range detail.SeasonInfo {
+		if si.SeasonNumber == season && si.EpisodeCount > 0 {
+			if si.EpisodeCount > maxAutoDownloadTrackedEpisodes {
+				return maxAutoDownloadTrackedEpisodes
+			}
+			return si.EpisodeCount
+		}
+	}
+	if len(detail.SeasonInfo) == 0 && season == 1 && detail.NumberOfSeasons <= 1 && detail.NumberOfEpisodes > 0 {
+		if detail.NumberOfEpisodes > maxAutoDownloadTrackedEpisodes {
+			return maxAutoDownloadTrackedEpisodes
+		}
+		return detail.NumberOfEpisodes
+	}
+	return 0
+}
+
+func (s *telegramMediaServices) resolveExistingSeasonEpisodes(
+	ctx context.Context,
+	candidate telegrambot.MediaCandidate,
+	season int,
+) map[int]struct{} {
+	out := make(map[int]struct{})
+	if s == nil {
+		return out
+	}
+	mediaSource := ""
+	mediaID := ""
+	if candidate.TMDBID > 0 {
+		mediaSource = "themoviedb"
+		mediaID = strconv.Itoa(candidate.TMDBID)
+	}
+	episodes, err := s.findExistingEpisodes(ctx, subscriptionflow.ExistingEpisodesQuery{
+		Title:       candidate.Title,
+		Year:        strings.TrimSpace(candidate.Year),
+		MediaSource: mediaSource,
+		MediaID:     mediaID,
+	})
+	if err != nil {
+		return out
+	}
+	for _, ep := range episodes {
+		if ep.Season == season && ep.Episode >= 1 && ep.Episode <= maxAutoDownloadTrackedEpisodes {
+			out[ep.Episode] = struct{}{}
+		}
+	}
+	return out
+}
+
+func (s *telegramMediaServices) findExistingEpisodes(
+	ctx context.Context,
+	query subscriptionflow.ExistingEpisodesQuery,
+) ([]subscription.Episode, error) {
+	if s.existingEpisodesFn != nil {
+		return s.existingEpisodesFn(ctx, query)
+	}
+	if s.mediaServers == nil {
+		return nil, nil
+	}
+	return s.mediaServers.FindExistingEpisodes(ctx, query)
+}
+
+func (s *telegramMediaServices) downloadOne(
+	ctx context.Context,
+	userID int64,
+	username string,
+	candidate telegrambot.MediaCandidate,
+	torrent telegrambot.TorrentCandidate,
+	savePath string,
+) (string, error) {
+	if s != nil && s.downloadOneFn != nil {
+		return s.downloadOneFn(ctx, userID, username, candidate, torrent, savePath)
+	}
+	return s.DownloadTorrent(ctx, userID, username, candidate, torrent, savePath)
+}
+
+func (s *telegramMediaServices) createFallbackSubscription(
+	ctx context.Context,
+	username string,
+	candidate telegrambot.MediaCandidate,
+	season int,
+	totalEpisodes int,
+	lackEpisodes int,
+	noteEpisodes []int,
+	savePath string,
+) (int64, error) {
+	if s == nil || (s.store == nil && s.createSubFn == nil) {
+		return 0, errors.New("订阅存储未就绪")
+	}
+	owner := s.resolveOwner(ctx, username)
+	if owner == "" {
+		return 0, errors.New("未找到可用的管理员账号")
+	}
+	cfg := map[string]any{
+		"best_version": false,
+	}
+	if totalEpisodes > 0 {
+		cfg["total_episode"] = totalEpisodes
+		cfg["lack_episode"] = lackEpisodes
+	}
+	if len(noteEpisodes) > 0 {
+		cfg["note"] = noteEpisodes
+	}
+	if trimmedPath := strings.TrimSpace(savePath); trimmedPath != "" {
+		cfg["save_path"] = trimmedPath
+	}
+	s.enrichTelegramSubscriptionArtwork(ctx, candidate, cfg)
+
+	var seasonPtr *int
+	if candidate.Type == "电视剧" {
+		v := season
+		if v <= 0 {
+			v = 1
+		}
+		seasonPtr = &v
+	}
+	mediaSource, mediaID, state := telegramSubscriptionIdentity(candidate)
+	return s.createSubscription(ctx, database.NewSubscription{
+		Username:    owner,
+		Name:        candidate.Title,
+		MediaType:   candidate.Type,
+		Year:        candidate.Year,
+		Season:      seasonPtr,
+		MediaSource: mediaSource,
+		MediaID:     mediaID,
+		State:       state,
+		Config:      cfg,
+	})
+}
+
+func (s *telegramMediaServices) createSubscription(ctx context.Context, input database.NewSubscription) (int64, error) {
+	if s.createSubFn != nil {
+		return s.createSubFn(ctx, input)
+	}
+	if s.store == nil {
+		return 0, errors.New("订阅存储未就绪")
+	}
+	return s.store.CreateSubscription(ctx, input)
+}
+
+func (s *telegramMediaServices) enrichTelegramSubscriptionArtwork(
+	ctx context.Context,
+	candidate telegrambot.MediaCandidate,
+	cfg map[string]any,
+) {
+	if s == nil || cfg == nil || candidate.TMDBID <= 0 {
+		return
+	}
+	prefix := "movie:"
+	if candidate.Type == "电视剧" {
+		prefix = "tv:"
+	}
+	detailID := prefix + strconv.Itoa(candidate.TMDBID)
+	var (
+		detail metadata.Media
+		err    error
+	)
+	if s.detailFn != nil {
+		detail, err = s.detailFn(ctx, "themoviedb", detailID)
+	} else if s.metadata != nil {
+		detail, err = s.metadata.Detail(ctx, "themoviedb", detailID)
+	} else {
+		return
+	}
+	if err != nil {
+		return
+	}
+	if strings.TrimSpace(detail.PosterURL) != "" {
+		cfg["poster"] = strings.TrimSpace(detail.PosterURL)
+	}
+	if strings.TrimSpace(detail.BackdropURL) != "" {
+		cfg["backdrop"] = strings.TrimSpace(detail.BackdropURL)
+	}
+	if strings.TrimSpace(detail.Overview) != "" {
+		cfg["description"] = strings.TrimSpace(detail.Overview)
+	}
+	if detail.VoteAverage > 0 {
+		cfg["vote"] = detail.VoteAverage
+	}
+}
+
+func (s *telegramMediaServices) resolveOwner(ctx context.Context, username string) string {
+	owner := firstNonEmpty(username, s.username)
+	if owner == "" && s.store != nil {
+		owner = telegramOwnerUsername(ctx, s.store)
+	}
+	return owner
+}
+
+func telegramSubscriptionIdentity(candidate telegrambot.MediaCandidate) (string, string, subscription.State) {
+	if candidate.TMDBID > 0 {
+		return "themoviedb", strconv.Itoa(candidate.TMDBID), subscription.PendingSearch
+	}
+	return "", "", subscription.PendingIdentification
+}
+
+func intSliceContains(list []int, target int) bool {
+	for _, item := range list {
+		if item == target {
+			return true
+		}
+	}
+	return false
+}
+
+func sortedIntSetUnion(sets ...map[int]struct{}) []int {
+	merged := make(map[int]struct{})
+	for _, set := range sets {
+		for v := range set {
+			merged[v] = struct{}{}
+		}
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	out := make([]int, 0, len(merged))
+	for v := range merged {
+		out = append(out, v)
+	}
+	sort.Ints(out)
+	return out
 }
 
 func (s *telegramMediaServices) ListDownloadDirs(

@@ -62,4 +62,15 @@ func TestSchedulerRuntimeListAndRun(t *testing.T) {
 	if err != nil || ok {
 		t.Fatalf("unknown job ok=%v err=%v, want false, nil", ok, err)
 	}
+
+	// 验证目录监控与 CookieCloud 进度查询契约
+	if prog, found := runtime.ScheduleProgress(context.Background(), "cookiecloud"); !found || prog.Enable || prog.Value != 100 {
+		t.Fatalf("cookiecloud progress=(%+v, %v)", prog, found)
+	}
+	if prog, found := runtime.ScheduleProgress(context.Background(), "directory_monitor"); !found || prog.Enable {
+		t.Fatalf("directory_monitor idle progress=(%+v, %v)", prog, found)
+	}
+	if _, found := runtime.ScheduleProgress(context.Background(), "unknown_job_xyz"); found {
+		t.Fatal("expected unknown_job_xyz progress found=false")
+	}
 }

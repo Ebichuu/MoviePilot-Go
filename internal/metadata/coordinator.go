@@ -72,6 +72,7 @@ type Coordinator struct {
 	minInterval time.Duration
 	maxBackoff  time.Duration
 	flights     singleflight.Group
+	tmdbTracker tmdbCacheTracker
 }
 
 type providerState struct {
@@ -217,6 +218,9 @@ func (c *Coordinator) Search(ctx context.Context, query Query) (SearchResult, er
 			continue
 		}
 		succeeded = true
+		if response.source == "themoviedb" {
+			c.recordTMDBSearchEntry(query, metadataCacheKey("search", response.source, normalizeText(query.Keyword)), response.items)
+		}
 		for _, item := range response.items {
 			item.Source = response.source
 			if !typeMatches(query.Type, item.Type) {
@@ -273,6 +277,9 @@ func (c *Coordinator) detail(ctx context.Context, source, id string, fresh bool)
 	var cached Media
 	if !fresh && c.cache != nil {
 		if hit, _ := c.cache.GetJSON(ctx, key, &cached); hit {
+			if source == "themoviedb" {
+				c.recordTMDBDetailEntry(id, key, cached)
+			}
 			return cached, nil
 		}
 	}
@@ -305,6 +312,9 @@ func (c *Coordinator) detail(ctx context.Context, source, id string, fresh bool)
 		return Media{}, err
 	}
 	item := value.(Media)
+	if source == "themoviedb" {
+		c.recordTMDBDetailEntry(id, key, item)
+	}
 	if fresh {
 		if err := ctx.Err(); err != nil {
 			return Media{}, err

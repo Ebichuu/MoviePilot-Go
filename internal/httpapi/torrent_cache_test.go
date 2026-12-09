@@ -11,6 +11,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/auth"
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
+	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 )
 
 type fakeTorrentCacheStore struct {
@@ -142,5 +143,55 @@ func TestTorrentCacheListReidentifyDeleteRefreshClear(t *testing.T) {
 	resp = doReq(http.MethodDelete, "/api/v1/torrent/cache")
 	if !resp.Success || !cacheStore.cleared {
 		t.Fatalf("clear failed: %+v cleared=%v", resp, cacheStore.cleared)
+	}
+}
+
+func TestTorrentCacheReidentifyWithMediaSourceAndMediaID(t *testing.T) {
+	t.Parallel()
+
+	hash := database.TorrentCacheHash("Unknown.Release.2024.1080p", "")
+	cacheStore := &fakeTorrentCacheStore{
+		items: []database.TorrentCacheItem{{
+			ID:       22,
+			SiteID:   1,
+			SiteName: "DemoPT",
+			Domain:   "demo.pt",
+			Hash:     hash,
+			Title:    "Unknown.Release.2024.1080p",
+		}},
+	}
+	provider := &mediaExtraFakeProvider{
+		name: "themoviedb",
+		details: map[string]metadata.Media{
+			"movie:693134": {Source: "themoviedb", ID: "movie:693134", Type: "movie", Title: "沙丘2", Year: 2024},
+		},
+	}
+	deps := mediaExtraDeps(t, provider)
+	deps.TorrentCache = cacheStore
+
+	req := siteParamRequest(
+		http.MethodPost,
+		"/api/v1/torrent/cache/reidentify/demo.pt/"+hash+"?media_source=themoviedb&media_id=693134",
+		"domain", "demo.pt", "",
+	)
+	// 补充 torrent_hash 路由参数
+	req = chiRequest(
+		http.MethodPost,
+		"/api/v1/torrent/cache/reidentify/demo.pt/"+hash,
+		map[string]string{"domain": "demo.pt", "torrent_hash": hash},
+		"media_source=themoviedb&media_id=693134",
+	)
+	rec := httptest.NewRecorder()
+	deps.reidentifyTorrentCacheItem(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp Response
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := resp.Data.(map[string]any)
+	if !resp.Success || cacheStore.updatedTitle[22] != "沙丘2" || data["media_id"] != "693134" || data["media_year"] != "2024" {
+		t.Fatalf("reidentify by media_id failed: resp=%+v updated=%v", resp, cacheStore.updatedTitle)
 	}
 }

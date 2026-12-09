@@ -280,12 +280,65 @@ func (d Dependencies) listWorkflowEventTypes(w http.ResponseWriter, _ *http.Requ
 	writeJSON(w, http.StatusOK, defaultWorkflowEventTypes)
 }
 
+type workflowSharePayload struct {
+	ID              dtFlexInt       `json:"id"`
+	ShareTitle      dtFlexString    `json:"share_title"`
+	ShareComment    dtFlexString    `json:"share_comment"`
+	ShareUser       dtFlexString    `json:"share_user"`
+	ShareUID        dtFlexString    `json:"share_uid"`
+	Name            dtFlexString    `json:"name"`
+	Description     dtFlexString    `json:"description"`
+	Timer           dtFlexString    `json:"timer"`
+	TriggerType     dtFlexString    `json:"trigger_type"`
+	EventType       dtFlexString    `json:"event_type"`
+	EventConditions json.RawMessage `json:"event_conditions"`
+	Actions         json.RawMessage `json:"actions"`
+	Flows           json.RawMessage `json:"flows"`
+	Context         json.RawMessage `json:"context"`
+	Date            dtFlexString    `json:"date"`
+	Count           dtFlexInt       `json:"count"`
+}
+
+func rawJSONOrStringField(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var str string
+	if err := json.Unmarshal(raw, &str); err == nil {
+		return str
+	}
+	return trimmed
+}
+
+func (p workflowSharePayload) toDomain() workflow.WorkflowShare {
+	return workflow.WorkflowShare{
+		ID:              int(p.ID),
+		ShareTitle:      string(p.ShareTitle),
+		ShareComment:    string(p.ShareComment),
+		ShareUser:       string(p.ShareUser),
+		ShareUID:        string(p.ShareUID),
+		Name:            string(p.Name),
+		Description:     string(p.Description),
+		Timer:           string(p.Timer),
+		TriggerType:     string(p.TriggerType),
+		EventType:       string(p.EventType),
+		EventConditions: rawJSONOrStringField(p.EventConditions),
+		Actions:         rawJSONOrStringField(p.Actions),
+		Flows:           rawJSONOrStringField(p.Flows),
+		Context:         rawJSONOrStringField(p.Context),
+		Date:            string(p.Date),
+		Count:           int(p.Count),
+	}
+}
+
 func (d Dependencies) shareWorkflow(w http.ResponseWriter, r *http.Request) {
-	var share workflow.WorkflowShare
-	if err := json.NewDecoder(r.Body).Decode(&share); err != nil {
+	var payload workflowSharePayload
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "请求体不是合法 JSON"})
 		return
 	}
+	share := payload.toDomain()
 	if share.ID <= 0 || strings.TrimSpace(share.ShareTitle) == "" || strings.TrimSpace(share.ShareUser) == "" {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "请填写工作流ID、分享标题和分享人"})
 		return
@@ -309,7 +362,11 @@ func (d Dependencies) deleteWorkflowShare(w http.ResponseWriter, r *http.Request
 		return
 	}
 	ok, msg := d.Workflows.DeleteShare(r.Context(), shareID)
-	writeJSON(w, http.StatusOK, Response{Success: ok, Message: msg})
+	writeJSON(w, http.StatusOK, Response{
+		Success: ok,
+		Message: msg,
+		Data:    map[string]any{"id": shareID},
+	})
 }
 
 func (d Dependencies) forkWorkflow(w http.ResponseWriter, r *http.Request) {
@@ -317,11 +374,12 @@ func (d Dependencies) forkWorkflow(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "工作流服务未初始化"})
 		return
 	}
-	var share workflow.WorkflowShare
-	if err := json.NewDecoder(r.Body).Decode(&share); err != nil {
+	var payload workflowSharePayload
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "请求体不是合法 JSON"})
 		return
 	}
+	share := payload.toDomain()
 	name := strings.TrimSpace(share.Name)
 	if name == "" {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "工作流名称不能为空"})

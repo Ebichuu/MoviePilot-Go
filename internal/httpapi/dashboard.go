@@ -3,6 +3,10 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
 )
 
 // DashboardStatistic 对应 V2 `schemas.Statistic`（GET /dashboard/statistic）。
@@ -184,12 +188,41 @@ func (d Dependencies) dashboardTransfer(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, counts)
 }
 
-// dashboardScheduleProgress 对应 V2 `GET /dashboard/schedule/{job_id}/progress`。
-// River 周期任务没有进度总线，按 V2 的「后台服务不存在」分支返回。
+// ScheduleProgress 对应 V2 `GET /dashboard/schedule/{job_id}/progress` 的 `data` 字段。
+type ScheduleProgress struct {
+	Enable bool    `json:"enable"`
+	Value  float64 `json:"value"`
+	Text   string  `json:"text"`
+}
+
+// ScheduleProgressReader 查询指定调度任务的实时运行状态与进度；未知 jobID 返回 false。
+type ScheduleProgressReader interface {
+	ScheduleProgress(ctx context.Context, jobID string) (ScheduleProgress, bool)
+}
+
+// dashboardScheduleProgress 对应 V2 `GET /dashboard/schedule/{job_id}/progress` 的无依赖回退。
 func dashboardScheduleProgress(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, Response{
 		Success: false, Message: "后台服务不存在", Data: map[string]any{},
 	})
+}
+
+func (d Dependencies) dashboardScheduleProgress(w http.ResponseWriter, r *http.Request) {
+	rawID := strings.TrimSpace(chi.URLParam(r, "job_id"))
+	if rawID != "" {
+		if decoded, err := url.PathUnescape(rawID); err == nil {
+			rawID = strings.TrimSpace(decoded)
+		}
+	}
+	if rawID != "" {
+		if reader, ok := d.Scheduler.(ScheduleProgressReader); ok && reader != nil {
+			if progress, found := reader.ScheduleProgress(r.Context(), rawID); found {
+				writeSuccess(w, progress)
+				return
+			}
+		}
+	}
+	dashboardScheduleProgress(w, r)
 }
 
 // systemGlobalUser 对应 V2 `GET /system/global/user`：登录后前端读取的业务开关与

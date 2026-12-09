@@ -34,9 +34,6 @@ func (d Dependencies) tmdbPassthrough(
 		if d.Logger != nil {
 			d.Logger.Warn("TMDB 透传失败", "path", path, "error", err)
 		}
-		if d.Logger != nil {
-			d.Logger.Warn("TMDB 请求失败", "path", path, "error", err)
-		}
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "TMDB 请求失败，请检查网络与凭据"})
 		return
 	}
@@ -44,17 +41,37 @@ func (d Dependencies) tmdbPassthrough(
 }
 
 func tmdbMediaType(typeName string) string {
-	if typeName == string(media.TypeTV) {
+	switch strings.ToLower(strings.TrimSpace(typeName)) {
+	case strings.ToLower(string(media.TypeTV)), "tv":
 		return "tv"
+	default:
+		return "movie"
 	}
-	return "movie"
 }
 
-// tmdbCollection 对应 V2 `GET /tmdb/collection/{collection_id}`。
+const tmdbMediaListPageSize = 20
+
+// tmdbCollection 对应 V2 `GET /tmdb/collection/{collection_id}`，返回 `List[MediaInfo]`。
 func (d Dependencies) tmdbCollection(w http.ResponseWriter, r *http.Request) {
-	d.tmdbPassthrough(w, r, func(r *http.Request) (string, url.Values) {
-		return "collection/" + chi.URLParam(r, "collection_id"), nil
-	})
+	items := []map[string]any{}
+	collectionID := strings.TrimSpace(chi.URLParam(r, "collection_id"))
+	if collectionID == "" || creditsPageFromRequest(r) > 1 {
+		writeJSON(w, http.StatusOK, items)
+		return
+	}
+	client, ok := d.tmdbClient()
+	if !ok {
+		writeJSON(w, http.StatusOK, items)
+		return
+	}
+	path := "collection/" + collectionID
+	raw, err := client.Raw(r.Context(), path, nil)
+	if err != nil {
+		d.logTMDBAuxError(r, path, err)
+		writeJSON(w, http.StatusOK, items)
+		return
+	}
+	writeJSON(w, http.StatusOK, tmdbRawSliceToMediaInfos(raw["parts"], "movie", false))
 }
 
 // tmdbCreditsPageSize 是演职员分页大小，与 V2 的 count=24 一致。
@@ -138,27 +155,195 @@ func (d Dependencies) tmdbPerson(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// tmdbPersonCredits 对应 V2 `GET /tmdb/person/credits/{person_id}`。
+// tmdbPersonCredits 对应 V2 `GET /tmdb/person/credits/{person_id}`，返回 `List[MediaInfo]`。
 func (d Dependencies) tmdbPersonCredits(w http.ResponseWriter, r *http.Request) {
-	d.tmdbPassthrough(w, r, func(r *http.Request) (string, url.Values) {
-		return "person/" + chi.URLParam(r, "person_id") + "/combined_credits", nil
-	})
+	items := []map[string]any{}
+	personID := strings.TrimSpace(chi.URLParam(r, "person_id"))
+	if personID == "" {
+		writeJSON(w, http.StatusOK, items)
+		return
+	}
+	client, ok := d.tmdbClient()
+	if !ok {
+		writeJSON(w, http.StatusOK, items)
+		return
+	}
+	path := "person/" + personID + "/combined_credits"
+	raw, err := client.Raw(r.Context(), path, nil)
+	if err != nil {
+		d.logTMDBAuxError(r, path, err)
+		writeJSON(w, http.StatusOK, items)
+		return
+	}
+	all := tmdbRawSliceToMediaInfos(raw["cast"], "movie", true)
+	page := creditsPageFromRequest(r)
+	start := (page - 1) * tmdbMediaListPageSize
+	if start >= len(all) {
+		writeJSON(w, http.StatusOK, items)
+		return
+	}
+	end := start + tmdbMediaListPageSize
+	if end > len(all) {
+		end = len(all)
+	}
+	writeJSON(w, http.StatusOK, all[start:end])
 }
 
-// tmdbRecommend 对应 V2 `GET /tmdb/recommend/{tmdbid}/{type_name}`。
+// tmdbRecommend 对应 V2 `GET /tmdb/recommend/{tmdbid}/{type_name}`，返回 `List[MediaInfo]`。
 func (d Dependencies) tmdbRecommend(w http.ResponseWriter, r *http.Request) {
-	d.tmdbPassthrough(w, r, func(r *http.Request) (string, url.Values) {
-		mediaType := tmdbMediaType(chi.URLParam(r, "type_name"))
-		return mediaType + "/" + chi.URLParam(r, "tmdbid") + "/recommendations", nil
-	})
+	d.tmdbMediaListEndpoint(w, r, "recommendations")
 }
 
-// tmdbSimilar 对应 V2 `GET /tmdb/similar/{tmdbid}/{type_name}`。
+// tmdbSimilar 对应 V2 `GET /tmdb/similar/{tmdbid}/{type_name}`，返回 `List[MediaInfo]`。
 func (d Dependencies) tmdbSimilar(w http.ResponseWriter, r *http.Request) {
-	d.tmdbPassthrough(w, r, func(r *http.Request) (string, url.Values) {
-		mediaType := tmdbMediaType(chi.URLParam(r, "type_name"))
-		return mediaType + "/" + chi.URLParam(r, "tmdbid") + "/similar", url.Values{"page": []string{"1"}}
-	})
+	d.tmdbMediaListEndpoint(w, r, "similar")
+}
+
+func (d Dependencies) tmdbMediaListEndpoint(w http.ResponseWriter, r *http.Request, suffix string) {
+	items := []map[string]any{}
+	tmdbID := strings.TrimSpace(chi.URLParam(r, "tmdbid"))
+	if tmdbID == "" {
+		writeJSON(w, http.StatusOK, items)
+		return
+	}
+	client, ok := d.tmdbClient()
+	if !ok {
+		writeJSON(w, http.StatusOK, items)
+		return
+	}
+	mediaType := tmdbMediaType(chi.URLParam(r, "type_name"))
+	page := strconv.Itoa(creditsPageFromRequest(r))
+	path := mediaType + "/" + tmdbID + "/" + suffix
+	raw, err := client.Raw(r.Context(), path, url.Values{"page": []string{page}})
+	if err != nil {
+		d.logTMDBAuxError(r, path, err)
+		writeJSON(w, http.StatusOK, items)
+		return
+	}
+	writeJSON(w, http.StatusOK, tmdbRawSliceToMediaInfos(raw["results"], mediaType, false))
+}
+
+func (d Dependencies) logTMDBAuxError(r *http.Request, path string, err error) {
+	if d.Logger != nil {
+		d.Logger.Warn("TMDB 请求失败", "path", path, "error", err)
+	} else {
+		slog.WarnContext(r.Context(), "TMDB 请求失败", "path", path, "error", err)
+	}
+}
+
+func tmdbRawSliceToMediaInfos(rawList any, fallbackType string, dedupe bool) []map[string]any {
+	entries, ok := rawList.([]any)
+	if !ok || len(entries) == 0 {
+		return []map[string]any{}
+	}
+	result := make([]map[string]any, 0, len(entries))
+	var seen map[string]struct{}
+	if dedupe {
+		seen = make(map[string]struct{}, len(entries))
+	}
+	for _, entry := range entries {
+		obj, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		info, key, ok := tmdbRawObjectToMediaInfo(obj, fallbackType)
+		if !ok {
+			continue
+		}
+		if seen != nil {
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
+		}
+		result = append(result, info)
+	}
+	return result
+}
+
+func tmdbRawObjectToMediaInfo(obj map[string]any, fallbackType string) (map[string]any, string, bool) {
+	id, ok := anyToInt(obj["id"])
+	if !ok || id <= 0 {
+		return nil, "", false
+	}
+	kind := strings.ToLower(strings.TrimSpace(anyToTrimmedString(obj["media_type"])))
+	if kind == "" {
+		kind = fallbackType
+	}
+	if kind != "movie" && kind != "tv" {
+		return nil, "", false
+	}
+	title, _ := obj["title"].(string)
+	original, _ := obj["original_title"].(string)
+	date, _ := obj["release_date"].(string)
+	if kind == "tv" {
+		if tvName, _ := obj["name"].(string); tvName != "" {
+			title = tvName
+		}
+		if tvOrig, _ := obj["original_name"].(string); tvOrig != "" {
+			original = tvOrig
+		}
+		if tvDate, _ := obj["first_air_date"].(string); tvDate != "" {
+			date = tvDate
+		}
+	}
+	year := 0
+	if trimmedDate := strings.TrimSpace(date); len(trimmedDate) >= 4 {
+		if parsedYear, err := strconv.Atoi(trimmedDate[:4]); err == nil && parsedYear > 0 {
+			year = parsedYear
+		}
+	}
+	posterPath, _ := obj["poster_path"].(string)
+	posterPath = strings.TrimSpace(posterPath)
+	if posterPath != "" && !strings.HasPrefix(posterPath, "http://") && !strings.HasPrefix(posterPath, "https://") {
+		posterPath = "https://image.tmdb.org/t/p/w500" + posterPath
+	}
+	backdropPath, _ := obj["backdrop_path"].(string)
+	backdropPath = strings.TrimSpace(backdropPath)
+	if backdropPath != "" && !strings.HasPrefix(backdropPath, "http://") && !strings.HasPrefix(backdropPath, "https://") {
+		backdropPath = "https://image.tmdb.org/t/p/original" + backdropPath
+	}
+	overview, _ := obj["overview"].(string)
+	origLang, _ := obj["original_language"].(string)
+	var voteAvg float64
+	if vf, ok := obj["vote_average"].(float64); ok {
+		voteAvg = vf
+	}
+	var genreIDs []int
+	if rawGenres, ok := obj["genre_ids"].([]any); ok {
+		genreIDs = make([]int, 0, len(rawGenres))
+		for _, g := range rawGenres {
+			if gid, ok := anyToInt(g); ok {
+				genreIDs = append(genreIDs, gid)
+			}
+		}
+	}
+	var originCountries []string
+	if rawCountries, ok := obj["origin_country"].([]any); ok {
+		originCountries = make([]string, 0, len(rawCountries))
+		for _, c := range rawCountries {
+			if cs, ok := c.(string); ok && strings.TrimSpace(cs) != "" {
+				originCountries = append(originCountries, strings.TrimSpace(cs))
+			}
+		}
+	}
+	item := metadata.Media{
+		Source:           "themoviedb",
+		ID:               strconv.Itoa(id),
+		Type:             kind,
+		Title:            title,
+		OriginalTitle:    original,
+		OriginalLanguage: origLang,
+		Year:             year,
+		ReleaseDate:      strings.TrimSpace(date),
+		Overview:         overview,
+		PosterURL:        posterPath,
+		BackdropURL:      backdropPath,
+		VoteAverage:      voteAvg,
+		GenreIDs:         genreIDs,
+		OriginCountries:  originCountries,
+	}
+	return v2MediaInfo(item, 0), kind + ":" + strconv.Itoa(id), true
 }
 
 var _ = strings.TrimSpace

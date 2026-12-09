@@ -273,7 +273,7 @@ func TestDoubanPersonCreditsBranches(t *testing.T) {
 	if !strings.Contains(body, "作品A") || strings.Contains(body, `"id":""`) {
 		t.Fatalf("正常作品 = %s", body)
 	}
-	if !strings.Contains(body, `"year":2021`) || !strings.Contains(body, `"type":"movie"`) {
+	if !strings.Contains(body, `"year":"2021"`) || !strings.Contains(body, `"type":"电影"`) || !strings.Contains(body, `"douban_id":"11"`) {
 		t.Fatalf("作品投影 = %s", body)
 	}
 }

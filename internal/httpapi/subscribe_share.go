@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
+	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
 
@@ -100,34 +102,48 @@ func subscribeShareV2(share database.SubscribeShare) map[string]any {
 	if share.Season != nil {
 		season = *share.Season
 	}
+	dateText := ""
+	if !share.CreatedAt.IsZero() {
+		dateText = share.CreatedAt.Format("2006-01-02 15:04:05")
+	}
 	return map[string]any{
-		"id":           share.ID,
-		"share_key":    share.ShareKey,
-		"username":     share.Username,
-		"title":        share.Title,
-		"media_type":   share.MediaType,
-		"year":         share.Year,
-		"season":       season,
-		"media_source": share.MediaSource,
-		"media_id":     share.MediaID,
-		"tmdbid":       share.MediaID,
-		"sites":        share.Sites,
-		"filter":       share.Filter,
-		"description":  share.Description,
-		"poster":       share.Poster,
-		"follow_count": share.FollowCount,
-		"created_at":   share.CreatedAt.Format(time.RFC3339),
+		"id":            share.ID,
+		"share_key":     share.ShareKey,
+		"username":      share.Username,
+		"share_user":    share.Username,
+		"share_uid":     share.Username,
+		"title":         share.Title,
+		"name":          share.Title,
+		"share_title":   share.Title,
+		"media_type":    share.MediaType,
+		"type":          share.MediaType,
+		"year":          share.Year,
+		"season":        season,
+		"media_source":  share.MediaSource,
+		"media_id":      share.MediaID,
+		"tmdbid":        share.MediaID,
+		"sites":         share.Sites,
+		"filter":        share.Filter,
+		"description":   share.Description,
+		"share_comment": share.Description,
+		"poster":        share.Poster,
+		"follow_count":  share.FollowCount,
+		"count":         share.FollowCount,
+		"date":          dateText,
+		"created_at":    share.CreatedAt.Format(time.RFC3339),
 	}
 }
 
 func readShareID(r *http.Request) int64 {
 	value := strings.TrimSpace(r.URL.Query().Get("share_id"))
-	if value == "" {
-		var body struct {
-			ShareID json.Number `json:"share_id"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
-			value = body.ShareID.String()
+	if value == "" && r.Body != nil {
+		var payload map[string]any
+		decoder := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+		decoder.UseNumber()
+		if err := decoder.Decode(&payload); err == nil && payload != nil {
+			if sid, ok := anyToInt(payload["share_id"]); ok {
+				return int64(sid)
+			}
 		}
 	}
 	id, _ := strconv.ParseInt(value, 10, 64)
@@ -297,22 +313,23 @@ func (d Dependencies) createSubscribeShare(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "存储未配置"})
 		return
 	}
-	var body struct {
-		SubscribeID  json.Number `json:"subscribe_id"`
-		Description  string      `json:"description"`
-		ShareTitle   string      `json:"share_title"`
-		ShareComment string      `json:"share_comment"`
-		ShareUser    string      `json:"share_user"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	var rawPayload map[string]any
+	decoder := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	decoder.UseNumber()
+	if err := decoder.Decode(&rawPayload); err != nil || rawPayload == nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "请求体不是合法 JSON"})
 		return
 	}
-	subscribeID, err := body.SubscribeID.Int64()
-	if err != nil || subscribeID <= 0 {
+	subIDInt, hasSubID := anyToInt(rawPayload["subscribe_id"])
+	subscribeID := int64(subIDInt)
+	if !hasSubID || subscribeID <= 0 {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "subscribe_id 无效"})
 		return
 	}
+	description := anyToTrimmedString(rawPayload["description"])
+	shareTitle := anyToTrimmedString(rawPayload["share_title"])
+	shareComment := anyToTrimmedString(rawPayload["share_comment"])
+	shareUser := anyToTrimmedString(rawPayload["share_user"])
 	items, err := d.Store.ListSubscriptions(r.Context(), claims.Username, claims.SuperUser)
 	if err != nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "读取订阅失败：" + err.Error()})
@@ -330,11 +347,11 @@ func (d Dependencies) createSubscribeShare(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if strings.TrimSpace(body.ShareTitle) != "" && strings.TrimSpace(subscribeShareServerBaseURL) != "" {
+	if shareTitle != "" && strings.TrimSpace(subscribeShareServerBaseURL) != "" {
 		payload := map[string]any{
-			"share_title":   strings.TrimSpace(body.ShareTitle),
-			"share_comment": strings.TrimSpace(body.ShareComment),
-			"share_user":    strings.TrimSpace(body.ShareUser),
+			"share_title":   shareTitle,
+			"share_comment": shareComment,
+			"share_user":    shareUser,
 			"share_uid":     claims.Username,
 			"name":          matched.Name,
 			"year":          matched.Year,
@@ -406,7 +423,7 @@ func (d Dependencies) createSubscribeShare(w http.ResponseWriter, r *http.Reques
 		MediaID:     matched.MediaID,
 		Sites:       sites,
 		Filter:      filter,
-		Description: strings.TrimSpace(body.Description),
+		Description: description,
 		Poster:      poster,
 	})
 	if err != nil {
@@ -702,11 +719,18 @@ func (d Dependencies) forkSubscribeShare(w http.ResponseWriter, r *http.Request)
 		_ = json.Unmarshal(rawBody, &payload)
 	}
 
-	// 1. V2 社区分享复用：请求体包含 name 字段（完整 SubscribeShare JSON）。
-	if payload != nil {
-		if name, _ := payload["name"].(string); strings.TrimSpace(name) != "" {
-			mediaType, _ := payload["type"].(string)
-			if strings.TrimSpace(mediaType) == "" {
+	// 1. V2 社区分享复用：请求体包含 name 字段（完整 SubscribeShare JSON，且未显式指定本地 share_id）。
+	if payload != nil && payload["share_id"] == nil {
+		name := anyToTrimmedString(payload["name"])
+		if name == "" && payload["share_key"] != nil {
+			name = anyToTrimmedString(payload["title"])
+		}
+		if name != "" {
+			mediaType := anyToTrimmedString(payload["type"])
+			if mediaType == "" {
+				mediaType = anyToTrimmedString(payload["media_type"])
+			}
+			if mediaType == "" {
 				mediaType = "电视剧"
 			}
 			year := anyToTrimmedString(payload["year"])
@@ -715,7 +739,7 @@ func (d Dependencies) forkSubscribeShare(w http.ResponseWriter, r *http.Request)
 				seasonPtr = &s
 			}
 			mediaSource := strings.TrimSpace(anyToTrimmedString(payload["media_source"]))
-			mediaID := strings.TrimSpace(anyToTrimmedString(payload["media_id"]))
+			mediaID := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(anyToTrimmedString(payload["media_id"])), "movie:"), "tv:")
 			if mediaSource == "" || mediaID == "" {
 				if tid, ok := anyToInt(payload["tmdbid"]); ok && tid > 0 {
 					mediaSource, mediaID = "themoviedb", strconv.Itoa(tid)
@@ -734,14 +758,39 @@ func (d Dependencies) forkSubscribeShare(w http.ResponseWriter, r *http.Request)
 				"media_category", "filter_groups", "total_episode", "start_episode", "episode_group",
 				"tmdbid", "doubanid", "bangumiid", "anilistid", "save_path", "downloader",
 			} {
-				if val, exists := payload[k]; exists && val != nil {
-					cfg[k] = val
+				val, exists := payload[k]
+				if !exists || val == nil {
+					continue
 				}
+				switch k {
+				case "best_version":
+					if bv, isBool := val.(bool); isBool {
+						if bv {
+							cfg[k] = 1
+						} else {
+							cfg[k] = 0
+						}
+						continue
+					}
+					if n, ok := anyToInt(val); ok {
+						cfg[k] = n
+						continue
+					}
+				case "total_episode", "start_episode", "tmdbid", "bangumiid", "anilistid":
+					if n, ok := anyToInt(val); ok {
+						cfg[k] = n
+						continue
+					}
+					if s, isStr := val.(string); isStr && strings.TrimSpace(s) == "" {
+						continue
+					}
+				}
+				cfg[k] = val
 			}
 			id, err := d.Store.CreateSubscription(r.Context(), database.NewSubscription{
 				Username:    claims.Username,
-				Name:        strings.TrimSpace(name),
-				MediaType:   strings.TrimSpace(mediaType),
+				Name:        name,
+				MediaType:   mediaType,
 				Year:        year,
 				Season:      seasonPtr,
 				MediaSource: mediaSource,
@@ -902,9 +951,10 @@ func (d Dependencies) refreshSubscribeShare(w http.ResponseWriter, r *http.Reque
 }
 
 // subscribeFileList 对应 V2 `GET /subscribe/files/{subscribe_id}`：
-// 从 download_files 与 download_intents 里按订阅读真实文件清单。
+// 返回 V2 `schemas.SubscribeFileInfo`（`{subscribe: Subscribe, episodes: {ep: {title, description, backdrop, download, library}}}`），
+// ID 非法、未配置存储或订阅不存在时降级为空数组 `[]`。
 func (d Dependencies) subscribeFileList(w http.ResponseWriter, r *http.Request) {
-	subscribeID, err := strconv.ParseInt(chi.URLParam(r, "subscribe_id"), 10, 64)
+	subscribeID, err := strconv.ParseInt(strings.TrimSpace(chi.URLParam(r, "subscribe_id")), 10, 64)
 	if err != nil || subscribeID <= 0 {
 		writeJSON(w, http.StatusOK, []any{})
 		return
@@ -913,20 +963,130 @@ func (d Dependencies) subscribeFileList(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusOK, []any{})
 		return
 	}
+	claims, hasClaims := claimsFromContext(r.Context())
+	superUser := !hasClaims || claims.SuperUser
+	subs, subErr := d.Store.ListSubscriptions(r.Context(), claims.Username, superUser)
+	if subErr != nil {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "读取订阅失败：" + subErr.Error()})
+		return
+	}
+	var matched *database.Subscription
+	for i := range subs {
+		if subs[i].ID == subscribeID {
+			matched = &subs[i]
+			break
+		}
+	}
+	if matched == nil {
+		writeJSON(w, http.StatusOK, []any{})
+		return
+	}
 	files, listErr := d.Store.ListSubscriptionDownloadFiles(r.Context(), subscribeID)
 	if listErr != nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "读取订阅文件失败：" + listErr.Error()})
 		return
 	}
-	items := make([]map[string]any, 0, len(files))
-	for _, file := range files {
-		items = append(items, map[string]any{
-			"path":         file.Path,
-			"size":         file.SizeBytes,
-			"selected":     file.Selected,
-			"torrent_hash": file.TorrentHash,
-			"state":        file.IntentState,
-		})
+	subView := d.projectSingleSubscriptionV2(r.Context(), *matched)
+	subType, _ := subView["type"].(string)
+	subDesc, _ := subView["description"].(string)
+	subBackdrop, _ := subView["backdrop"].(string)
+
+	type episodeBucket struct {
+		title       string
+		description string
+		backdrop    string
+		download    []map[string]any
+		library     []any
 	}
-	writeJSON(w, http.StatusOK, items)
+	buckets := map[int]*episodeBucket{}
+	ensureBucket := func(ep int) *episodeBucket {
+		if ep < 1 {
+			ep = 1
+		}
+		if existing, ok := buckets[ep]; ok {
+			return existing
+		}
+		title := fmt.Sprintf("E%02d", ep)
+		if subType == "电影" {
+			title = matched.Name
+		}
+		created := &episodeBucket{
+			title:       title,
+			description: subDesc,
+			backdrop:    subBackdrop,
+			download:    []map[string]any{},
+			library:     []any{},
+		}
+		buckets[ep] = created
+		return created
+	}
+
+	if subType == "电影" {
+		ensureBucket(1)
+	} else {
+		startEp, _ := anyToInt(subView["start_episode"])
+		if startEp < 1 {
+			startEp = 1
+		}
+		totalEp, _ := anyToInt(subView["total_episode"])
+		if totalEp >= startEp {
+			if totalEp-startEp > 500 {
+				totalEp = startEp + 500
+			}
+			for ep := startEp; ep <= totalEp; ep++ {
+				ensureBucket(ep)
+			}
+		}
+	}
+
+	for _, file := range files {
+		baseName := filepath.Base(strings.ReplaceAll(file.Path, "\\", "/"))
+		if baseName == "." || baseName == "/" {
+			baseName = file.Path
+		}
+		dlEntry := map[string]any{
+			"file_path":     file.Path,
+			"torrent_title": baseName,
+			"hash":          file.TorrentHash,
+			"downloader":    "",
+			"site_name":     "",
+			"size":          file.SizeBytes,
+			"selected":      file.Selected,
+			"state":         file.IntentState,
+		}
+		if subType == "电影" {
+			b := ensureBucket(1)
+			b.download = append(b.download, dlEntry)
+			continue
+		}
+		parsed := media.Parse(baseName, media.Options{})
+		if parsed.BeginEpisode > 0 {
+			endEp := parsed.EndEpisode
+			if endEp < parsed.BeginEpisode || endEp-parsed.BeginEpisode > 100 {
+				endEp = parsed.BeginEpisode
+			}
+			for ep := parsed.BeginEpisode; ep <= endEp; ep++ {
+				b := ensureBucket(ep)
+				b.download = append(b.download, dlEntry)
+			}
+		} else {
+			b := ensureBucket(1)
+			b.download = append(b.download, dlEntry)
+		}
+	}
+
+	episodes := make(map[string]any, len(buckets))
+	for ep, b := range buckets {
+		episodes[strconv.Itoa(ep)] = map[string]any{
+			"title":       b.title,
+			"description": b.description,
+			"backdrop":    b.backdrop,
+			"download":    b.download,
+			"library":     b.library,
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"subscribe": subView,
+		"episodes":  episodes,
+	})
 }

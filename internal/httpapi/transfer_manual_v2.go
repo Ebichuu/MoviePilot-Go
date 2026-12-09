@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -21,54 +22,94 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/storage"
 )
 
+type v2ManualFileItem struct {
+	Type         dtFlexString  `json:"type"`
+	Name         dtFlexString  `json:"name"`
+	Basename     dtFlexString  `json:"basename"`
+	Extension    dtFlexString  `json:"extension"`
+	Size         dtFlexInt64   `json:"size"`
+	ModifyTime   dtFlexFloat64 `json:"modify_time"`
+	FileID       dtFlexString  `json:"fileid"`
+	ParentFileID dtFlexString  `json:"parent_fileid"`
+	Thumbnail    dtFlexString  `json:"thumbnail"`
+	Path         dtFlexString  `json:"path"`
+	Storage      dtFlexString  `json:"storage"`
+}
+
+func (f v2ManualFileItem) toStorageItem() storage.Item {
+	var szPtr *int64
+	if f.Size > 0 {
+		v := int64(f.Size)
+		szPtr = &v
+	}
+	var mtPtr *float64
+	if f.ModifyTime > 0 {
+		v := float64(f.ModifyTime)
+		mtPtr = &v
+	}
+	return storage.Item{
+		Type:         string(f.Type),
+		Name:         string(f.Name),
+		Basename:     string(f.Basename),
+		Extension:    string(f.Extension),
+		Size:         szPtr,
+		ModifyTime:   mtPtr,
+		FileID:       string(f.FileID),
+		ParentFileID: string(f.ParentFileID),
+		Thumbnail:    string(f.Thumbnail),
+		Path:         string(f.Path),
+		Storage:      string(f.Storage),
+	}
+}
+
 type v2ManualTransferRequest struct {
 	// V2 ReorganizeDialog fields
-	FileItem              *storage.Item  `json:"fileitem"`
-	FileItems             []storage.Item `json:"fileitems"`
-	LogID                 int64          `json:"logid"`
-	TargetStorage         string         `json:"target_storage"`
-	TargetPath            string         `json:"target_path"`
-	TransferType          string         `json:"transfer_type"`
-	TypeName              string         `json:"type_name"`
-	MediaType             string         `json:"media_type"`
-	MediaSource           string         `json:"media_source"`
-	MediaID               any            `json:"media_id"`
-	TMDBID                any            `json:"tmdbid"`
-	DoubanID              string         `json:"doubanid"`
-	Season                *int           `json:"season"`
-	EpisodeFormat         string         `json:"episode_format"`
-	EpisodeDetail         string         `json:"episode_detail"`
-	EpisodePart           string         `json:"episode_part"`
-	EpisodeOffset         string         `json:"episode_offset"`
-	EpisodeGroup          string         `json:"episode_group"`
-	MinFilesize           float64        `json:"min_filesize"`
-	Scrape                *bool          `json:"scrape"`
-	RefreshMediaServer    *bool          `json:"refresh_mediaserver"`
-	LibraryTypeFolder     *bool          `json:"library_type_folder"`
-	LibraryCategoryFolder *bool          `json:"library_category_folder"`
-	OverwriteMode         string         `json:"overwrite_mode"`
-	FromHistory           bool           `json:"from_history"`
-	Reorganize            bool           `json:"reorganize"`
-	Preview               bool           `json:"preview"`
+	FileItem              *v2ManualFileItem  `json:"fileitem"`
+	FileItems             []v2ManualFileItem `json:"fileitems"`
+	LogID                 dtFlexInt64        `json:"logid"`
+	TargetStorage         dtFlexString       `json:"target_storage"`
+	TargetPath            dtFlexString       `json:"target_path"`
+	TransferType          dtFlexString       `json:"transfer_type"`
+	TypeName              dtFlexString       `json:"type_name"`
+	MediaType             dtFlexString       `json:"media_type"`
+	MediaSource           dtFlexString       `json:"media_source"`
+	MediaID               any                `json:"media_id"`
+	TMDBID                any                `json:"tmdbid"`
+	DoubanID              dtFlexString       `json:"doubanid"`
+	Season                dtFlexOptInt       `json:"season"`
+	EpisodeFormat         dtFlexString       `json:"episode_format"`
+	EpisodeDetail         dtFlexString       `json:"episode_detail"`
+	EpisodePart           dtFlexString       `json:"episode_part"`
+	EpisodeOffset         dtFlexString       `json:"episode_offset"`
+	EpisodeGroup          dtFlexString       `json:"episode_group"`
+	MinFilesize           dtFlexFloat64      `json:"min_filesize"`
+	Scrape                dtFlexOptBool      `json:"scrape"`
+	RefreshMediaServer    dtFlexOptBool      `json:"refresh_mediaserver"`
+	LibraryTypeFolder     dtFlexOptBool      `json:"library_type_folder"`
+	LibraryCategoryFolder dtFlexOptBool      `json:"library_category_folder"`
+	OverwriteMode         dtFlexString       `json:"overwrite_mode"`
+	FromHistory           dtFlexBool         `json:"from_history"`
+	Reorganize            dtFlexBool         `json:"reorganize"`
+	Preview               dtFlexBool         `json:"preview"`
 
 	// Legacy single-file API fields
-	SourcePath string `json:"source_path"`
-	Storage    string `json:"storage"`
+	SourcePath dtFlexString `json:"source_path"`
+	Storage    dtFlexString `json:"storage"`
 }
 
 func (req v2ManualTransferRequest) isV2DialogRequest() bool {
-	if req.LogID > 0 || len(req.FileItems) > 0 || req.Preview {
+	if req.LogID > 0 || len(req.FileItems) > 0 || bool(req.Preview) {
 		return true
 	}
-	if req.FileItem != nil && (strings.TrimSpace(req.FileItem.Path) != "" || strings.TrimSpace(req.FileItem.Name) != "" || strings.TrimSpace(req.FileItem.Storage) != "") {
+	if req.FileItem != nil && (strings.TrimSpace(string(req.FileItem.Path)) != "" || strings.TrimSpace(string(req.FileItem.Name)) != "" || strings.TrimSpace(string(req.FileItem.Storage)) != "") {
 		return true
 	}
 	return false
 }
 
 type v2ManualHistoryRequest struct {
-	FileItem  *storage.Item  `json:"fileitem"`
-	FileItems []storage.Item `json:"fileitems"`
+	FileItem  *v2ManualFileItem  `json:"fileitem"`
+	FileItems []v2ManualFileItem `json:"fileitems"`
 }
 
 type v2PreviewItem struct {
@@ -78,6 +119,8 @@ type v2PreviewItem struct {
 	Message string `json:"message"`
 	Type    string `json:"type,omitempty"`
 	Title   string `json:"title,omitempty"`
+	Season  *int   `json:"season,omitempty"`
+	Episode string `json:"episode,omitempty"`
 }
 
 type plannedManualItem struct {
@@ -91,13 +134,20 @@ type plannedManualItem struct {
 	refreshMediaServer    bool
 	mediaType             string
 	title                 string
+	year                  string
+	poster                string
+	mediaSource           string
+	mediaID               string
+	season                int
+	episodes              []int
 	tmdbID                int
 	planErr               string
 }
 
 func (d Dependencies) handleV2ManualTransferHistory(w http.ResponseWriter, r *http.Request, req v2ManualHistoryRequest) {
 	items := collectRequestedFileItems(req.FileItem, req.FileItems)
-	if len(items) == 0 || d.Store == nil {
+	repo := d.transferHistoryRepo()
+	if len(items) == 0 || repo == nil {
 		writeJSON(w, http.StatusOK, Response{
 			Success: true,
 			Data: map[string]any{
@@ -107,7 +157,7 @@ func (d Dependencies) handleV2ManualTransferHistory(w http.ResponseWriter, r *ht
 		})
 		return
 	}
-	records, err := d.Store.ListTransferHistoryFiltered(r.Context(), database.TransferHistoryFilter{Limit: 500})
+	records, err := repo.ListTransferHistoryFiltered(r.Context(), database.TransferHistoryFilter{Limit: 500})
 	if err != nil {
 		writeJSON(w, http.StatusOK, Response{
 			Success: true,
@@ -120,12 +170,13 @@ func (d Dependencies) handleV2ManualTransferHistory(w http.ResponseWriter, r *ht
 	}
 	count := 0
 	for _, rec := range records {
-		src := normalizeComparePath(rec.SourcePath)
+		_, recClean := splitTransferStorageAndPath(rec.SourcePath)
+		src := strings.TrimPrefix(normalizeComparePath(recClean), "/")
 		if src == "" {
 			continue
 		}
 		for _, item := range items {
-			p := normalizeComparePath(item.Path)
+			p := strings.TrimPrefix(normalizeComparePath(item.Path), "/")
 			if p == "" {
 				continue
 			}
@@ -159,7 +210,7 @@ func (d Dependencies) handleV2ManualTransfer(w http.ResponseWriter, r *http.Requ
 	}
 
 	// 预览模式：只返回计划目标路径与成败汇总，不执行任何文件副作用。
-	if req.Preview {
+	if bool(req.Preview) {
 		previewItems := make([]v2PreviewItem, 0, len(plans))
 		successCount, failedCount := 0, 0
 		for _, p := range plans {
@@ -169,6 +220,11 @@ func (d Dependencies) handleV2ManualTransfer(w http.ResponseWriter, r *http.Requ
 			} else {
 				failedCount++
 			}
+			var seasonPtr *int
+			if p.season > 0 {
+				sv := p.season
+				seasonPtr = &sv
+			}
 			previewItems = append(previewItems, v2PreviewItem{
 				Source:  p.source,
 				Target:  p.target,
@@ -176,6 +232,8 @@ func (d Dependencies) handleV2ManualTransfer(w http.ResponseWriter, r *http.Requ
 				Message: p.planErr,
 				Type:    p.mediaType,
 				Title:   p.title,
+				Season:  seasonPtr,
+				Episode: formatPreviewEpisodes(p.episodes),
 			})
 		}
 		writeJSON(w, http.StatusOK, Response{
@@ -253,16 +311,19 @@ func (d Dependencies) buildV2ManualTransferPlans(ctx context.Context, req v2Manu
 	items := collectRequestedFileItems(req.FileItem, req.FileItems)
 
 	var historyEntry *database.TransferHistoryEntry
-	if req.LogID > 0 && d.Store != nil {
-		if entry, ok := d.lookupTransferHistoryByID(ctx, req.LogID); ok {
+	if req.LogID > 0 {
+		if entry, ok := d.lookupTransferHistoryByID(ctx, int64(req.LogID)); ok {
 			historyEntry = &entry
 			if len(items) == 0 && strings.TrimSpace(entry.SourcePath) != "" {
-				items = append(items, storage.Item{
-					Storage: "local",
-					Type:    "file",
-					Path:    strings.TrimSpace(entry.SourcePath),
-					Name:    path.Base(strings.ReplaceAll(strings.TrimSpace(entry.SourcePath), `\`, "/")),
-				})
+				histStorage, histCleanPath := splitTransferStorageAndPath(entry.SourcePath)
+				if histCleanPath != "" {
+					items = append(items, storage.Item{
+						Storage: histStorage,
+						Type:    "file",
+						Path:    histCleanPath,
+						Name:    path.Base(strings.ReplaceAll(histCleanPath, `\`, "/")),
+					})
+				}
 			}
 		}
 	}
@@ -272,7 +333,7 @@ func (d Dependencies) buildV2ManualTransferPlans(ctx context.Context, req v2Manu
 
 	directories := d.loadConfiguredDirectories(ctx)
 	templates := d.namingTemplates()
-	minBytes := int64(req.MinFilesize * 1024 * 1024)
+	minBytes := int64(float64(req.MinFilesize) * 1024 * 1024)
 
 	// 展开目录为具体待整理文件列表。
 	type expandedFile struct {
@@ -284,7 +345,7 @@ func (d Dependencies) buildV2ManualTransferPlans(ctx context.Context, req v2Manu
 	for _, item := range items {
 		st := strings.TrimSpace(item.Storage)
 		if st == "" {
-			st = strings.TrimSpace(req.Storage)
+			st = strings.TrimSpace(string(req.Storage))
 		}
 		if st == "" {
 			st = "local"
@@ -294,7 +355,7 @@ func (d Dependencies) buildV2ManualTransferPlans(ctx context.Context, req v2Manu
 			continue
 		}
 		if strings.EqualFold(st, "local") {
-			resolved := resolveLocalManualPath(itemPath)
+			resolved := d.resolveLocalStoragePath(itemPath)
 			info, statErr := os.Stat(resolved)
 			if statErr == nil && info.IsDir() {
 				_ = filepath.WalkDir(resolved, func(walkPath string, entry fs.DirEntry, wErr error) error {
@@ -348,14 +409,17 @@ func (d Dependencies) buildV2ManualTransferPlans(ctx context.Context, req v2Manu
 	}
 
 	// 解析显式媒体标识（media_id / tmdbid / doubanid）并在请求内缓存元数据查询。
-	explicitMediaType := strings.TrimSpace(req.TypeName)
+	explicitMediaType := normalizeV2MediaTypeLabel(string(req.TypeName))
 	if explicitMediaType == "" {
-		explicitMediaType = strings.TrimSpace(req.MediaType)
+		explicitMediaType = normalizeV2MediaTypeLabel(string(req.MediaType))
 	}
 	if explicitMediaType == "" && historyEntry != nil {
-		explicitMediaType = strings.TrimSpace(historyEntry.MediaType)
+		explicitMediaType = normalizeV2MediaTypeLabel(historyEntry.MediaType)
 	}
-	mediaSource := strings.ToLower(strings.TrimSpace(req.MediaSource))
+	mediaSource := strings.ToLower(strings.TrimSpace(string(req.MediaSource)))
+	if mediaSource == "tmdb" {
+		mediaSource = "themoviedb"
+	}
 	mediaIDStr := anyToTrimmedString(req.MediaID)
 	if mediaIDStr == "" {
 		mediaIDStr = anyToTrimmedString(req.TMDBID)
@@ -363,13 +427,13 @@ func (d Dependencies) buildV2ManualTransferPlans(ctx context.Context, req v2Manu
 			mediaSource = "themoviedb"
 		}
 	}
-	if mediaIDStr == "" && strings.TrimSpace(req.DoubanID) != "" {
-		mediaIDStr = strings.TrimSpace(req.DoubanID)
+	if mediaIDStr == "" && strings.TrimSpace(string(req.DoubanID)) != "" {
+		mediaIDStr = strings.TrimSpace(string(req.DoubanID))
 		if mediaSource == "" {
 			mediaSource = "douban"
 		}
 	}
-	if mediaIDStr == "" && historyEntry != nil && strings.TrimSpace(historyEntry.MediaID) != "" {
+	if (mediaIDStr == "" || bool(req.FromHistory)) && historyEntry != nil && strings.TrimSpace(historyEntry.MediaID) != "" && mediaIDStr == "" {
 		mediaIDStr = strings.TrimSpace(historyEntry.MediaID)
 		if mediaSource == "" {
 			mediaSource = strings.ToLower(strings.TrimSpace(historyEntry.MediaSource))
@@ -391,37 +455,51 @@ func (d Dependencies) buildV2ManualTransferPlans(ctx context.Context, req v2Manu
 			tmdbIDInt = parsed
 		}
 	}
-	offsetInt := parseEpisodeOffset(req.EpisodeOffset)
+	offsetInt := parseEpisodeOffset(string(req.EpisodeOffset))
+	explicitEpisodes := parseExplicitEpisodeDetail(string(req.EpisodeDetail))
+	epFormatRegex := compileEpisodeFormatRegex(string(req.EpisodeFormat))
 
 	plans := make([]plannedManualItem, 0, len(expanded))
 	for _, file := range expanded {
 		rule, hasRule := matchDirectoryForManualTransfer(file.storageName, file.filePath, explicitMediaType, directories)
 
-		dstStorage := strings.TrimSpace(req.TargetStorage)
+		dstStorage := strings.TrimSpace(string(req.TargetStorage))
 		if dstStorage == "" && hasRule && rule.LibraryStorage != nil {
 			dstStorage = strings.TrimSpace(*rule.LibraryStorage)
+		}
+		if dstStorage == "" && historyEntry != nil && strings.TrimSpace(historyEntry.TargetPath) != "" {
+			histDstSt, _ := splitTransferStorageAndPath(historyEntry.TargetPath)
+			if histDstSt != "" {
+				dstStorage = histDstSt
+			}
 		}
 		if dstStorage == "" {
 			dstStorage = file.storageName
 		}
 
-		targetRoot := strings.TrimSpace(req.TargetPath)
+		targetRoot := strings.TrimSpace(string(req.TargetPath))
 		if targetRoot == "" && hasRule && rule.LibraryPath != nil {
 			targetRoot = strings.TrimSpace(*rule.LibraryPath)
 		}
 		if targetRoot == "" && historyEntry != nil && strings.TrimSpace(historyEntry.TargetPath) != "" {
-			targetRoot = path.Dir(strings.ReplaceAll(strings.TrimSpace(historyEntry.TargetPath), `\`, "/"))
+			_, histDstClean := splitTransferStorageAndPath(historyEntry.TargetPath)
+			if histDstClean != "" {
+				targetRoot = path.Dir(strings.ReplaceAll(histDstClean, `\`, "/"))
+			}
 		}
 
-		modeStr := strings.ToLower(strings.TrimSpace(req.TransferType))
+		modeStr := strings.ToLower(strings.TrimSpace(string(req.TransferType)))
 		if modeStr == "" && hasRule && rule.TransferType != nil {
 			modeStr = strings.ToLower(strings.TrimSpace(*rule.TransferType))
+		}
+		if modeStr == "" && historyEntry != nil && strings.TrimSpace(historyEntry.Mode) != "" {
+			modeStr = strings.ToLower(strings.TrimSpace(historyEntry.Mode))
 		}
 		if modeStr == "" {
 			modeStr = "move"
 		}
 
-		overwriteMode := strings.ToLower(strings.TrimSpace(req.OverwriteMode))
+		overwriteMode := strings.ToLower(strings.TrimSpace(string(req.OverwriteMode)))
 		if overwriteMode == "" && hasRule && rule.OverwriteMode != nil {
 			overwriteMode = strings.ToLower(strings.TrimSpace(*rule.OverwriteMode))
 		}
@@ -430,38 +508,40 @@ func (d Dependencies) buildV2ManualTransferPlans(ctx context.Context, req v2Manu
 		}
 
 		libTypeFolder := false
-		if req.LibraryTypeFolder != nil {
-			libTypeFolder = *req.LibraryTypeFolder
+		if req.LibraryTypeFolder.Val != nil {
+			libTypeFolder = *req.LibraryTypeFolder.Val
 		} else if hasRule && rule.LibraryTypeFolder != nil {
 			libTypeFolder = *rule.LibraryTypeFolder
 		}
 		libCategoryFolder := false
-		if req.LibraryCategoryFolder != nil {
-			libCategoryFolder = *req.LibraryCategoryFolder
+		if req.LibraryCategoryFolder.Val != nil {
+			libCategoryFolder = *req.LibraryCategoryFolder.Val
 		} else if hasRule && rule.LibraryCategoryFolder != nil {
 			libCategoryFolder = *rule.LibraryCategoryFolder
 		}
 		scrape := false
-		if req.Scrape != nil {
-			scrape = *req.Scrape
+		if req.Scrape.Val != nil {
+			scrape = *req.Scrape.Val
 		} else if hasRule && rule.Scraping != nil {
 			scrape = *rule.Scraping
 		}
 		refreshMS := true
-		if req.RefreshMediaServer != nil {
-			refreshMS = *req.RefreshMediaServer
+		if req.RefreshMediaServer.Val != nil {
+			refreshMS = *req.RefreshMediaServer.Val
 		}
 
-		parsed := media.Parse(path.Base(strings.ReplaceAll(file.filePath, `\`, "/")), media.Options{})
+		baseName := path.Base(strings.ReplaceAll(file.filePath, `\`, "/"))
+		parsed := media.Parse(baseName, media.Options{})
 		itemMediaType := explicitMediaType
 		if itemMediaType == "" && resolvedMeta != nil && strings.TrimSpace(resolvedMeta.Type) != "" {
 			itemMediaType = normalizeV2MediaTypeLabel(resolvedMeta.Type)
 		}
-		if itemMediaType == "" {
-			itemMediaType = string(parsed.Type)
+		if itemMediaType == "" && parsed.Type != "" && parsed.Type != media.TypeUnknown {
+			itemMediaType = normalizeV2MediaTypeLabel(string(parsed.Type))
 		}
 		title := parsed.Name()
 		year := parsed.Year
+		poster := ""
 		if resolvedMeta != nil {
 			if strings.TrimSpace(resolvedMeta.Title) != "" {
 				title = strings.TrimSpace(resolvedMeta.Title)
@@ -469,31 +549,66 @@ func (d Dependencies) buildV2ManualTransferPlans(ctx context.Context, req v2Manu
 			if resolvedMeta.Year > 0 {
 				year = strconv.Itoa(resolvedMeta.Year)
 			}
-		} else if historyEntry != nil && strings.TrimSpace(historyEntry.TitleYear) != "" && title == "" {
-			ht, hy := splitTitleYear(historyEntry.TitleYear)
-			if ht != "" {
-				title = ht
+			poster = strings.TrimSpace(resolvedMeta.PosterURL)
+		} else if historyEntry != nil {
+			if strings.TrimSpace(historyEntry.TitleYear) != "" && (title == "" || bool(req.FromHistory)) {
+				ht, hy := splitTitleYear(historyEntry.TitleYear)
+				if ht != "" {
+					title = ht
+				}
+				if hy != "" {
+					year = hy
+				}
 			}
-			if year == "" && hy != "" {
-				year = hy
-			}
+			poster = strings.TrimSpace(historyEntry.PosterURL)
 		}
 
 		season := parsed.BeginSeason
-		if req.Season != nil && *req.Season >= 0 {
-			season = *req.Season
+		if req.Season.Val != nil && *req.Season.Val >= 0 {
+			season = *req.Season.Val
+		} else if bool(req.FromHistory) && historyEntry != nil && season == 0 {
+			for _, fact := range historyEntry.FileFacts {
+				if fact.Season > 0 {
+					season = fact.Season
+					break
+				}
+			}
 		}
-		parsedEpisodes, _ := parsed.EpisodeList()
-		episodes := make([]int, 0, len(parsedEpisodes))
-		for _, ep := range parsedEpisodes {
+
+		var rawEpisodes []int
+		if len(explicitEpisodes) > 0 && len(expanded) == 1 {
+			rawEpisodes = explicitEpisodes
+		} else if epFormatRegex != nil {
+			if extracted := extractEpisodesWithRegex(baseName, epFormatRegex); len(extracted) > 0 {
+				rawEpisodes = extracted
+			}
+		}
+		if len(rawEpisodes) == 0 {
+			rawEpisodes, _ = parsed.EpisodeList()
+		}
+		if len(rawEpisodes) == 0 && bool(req.FromHistory) && historyEntry != nil && len(expanded) == 1 {
+			for _, fact := range historyEntry.FileFacts {
+				if len(fact.Episodes) > 0 {
+					rawEpisodes = append(rawEpisodes, fact.Episodes...)
+					break
+				}
+			}
+		}
+		episodes := make([]int, 0, len(rawEpisodes))
+		for _, ep := range rawEpisodes {
 			adjusted := ep + offsetInt
 			if adjusted > 0 {
 				episodes = append(episodes, adjusted)
 			}
 		}
+		if (season > 0 || len(episodes) > 0) && itemMediaType == "" {
+			itemMediaType = "电视剧"
+		}
 		category := ""
 		if hasRule && rule.MediaCategory != nil {
 			category = strings.TrimSpace(*rule.MediaCategory)
+		} else if historyEntry != nil && strings.TrimSpace(historyEntry.Category) != "" {
+			category = strings.TrimSpace(historyEntry.Category)
 		}
 
 		plan := plannedManualItem{
@@ -506,6 +621,12 @@ func (d Dependencies) buildV2ManualTransferPlans(ctx context.Context, req v2Manu
 			refreshMediaServer: refreshMS,
 			mediaType:          itemMediaType,
 			title:              title,
+			year:               year,
+			poster:             poster,
+			mediaSource:        mediaSource,
+			mediaID:            mediaIDStr,
+			season:             season,
+			episodes:           episodes,
 			tmdbID:             tmdbIDInt,
 		}
 		if targetRoot == "" {
@@ -581,8 +702,8 @@ func (d Dependencies) executeV2ManualPlans(
 			_ = d.Store.RecordManualOrganizationWithMode(ctx, p.source, p.target, p.mode)
 		}
 		scraped := false
-		if p.scrape && d.Scraper != nil && strings.EqualFold(p.dstStorage, "local") {
-			if _, _, serr := d.scrapeLocalPath(ctx, p.target, false, p.mediaType, p.tmdbID); serr == nil {
+		if p.scrape && d.Scraper != nil {
+			if _, _, serr := d.scrapeStoragePath(ctx, p.dstStorage, p.target, false, p.mediaType, p.tmdbID); serr == nil {
 				scraped = true
 			}
 		}
@@ -633,6 +754,23 @@ func (d Dependencies) executeSingleManualPlan(ctx context.Context, p plannedManu
 		}
 		taskCtx, cancel := context.WithCancel(ctx)
 		taskID := d.TransferTracker.Start(p.source, p.target, p.srcStorage, p.dstStorage, string(orgMode), size, cancel)
+		if d.TransferTracker != nil {
+			var seasonPtr *int
+			if p.season > 0 {
+				sv := p.season
+				seasonPtr = &sv
+			}
+			d.TransferTracker.SetMedia(taskID, TransferJobMediaView{
+				MediaIDPrefix: p.mediaSource,
+				Source:        p.mediaSource,
+				MediaID:       p.mediaID,
+				TMDBID:        p.tmdbID,
+				Title:         p.title,
+				Year:          p.year,
+				Type:          p.mediaType,
+				PosterPath:    p.poster,
+			}, seasonPtr)
+		}
 		defer func() {
 			cancel()
 			d.TransferTracker.Finish(taskID)
@@ -714,26 +852,31 @@ func (d Dependencies) walkRemoteFiles(
 }
 
 func (d Dependencies) loadConfiguredDirectories(ctx context.Context) []downloadconfig.Directory {
-	if d.Store == nil {
+	settingStore := d.userConfigStore()
+	if settingStore == nil {
 		return nil
 	}
 	var dirs []downloadconfig.Directory
-	if found, err := d.Store.GetSetting(ctx, "Directories", &dirs); err == nil && found {
+	if found, err := settingStore.GetSetting(ctx, "Directories", &dirs); err == nil && found {
 		return dirs
 	}
 	return nil
 }
 
 func (d Dependencies) lookupTransferHistoryByID(ctx context.Context, logID int64) (database.TransferHistoryEntry, bool) {
-	if d.Store == nil || logID <= 0 {
+	repo := d.transferHistoryRepo()
+	if repo == nil || logID <= 0 {
 		return database.TransferHistoryEntry{}, false
 	}
-	entries, err := d.Store.ListTransferHistoryFiltered(ctx, database.TransferHistoryFilter{Limit: 500})
+	entries, err := repo.ListTransferHistoryFiltered(ctx, database.TransferHistoryFilter{Limit: 500})
 	if err != nil {
 		return database.TransferHistoryEntry{}, false
 	}
 	for idx, entry := range entries {
-		if entry.Failed && entry.FileID == logID {
+		if entry.FileID > 0 && entry.FileID == logID {
+			return entry, true
+		}
+		if int64(transferHistoryStableID(entry, idx+1)) == logID {
 			return entry, true
 		}
 		if int64(idx+1) == logID {
@@ -795,11 +938,14 @@ func matchDirectoryForManualTransfer(
 			downPath = *dir.DownloadPath
 		}
 		normDown := normalizeComparePath(downPath)
-		if normDown != "" && (normSrc == normDown || strings.HasPrefix(normSrc, strings.TrimRight(normDown, "/")+"/")) {
+		relSrc := strings.TrimPrefix(normSrc, "/")
+		relDown := strings.TrimPrefix(normDown, "/")
+		if normDown != "" && (normSrc == normDown || strings.HasPrefix(normSrc, strings.TrimRight(normDown, "/")+"/") ||
+			(relDown != "" && (relSrc == relDown || strings.HasPrefix(relSrc, strings.TrimRight(relDown, "/")+"/")))) {
 			score += 100 + len(normDown)
 		}
 		if dir.MediaType != nil && strings.TrimSpace(*dir.MediaType) != "" && mediaType != "" {
-			if strings.EqualFold(strings.TrimSpace(*dir.MediaType), mediaType) {
+			if strings.EqualFold(normalizeV2MediaTypeLabel(*dir.MediaType), normalizeV2MediaTypeLabel(mediaType)) {
 				score += 30
 			}
 		}
@@ -814,25 +960,29 @@ func matchDirectoryForManualTransfer(
 	return downloadconfig.Directory{}, false
 }
 
-func collectRequestedFileItems(single *storage.Item, list []storage.Item) []storage.Item {
+func collectRequestedFileItems(single *v2ManualFileItem, list []v2ManualFileItem) []storage.Item {
 	out := make([]storage.Item, 0, len(list)+1)
 	if len(list) > 0 {
-		for _, item := range list {
+		for _, rawItem := range list {
+			item := rawItem.toStorageItem()
 			if strings.TrimSpace(item.Path) != "" {
 				out = append(out, item)
 			}
 		}
 	}
-	if single != nil && strings.TrimSpace(single.Path) != "" {
-		dup := false
-		for _, existing := range out {
-			if existing.Path == single.Path && existing.Storage == single.Storage {
-				dup = true
-				break
+	if single != nil {
+		item := single.toStorageItem()
+		if strings.TrimSpace(item.Path) != "" {
+			dup := false
+			for _, existing := range out {
+				if existing.Path == item.Path && existing.Storage == item.Storage {
+					dup = true
+					break
+				}
 			}
-		}
-		if !dup {
-			out = append(out, *single)
+			if !dup {
+				out = append(out, item)
+			}
 		}
 	}
 	return out
@@ -887,4 +1037,76 @@ func parseEpisodeOffset(raw string) int {
 		return 0
 	}
 	return v
+}
+
+func formatPreviewEpisodes(episodes []int) string {
+	if len(episodes) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(episodes))
+	for _, ep := range episodes {
+		if ep > 0 {
+			parts = append(parts, "E"+pad2(ep))
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+func parseExplicitEpisodeDetail(raw string) []int {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	trimmed = strings.TrimPrefix(strings.ToUpper(trimmed), "EP")
+	trimmed = strings.TrimPrefix(trimmed, "E")
+	var out []int
+	for _, part := range strings.Split(trimmed, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if dashIdx := strings.Index(part, "-"); dashIdx > 0 {
+			startVal, err1 := strconv.Atoi(strings.TrimSpace(part[:dashIdx]))
+			endVal, err2 := strconv.Atoi(strings.TrimSpace(part[dashIdx+1:]))
+			if err1 == nil && err2 == nil && startVal > 0 && endVal >= startVal && endVal-startVal < 500 {
+				for ep := startVal; ep <= endVal; ep++ {
+					out = append(out, ep)
+				}
+			}
+			continue
+		}
+		if v, err := strconv.Atoi(part); err == nil && v > 0 {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func compileEpisodeFormatRegex(format string) *regexp.Regexp {
+	trimmed := strings.TrimSpace(format)
+	if trimmed == "" || !strings.Contains(trimmed, "{ep}") {
+		return nil
+	}
+	escaped := regexp.QuoteMeta(trimmed)
+	pattern := "(?i)" + strings.ReplaceAll(escaped, `\{ep\}`, `(\d{1,4})`)
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil
+	}
+	return re
+}
+
+func extractEpisodesWithRegex(filename string, re *regexp.Regexp) []int {
+	if re == nil {
+		return nil
+	}
+	m := re.FindStringSubmatch(filename)
+	if len(m) < 2 {
+		return nil
+	}
+	v, err := strconv.Atoi(m[1])
+	if err != nil || v <= 0 {
+		return nil
+	}
+	return []int{v}
 }

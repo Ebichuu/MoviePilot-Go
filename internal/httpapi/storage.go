@@ -144,7 +144,8 @@ func (d Dependencies) storageRename(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, Response{Success: renamed})
 }
 
-// storageUsage 复刻 V2 `/storage/usage/{name}`（app/api/endpoints/storage.py:258–268）。
+// storageUsage 复刻 V2 `/storage/usage/{name}`（app/api/endpoints/storage.py:258–268）：
+// 未配置凭据或未接入的存储返回零容量 `{"total":0,"available":0}`，避免目录设置页首屏出现 500。
 func (d Dependencies) storageUsage(w http.ResponseWriter, r *http.Request) {
 	provider := d.storageProvider()
 	if provider == nil {
@@ -153,6 +154,12 @@ func (d Dependencies) storageUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	usage, err := provider.Usage(r.Context(), strings.TrimSpace(chi.URLParam(r, "name")))
 	if err != nil {
+		if errors.Is(err, storage.ErrUnsupportedStorage) ||
+			errors.Is(err, storage.ErrOperationFailed) ||
+			errors.Is(err, storage.ErrInvalidRequest) {
+			writeJSON(w, http.StatusOK, storage.Usage{})
+			return
+		}
 		writeStorageFailure(w, err)
 		return
 	}
@@ -287,7 +294,12 @@ func (d Dependencies) storageSave(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "存储配置请求无效")
 		return
 	}
-	if err := manager.SaveConfig(r.Context(), strings.TrimSpace(chi.URLParam(r, "name")), conf); err != nil {
+	name := strings.TrimSpace(chi.URLParam(r, "name"))
+	if err := manager.SaveConfig(r.Context(), name, conf); err != nil {
+		if errors.Is(err, storage.ErrUnsupportedStorage) && d.persistCustomStorageConfig(r.Context(), name, conf) {
+			writeJSON(w, http.StatusOK, Response{Success: true})
+			return
+		}
 		writeStorageFailure(w, err)
 		return
 	}
@@ -301,11 +313,50 @@ func (d Dependencies) storageReset(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, Response{Success: true})
 		return
 	}
-	if err := manager.ResetConfig(r.Context(), strings.TrimSpace(chi.URLParam(r, "name"))); err != nil {
+	name := strings.TrimSpace(chi.URLParam(r, "name"))
+	if err := manager.ResetConfig(r.Context(), name); err != nil {
+		if errors.Is(err, storage.ErrUnsupportedStorage) && d.persistCustomStorageConfig(r.Context(), name, map[string]any{}) {
+			writeJSON(w, http.StatusOK, Response{Success: true})
+			return
+		}
 		writeStorageFailure(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, Response{Success: true})
+}
+
+func (d Dependencies) persistCustomStorageConfig(ctx context.Context, name string, conf map[string]any) bool {
+	store := d.userConfigStore()
+	if store == nil || name == "" {
+		return false
+	}
+	if conf == nil {
+		conf = map[string]any{}
+	}
+	var items []map[string]any
+	found, err := store.GetSetting(ctx, "Storages", &items)
+	if err != nil {
+		return false
+	}
+	if !found || len(items) == 0 {
+		items = defaultStoragesSettingValue()
+	}
+	updated := false
+	for i := range items {
+		t, _ := items[i]["type"].(string)
+		if strings.EqualFold(strings.TrimSpace(t), name) {
+			items[i]["config"] = conf
+			updated = true
+		}
+	}
+	if !updated {
+		items = append(items, map[string]any{
+			"type":   name,
+			"name":   name,
+			"config": conf,
+		})
+	}
+	return store.SetSetting(ctx, "Storages", items, false) == nil
 }
 
 // storageTransType 复刻 V2 `/storage/transtype/{name}`（app/api/endpoints/storage.py:271–285）。
@@ -315,8 +366,21 @@ func (d Dependencies) storageTransType(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"transtype": map[string]any{}})
 		return
 	}
-	transtype, err := provider.TransType(r.Context(), strings.TrimSpace(chi.URLParam(r, "name")))
+	name := strings.TrimSpace(chi.URLParam(r, "name"))
+	transtype, err := provider.TransType(r.Context(), name)
 	if err != nil {
+		if errors.Is(err, storage.ErrUnsupportedStorage) ||
+			errors.Is(err, storage.ErrOperationFailed) ||
+			errors.Is(err, storage.ErrInvalidRequest) {
+			if strings.EqualFold(name, "alistgo") {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"transtype": map[string]any{"copy": "复制", "move": "移动"},
+				})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"transtype": map[string]any{}})
+			return
+		}
 		writeStorageFailure(w, err)
 		return
 	}

@@ -63,7 +63,8 @@ type SiteUserDataRefreshHandler interface {
 
 type siteUserDataRefreshWorker struct {
 	river.WorkerDefaults[SiteUserDataRefreshArgs]
-	handler SiteUserDataRefreshHandler
+	handler  SiteUserDataRefreshHandler
+	progress *progressTracker
 }
 
 func (w *siteUserDataRefreshWorker) Work(ctx context.Context, job *river.Job[SiteUserDataRefreshArgs]) error {
@@ -82,12 +83,16 @@ func (w *siteUserDataRefreshWorker) Work(ctx context.Context, job *river.Job[Sit
 	if err := job.Args.Validate(); err != nil {
 		return river.JobCancel(err)
 	}
-	if err := w.handler.HandleSiteUserDataRefresh(ctx); err != nil {
+	w.progress.begin("site_refresh", 10, "正在刷新站点用户数据...")
+	workCtx := withTrackerProgress(ctx, w.progress, "site_refresh")
+	if err := w.handler.HandleSiteUserDataRefresh(workCtx); err != nil {
+		w.progress.finish("site_refresh", "站点数据刷新执行结束")
 		if contextErr := sanitizedSiteUserDataContextError(ctx, err); contextErr != nil {
 			return contextErr
 		}
 		return ErrSiteUserDataRefreshExecution
 	}
+	w.progress.finish("site_refresh", "站点数据刷新完成")
 	return nil
 }
 
@@ -96,10 +101,14 @@ func (*siteUserDataRefreshWorker) Timeout(*river.Job[SiteUserDataRefreshArgs]) t
 }
 
 func registerSiteUserDataRefreshWorker(workers *river.Workers, handler SiteUserDataRefreshHandler) (bool, error) {
+	return registerSiteUserDataRefreshWorkerWithProgress(workers, handler, nil)
+}
+
+func registerSiteUserDataRefreshWorkerWithProgress(workers *river.Workers, handler SiteUserDataRefreshHandler, progress *progressTracker) (bool, error) {
 	if handler == nil {
 		return false, nil
 	}
-	if err := river.AddWorkerSafely(workers, &siteUserDataRefreshWorker{handler: handler}); err != nil {
+	if err := river.AddWorkerSafely(workers, &siteUserDataRefreshWorker{handler: handler, progress: progress}); err != nil {
 		return false, errors.New("注册站点用户数据批量刷新 worker 失败")
 	}
 	return true, nil
@@ -138,6 +147,7 @@ func (m *Manager) EnqueueSiteUserDataRefresh(ctx context.Context) error {
 		}
 		return ErrSiteUserDataRefreshExecution
 	}
+	m.progress.markTriggered("site_refresh", "正在准备刷新站点用户数据...")
 	return nil
 }
 

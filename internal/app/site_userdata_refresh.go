@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/events"
 	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	"github.com/moviepilot-go/moviepilot-go/internal/jobs"
 	"github.com/moviepilot-go/moviepilot-go/internal/siteflow"
 )
 
@@ -27,6 +29,8 @@ type siteUserDataRefresher struct {
 	bus           *events.Bus
 	fetchMessages bool
 	logger        *slog.Logger
+	refreshTotal  atomic.Int64
+	refreshDone   atomic.Int64
 }
 
 func (r *siteUserDataRefresher) ListSitesForRefresh(ctx context.Context) ([]siteflow.BatchSite, error) {
@@ -35,9 +39,15 @@ func (r *siteUserDataRefresher) ListSitesForRefresh(ctx context.Context) ([]site
 		return nil, err
 	}
 	result := make([]siteflow.BatchSite, 0, len(sites))
+	var activeCount int64
 	for _, site := range sites {
+		if site.Enabled {
+			activeCount++
+		}
 		result = append(result, siteflow.BatchSite{ID: site.ID, Name: site.Name, Active: site.Enabled})
 	}
+	r.refreshTotal.Store(activeCount)
+	r.refreshDone.Store(0)
 	return result, nil
 }
 
@@ -47,6 +57,11 @@ func (r *siteUserDataRefresher) RefreshSiteUserData(
 ) (indexer.SiteUserData, bool, error) {
 	if r == nil || r.store == nil {
 		return indexer.SiteUserData{}, false, fmt.Errorf("站点用户数据刷新未配置")
+	}
+	done := r.refreshDone.Add(1)
+	if total := r.refreshTotal.Load(); total > 0 {
+		pct := 10.0 + 85.0*float64(done-1)/float64(total)
+		jobs.ReportProgress(ctx, pct, fmt.Sprintf("正在刷新站点数据 (%d/%d): %s", done, total, site.Name))
 	}
 	runtimeSite, err := r.store.RuntimeSiteByID(ctx, site.ID)
 	if err != nil {

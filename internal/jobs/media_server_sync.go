@@ -94,7 +94,16 @@ type MediaServerSyncSchedule struct {
 
 type mediaServerSyncWorker struct {
 	river.WorkerDefaults[MediaServerSyncArgs]
-	handler MediaServerSyncHandler
+	handler  MediaServerSyncHandler
+	progress *progressTracker
+}
+
+func mediaServerProgressJobID(server string) string {
+	trimmed := strings.TrimSpace(server)
+	if trimmed == "" {
+		return "mediaserver_sync"
+	}
+	return "mediaserver_sync:" + trimmed
 }
 
 func (w *mediaServerSyncWorker) Work(ctx context.Context, job *river.Job[MediaServerSyncArgs]) error {
@@ -114,12 +123,21 @@ func (w *mediaServerSyncWorker) Work(ctx context.Context, job *river.Job[MediaSe
 	if err := args.Validate(); err != nil {
 		return river.JobCancel(err)
 	}
-	if err := w.handler.HandleMediaServerSync(ctx, args.Server); err != nil {
+	jobID := mediaServerProgressJobID(args.Server)
+	label := "全部媒体服务器"
+	if args.Server != "" {
+		label = args.Server
+	}
+	w.progress.begin(jobID, 15, fmt.Sprintf("正在同步媒体库条目 (%s)...", label))
+	workCtx := withTrackerProgress(ctx, w.progress, jobID)
+	if err := w.handler.HandleMediaServerSync(workCtx, args.Server); err != nil {
+		w.progress.finish(jobID, "媒体库同步执行结束")
 		if contextErr := sanitizedMediaServerSyncContextError(ctx, err); contextErr != nil {
 			return contextErr
 		}
 		return ErrMediaServerSyncExecution
 	}
+	w.progress.finish(jobID, fmt.Sprintf("媒体库同步完成 (%s)", label))
 	return nil
 }
 
@@ -128,10 +146,14 @@ func (*mediaServerSyncWorker) Timeout(*river.Job[MediaServerSyncArgs]) time.Dura
 }
 
 func registerMediaServerSyncWorker(workers *river.Workers, handler MediaServerSyncHandler) (bool, error) {
+	return registerMediaServerSyncWorkerWithProgress(workers, handler, nil)
+}
+
+func registerMediaServerSyncWorkerWithProgress(workers *river.Workers, handler MediaServerSyncHandler, progress *progressTracker) (bool, error) {
 	if handler == nil {
 		return false, nil
 	}
-	if err := river.AddWorkerSafely(workers, &mediaServerSyncWorker{handler: handler}); err != nil {
+	if err := river.AddWorkerSafely(workers, &mediaServerSyncWorker{handler: handler, progress: progress}); err != nil {
 		return false, errors.New("注册媒体服务器条目同步 worker 失败")
 	}
 	return true, nil
@@ -274,6 +296,9 @@ func (m *Manager) enqueueMediaServerSync(ctx context.Context, server string, sch
 			return contextErr
 		}
 		return ErrMediaServerSyncExecution
+	}
+	if scheduledAt.IsZero() {
+		m.progress.markTriggered(mediaServerProgressJobID(args.Server), "正在准备同步媒体库条目...")
 	}
 	return nil
 }

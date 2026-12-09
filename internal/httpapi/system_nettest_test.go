@@ -158,4 +158,53 @@ func TestSystemNettestProbeBranches(t *testing.T) {
 	if userAgent != "MoviePilot-Go-NetTest/1.0" {
 		t.Fatalf("User-Agent = %q", userAgent)
 	}
+	dataMap, ok := envelope.Data.(map[string]any)
+	if !ok || strings.TrimSpace(dataMap["time"].(string)) == "" {
+		t.Fatalf("Data.time = %#v, expected non-empty ms string", envelope.Data)
+	}
+}
+
+func TestSystemNettestRoutesProxyTargetsThroughProxyHost(t *testing.T) {
+	var proxyHits int
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits++
+		// HTTPS 走 HTTP 代理会先发起 CONNECT；在握手前直接由代理层返回 502 可确定性证明请求确实发往了代理服务器。
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(proxySrv.Close)
+
+	deps := Dependencies{}
+	kv := &memorySettingsKV{}
+	_ = kv.SetSetting(httptest.NewRequest(http.MethodGet, "/", nil).Context(), "PROXY_HOST", proxySrv.URL, false)
+	deps.UserConfigs = kv
+
+	// Proxy=true 的目标（tmdb_api）必须走 PROXY_HOST
+	rec := httptest.NewRecorder()
+	deps.systemNettest(rec, httptest.NewRequest(http.MethodGet, "/api/v1/system/nettest?target_id=tmdb_api", nil))
+	if proxyHits == 0 {
+		t.Fatalf("expected tmdb_api nettest to route through PROXY_HOST, got 0 proxy hits (body=%s)", rec.Body.String())
+	}
+
+	// Proxy=false 的目标（pypi）不应走 PROXY_HOST
+	original := http.DefaultClient
+	t.Cleanup(func() { http.DefaultClient = original })
+	http.DefaultClient = &http.Client{Transport: nettestRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+	})}
+	before := proxyHits
+	recNoProxy := httptest.NewRecorder()
+	deps.systemNettest(recNoProxy, httptest.NewRequest(http.MethodGet, "/api/v1/system/nettest?target_id=pypi", nil))
+	env := decodeBody[Response](t, recNoProxy)
+	if !env.Success || proxyHits != before {
+		t.Fatalf("expected pypi (Proxy=false) to bypass PROXY_HOST; success=%v proxyHits=%d->%d", env.Success, before, proxyHits)
+	}
+
+	// 非法代理地址应明确返回错误提示
+	_ = kv.SetSetting(httptest.NewRequest(http.MethodGet, "/", nil).Context(), "PROXY_HOST", "://bad-proxy", false)
+	recBad := httptest.NewRecorder()
+	deps.systemNettest(recBad, httptest.NewRequest(http.MethodGet, "/api/v1/system/nettest?target_id=tmdb_api", nil))
+	badEnv := decodeBody[Response](t, recBad)
+	if badEnv.Success || !strings.Contains(badEnv.Message, "代理地址配置无效") {
+		t.Fatalf("expected invalid proxy error, got %+v", badEnv)
+	}
 }

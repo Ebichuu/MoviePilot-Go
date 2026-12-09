@@ -56,10 +56,6 @@ func (d Dependencies) registerSiteCompatibility(router chi.Router) {
 	router.With(d.requireSiteUserDataManage).Post("/site/userdata/{site_id}", d.refreshSiteUserData)
 }
 
-func (d Dependencies) listSiteAuth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{})
-}
-
 // CookieCloudSyncer 触发一次 CookieCloud 同步，对应 V2 `Scheduler().start(job_id="cookiecloud")`。
 type CookieCloudSyncer interface {
 	SyncCookieCloud(ctx context.Context) (string, error)
@@ -90,13 +86,9 @@ func (d Dependencies) cookieCloudSync(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, Response{Success: true, Message: message})
 }
 
-func (d Dependencies) updateSiteAuth(w http.ResponseWriter, _ *http.Request) {
-	writeUnsupportedSite(w, "站点认证能力尚未接入")
-}
-
 type sitePriorityRequest struct {
-	ID       int  `json:"id"`
-	Priority *int `json:"pri"`
+	ID       siteOptionalInt `json:"id"`
+	Priority siteOptionalInt `json:"pri"`
 }
 
 func (d Dependencies) updateSitePriorities(w http.ResponseWriter, r *http.Request) {
@@ -125,11 +117,11 @@ func (d Dependencies) updateSitePriorities(w http.ResponseWriter, r *http.Reques
 	}
 	priorities := make([]database.SitePriority, 0, len(input))
 	for _, item := range input {
-		if item.ID <= 0 || item.Priority == nil || *item.Priority < 0 {
+		if item.ID.Value <= 0 || !item.Priority.Set || item.Priority.Value < 0 {
 			writeError(w, http.StatusBadRequest, "站点优先级参数无效")
 			return
 		}
-		priorities = append(priorities, database.SitePriority{ID: item.ID, Priority: *item.Priority})
+		priorities = append(priorities, database.SitePriority{ID: item.ID.Value, Priority: item.Priority.Value})
 	}
 	if err := updater.UpdateSitePriorities(r.Context(), priorities); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -347,15 +339,31 @@ func (d Dependencies) updateSiteCookie(w http.ResponseWriter, r *http.Request) {
 	password := r.URL.Query().Get("password")
 	code := r.URL.Query().Get("code")
 	if r.Method == http.MethodPost {
-		decoder := json.NewDecoder(r.Body)
-		var input siteCookieUpdateRequest
-		if err := decoder.Decode(&input); err != nil {
+		rawBody, readErr := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if readErr != nil {
 			writeError(w, http.StatusBadRequest, "站点 Cookie 更新请求无效")
 			return
 		}
-		username = strings.TrimSpace(input.Username)
-		password = input.Password
-		code = input.Code
+		if len(bytes.TrimSpace(rawBody)) > 0 {
+			var payload map[string]any
+			if err := json.Unmarshal(rawBody, &payload); err != nil || payload == nil {
+				writeError(w, http.StatusBadRequest, "站点 Cookie 更新请求无效")
+				return
+			}
+			if v, exists := payload["username"]; exists {
+				username = anyToTrimmedString(v)
+			}
+			if v, exists := payload["password"]; exists {
+				if s, ok := v.(string); ok {
+					password = s
+				} else {
+					password = anyToTrimmedString(v)
+				}
+			}
+			if v, exists := payload["code"]; exists {
+				code = anyToTrimmedString(v)
+			}
+		}
 	}
 	if username == "" || password == "" {
 		writeError(w, http.StatusUnprocessableEntity, "站点用户名和密码不能为空")
@@ -373,6 +381,9 @@ func (d Dependencies) updateSiteCookie(w http.ResponseWriter, r *http.Request) {
 		}
 		writeError(w, http.StatusInternalServerError, "站点 Cookie 更新失败")
 		return
+	}
+	if success {
+		_ = d.reloadSites(r.Context())
 	}
 	writeJSON(w, http.StatusOK, Response{Success: success, Message: message})
 }
@@ -558,6 +569,17 @@ func (d Dependencies) siteResources(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	var siteDomain string
+	if store := d.siteStore(); store != nil {
+		if site, siteErr := store.RuntimeSiteByID(r.Context(), siteID); siteErr == nil {
+			siteDomain = siteStatisticDomain(site)
+			if len(adapters) == 0 && d.BuildSiteAdapter != nil {
+				if built, buildErr := d.BuildSiteAdapter(site); buildErr == nil && built != nil {
+					adapters = []indexer.Adapter{built}
+				}
+			}
+		}
+	}
 	if d.Search == nil || len(adapters) == 0 {
 		writeJSON(w, http.StatusOK, []any{})
 		return
@@ -571,6 +593,9 @@ func (d Dependencies) siteResources(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "浏览站点资源失败")
 		return
 	}
+	if rawCat := strings.TrimSpace(r.URL.Query().Get("cat")); rawCat != "" {
+		resources = d.filterSiteResourcesByCategory(r.Context(), siteDomain, rawCat, resources)
+	}
 	contexts := searchContexts(resources, d.Config.Location)
 	result := make([]map[string]any, 0, len(contexts))
 	for _, item := range contexts {
@@ -579,6 +604,64 @@ func (d Dependencies) siteResources(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+func (d Dependencies) filterSiteResourcesByCategory(ctx context.Context, domain, rawCat string, resources []indexer.Resource) []indexer.Resource {
+	allowed := map[string]struct{}{}
+	selectedIDs := map[string]struct{}{}
+	for _, part := range strings.Split(rawCat, ",") {
+		token := strings.ToLower(strings.TrimSpace(part))
+		if token != "" {
+			allowed[token] = struct{}{}
+			selectedIDs[token] = struct{}{}
+		}
+	}
+	if len(allowed) == 0 {
+		return resources
+	}
+	if d.SiteCatalog != nil && domain != "" {
+		if cats, supported, err := d.SiteCatalog.SiteCategories(ctx, domain); err == nil && supported {
+			for _, cat := range cats {
+				idStr := strings.ToLower(anyToTrimmedString(cat["id"]))
+				if _, match := selectedIDs[idStr]; !match {
+					continue
+				}
+				for _, field := range []string{"cat", "desc"} {
+					if label := strings.ToLower(anyToTrimmedString(cat[field])); label != "" {
+						allowed[label] = struct{}{}
+					}
+				}
+			}
+		}
+	}
+	hasCategorizedResource := false
+	for _, res := range resources {
+		if strings.TrimSpace(res.Category) != "" {
+			hasCategorizedResource = true
+			break
+		}
+	}
+	if !hasCategorizedResource {
+		return resources
+	}
+	filtered := make([]indexer.Resource, 0, len(resources))
+	for _, res := range resources {
+		cat := strings.ToLower(strings.TrimSpace(res.Category))
+		if cat == "" {
+			continue
+		}
+		if _, ok := allowed[cat]; ok {
+			filtered = append(filtered, res)
+			continue
+		}
+		for token := range allowed {
+			if strings.Contains(cat, token) {
+				filtered = append(filtered, res)
+				break
+			}
+		}
+	}
+	return filtered
 }
 
 func (d Dependencies) rssSites(w http.ResponseWriter, r *http.Request) {
@@ -709,8 +792,4 @@ func siteStatisticDomainParam(raw string) string {
 		domain = parsed.Hostname()
 	}
 	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
-}
-
-func (d Dependencies) supportingSites(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{})
 }

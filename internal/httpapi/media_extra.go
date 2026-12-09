@@ -136,13 +136,17 @@ func (d Dependencies) mediaRecognizeFile(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "path不能为空")
 		return
 	}
-	parsed := media.Parse(filepath.Base(strings.ReplaceAll(path, "\\", "/")), media.Options{})
-	metaInfo := map[string]any{
-		"title": strings.TrimSpace(parsed.Name()), "en_title": strings.TrimSpace(parsed.Name()),
-		"year": strings.TrimSpace(parsed.Year), "season": strings.TrimSpace(parsed.Season()),
-		"episode": strings.TrimSpace(parsed.Episode()), "type": string(parsed.Type),
-		"original_name": strings.TrimSpace(parsed.OriginalName), "path": path,
-	}
+	baseName := filepath.Base(strings.ReplaceAll(path, "\\", "/"))
+	parsed := media.Parse(baseName, media.Options{})
+	metaInfo := v2MetaInfo(parsed, baseName, "")
+	metaInfo["title"] = strings.TrimSpace(parsed.Name())
+	metaInfo["en_title"] = strings.TrimSpace(parsed.Name())
+	metaInfo["year"] = strings.TrimSpace(parsed.Year)
+	metaInfo["season"] = strings.TrimSpace(parsed.Season())
+	metaInfo["episode"] = strings.TrimSpace(parsed.Episode())
+	metaInfo["type"] = string(parsed.Type)
+	metaInfo["original_name"] = strings.TrimSpace(parsed.OriginalName)
+	metaInfo["path"] = path
 	var mediaInfo any
 	if d.Metadata != nil {
 		if item, found, err := d.identifyMedia(r.Context(), parsed, r.URL.Query().Get("source"), parsed.Name()); err == nil && found {

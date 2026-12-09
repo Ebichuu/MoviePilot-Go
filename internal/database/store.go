@@ -349,6 +349,25 @@ func (s *Store) ListSubscriptions(ctx context.Context, username string, admin bo
 	return s.listSubscriptions(ctx, query, args)
 }
 
+// BackfillSubscriptionMetadataConfig 在不推进 updated_at 且不触碰在途下载意图的前提下，
+// 将异步补齐的 poster / backdrop / vote / description 元数据回写到订阅 config 中，避免后续列表查询重复回源。
+func (s *Store) BackfillSubscriptionMetadataConfig(ctx context.Context, id int64, patch map[string]any) error {
+	if s == nil || s.db == nil || s.db.Pool == nil || id <= 0 || len(patch) == 0 {
+		return nil
+	}
+	encoded, err := json.Marshal(patch)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Pool.Exec(ctx, `
+		UPDATE subscriptions
+		SET config = config || $2::jsonb
+		WHERE id = $1
+		  AND current_download_intent_id IS NULL
+		  AND jsonb_typeof(config) = 'object'`, id, encoded)
+	return err
+}
+
 // ListCompletedSubscriptions 查询当前用户可见的完成历史；完成行不会出现在活动订阅列表。
 func (s *Store) ListCompletedSubscriptions(ctx context.Context, username string, admin bool) ([]Subscription, error) {
 	query, args := buildSubscriptionListQuery(username, admin, true)

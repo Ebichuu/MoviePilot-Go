@@ -444,6 +444,8 @@ func (a *asaRuntime) processItem(
 	doubanID := strings.TrimSpace(item.DoubanID)
 	bangumiID := item.BangumiID
 	poster := strings.TrimSpace(item.Poster)
+	backdrop := ""
+	overview := ""
 	vote := asaAsFloat(item.SourceMeta["vote"], 0)
 
 	if a.deps.Metadata != nil && (tmdbID == 0 || poster == "" || recognizedType == "") {
@@ -482,8 +484,32 @@ func (a *asaRuntime) processItem(
 			if poster == "" {
 				poster = m.PosterURL
 			}
+			if backdrop == "" {
+				backdrop = m.BackdropURL
+			}
+			if overview == "" {
+				overview = m.Overview
+			}
 			if vote == 0 && m.VoteAverage > 0 {
 				vote = m.VoteAverage
+			}
+		}
+		cancel()
+	}
+	if a.deps.Metadata != nil && poster == "" && doubanID != "" {
+		lookupCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		if detail, dErr := a.deps.Metadata.Detail(lookupCtx, "douban", doubanID); dErr == nil {
+			if poster == "" {
+				poster = detail.PosterURL
+			}
+			if backdrop == "" {
+				backdrop = detail.BackdropURL
+			}
+			if overview == "" {
+				overview = detail.Overview
+			}
+			if vote == 0 && detail.VoteAverage > 0 {
+				vote = detail.VoteAverage
 			}
 		}
 		cancel()
@@ -621,6 +647,20 @@ func (a *asaRuntime) processItem(
 		s := 1
 		seasonPtr = &s
 	}
+	subCfg := map[string]any{
+		"source_plugin": "AutomaticSubscriptionAssistant",
+		"provider":      pid,
+		"poster":        poster,
+	}
+	if backdrop != "" {
+		subCfg["backdrop"] = backdrop
+	}
+	if overview != "" {
+		subCfg["description"] = overview
+	}
+	if vote > 0 {
+		subCfg["vote"] = vote
+	}
 	subID, err := a.deps.Store.CreateSubscription(ctx, database.NewSubscription{
 		Username:    username,
 		Name:        recognizedTitle,
@@ -630,11 +670,7 @@ func (a *asaRuntime) processItem(
 		MediaSource: mediaSource,
 		MediaID:     mediaID,
 		State:       subscription.PendingSearch,
-		Config: map[string]any{
-			"source_plugin": "AutomaticSubscriptionAssistant",
-			"provider":      pid,
-			"poster":        poster,
-		},
+		Config:      subCfg,
 	})
 	if err != nil {
 		rec.Status = "error"

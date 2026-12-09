@@ -52,8 +52,9 @@ type BackupSweepResult struct {
 type backupSweepWorker struct {
 	river.WorkerDefaults[BackupSweepArgs]
 
-	db     *pgxpool.Pool
-	logger *slog.Logger
+	db       *pgxpool.Pool
+	logger   *slog.Logger
+	progress *progressTracker
 }
 
 // Work 导出「未加密」的配置项到 JSON 文件，并按保留份数清理旧文件。
@@ -62,15 +63,18 @@ type backupSweepWorker struct {
 // 把它写到磁盘等于把密文散落在备份目录里，收益很低、风险很高。加密项的条数会
 // 计入日志与返回结果，保证「漏了什么」是可数的。
 func (w *backupSweepWorker) Work(ctx context.Context, job *river.Job[BackupSweepArgs]) error {
+	w.progress.begin("backup_sweep", 20, "正在导出系统配置备份...")
 	dir := strings.TrimSpace(job.Args.Dir)
 	if dir == "" {
 		dir = strings.TrimSpace(os.Getenv("MOVIEPILOT_BACKUP_DIR"))
 	}
 	if dir == "" {
+		w.progress.finish("backup_sweep", "备份跳过：未配置 MOVIEPILOT_BACKUP_DIR")
 		w.log().Info("备份任务跳过：未配置 MOVIEPILOT_BACKUP_DIR")
 		return nil
 	}
 	if w.db == nil {
+		w.progress.finish("backup_sweep", "备份跳过：数据库未就绪")
 		return nil
 	}
 	keep := job.Args.Keep
@@ -79,9 +83,11 @@ func (w *backupSweepWorker) Work(ctx context.Context, job *river.Job[BackupSweep
 	}
 	result, err := BackupSettings(ctx, w.db, dir, keep)
 	if err != nil {
+		w.progress.finish("backup_sweep", "系统配置备份失败")
 		w.log().Warn("备份任务失败", "dir", dir, "err", err)
 		return err
 	}
+	w.progress.finish("backup_sweep", fmt.Sprintf("系统备份完成（导出 %d 项配置）", result.ExportedRows))
 	w.log().Info("备份任务完成",
 		"path", result.Path, "rows", result.ExportedRows, "skipped_encrypted", result.SkippedEncrypt)
 	return nil
@@ -184,11 +190,15 @@ func backupKeep(value string) int {
 
 // registerBackupSweepWorker 注册备份 worker。返回 false 表示本进程不启用。
 func registerBackupSweepWorker(workers *river.Workers, db *pgxpool.Pool, logger *slog.Logger) (bool, error) {
+	return registerBackupSweepWorkerWithProgress(workers, db, logger, nil)
+}
+
+func registerBackupSweepWorkerWithProgress(workers *river.Workers, db *pgxpool.Pool, logger *slog.Logger, progress *progressTracker) (bool, error) {
 	if db == nil {
 		return false, nil
 	}
 	// river.AddWorker 在重复注册时 panic：kind 唯一性由本文件常量保证。
-	river.AddWorker(workers, &backupSweepWorker{db: db, logger: logger})
+	river.AddWorker(workers, &backupSweepWorker{db: db, logger: logger, progress: progress})
 	return true, nil
 }
 
@@ -268,5 +278,6 @@ func (m *Manager) EnqueueBackupSweep(ctx context.Context, dir string, keep int) 
 		}
 		return ErrBackupSweepExecution
 	}
+	m.progress.markTriggered("backup_sweep", "正在准备执行系统自动备份...")
 	return nil
 }

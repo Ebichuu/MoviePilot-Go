@@ -88,25 +88,25 @@ func (d Dependencies) manualTransfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	source := strings.TrimSpace(v2Req.SourcePath)
-	target := strings.TrimSpace(v2Req.TargetPath)
+	source := strings.TrimSpace(string(v2Req.SourcePath))
+	target := strings.TrimSpace(string(v2Req.TargetPath))
 	if source == "" || target == "" {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "source_path 与 target_path 不能为空"})
 		return
 	}
-	storageName := strings.TrimSpace(v2Req.Storage)
+	storageName := strings.TrimSpace(string(v2Req.Storage))
 	if storageName == "" {
 		storageName = "local"
 	}
-	targetStorage := strings.TrimSpace(v2Req.TargetStorage)
+	targetStorage := strings.TrimSpace(string(v2Req.TargetStorage))
 	if targetStorage == "" {
 		targetStorage = storageName
 	}
-	modeStr := strings.ToLower(strings.TrimSpace(v2Req.TransferType))
+	modeStr := strings.ToLower(strings.TrimSpace(string(v2Req.TransferType)))
 	if modeStr == "" {
 		modeStr = "move"
 	}
-	overwriteMode := strings.ToLower(strings.TrimSpace(v2Req.OverwriteMode))
+	overwriteMode := strings.ToLower(strings.TrimSpace(string(v2Req.OverwriteMode)))
 
 	if !strings.EqualFold(storageName, targetStorage) {
 		if err := d.executeCrossStorageTransfer(r.Context(), storageName, targetStorage, source, target, modeStr); err != nil {
@@ -117,27 +117,30 @@ func (d Dependencies) manualTransfer(w http.ResponseWriter, r *http.Request) {
 	} else {
 		// 本地存储且显式指定 copy/hardlink/symlink（或未配 provider 但本地文件存在）时走不可变 organizer。
 		useLocalOrganizer := false
+		resolvedSource := source
 		var orgMode organizer.Mode
 		if strings.EqualFold(storageName, "local") {
 			if parsedMode, ok := parseManualTransferMode(modeStr); ok {
 				orgMode = parsedMode
-				if info, statErr := os.Stat(source); statErr == nil && info.Mode().IsRegular() {
+				candidateSource := d.resolveLocalStoragePath(source)
+				if info, statErr := os.Stat(candidateSource); statErr == nil && info.Mode().IsRegular() {
 					if modeStr != "move" || d.storageProvider() == nil {
 						useLocalOrganizer = true
+						resolvedSource = candidateSource
 					}
 				}
 			}
 		}
 
 		if useLocalOrganizer {
-			size, sum, fpErr := organizer.FingerprintFile(r.Context(), source)
+			size, sum, fpErr := organizer.FingerprintFile(r.Context(), resolvedSource)
 			if fpErr != nil {
 				d.recordManualTransferFailure(r, source, target, string(orgMode), fpErr.Error())
 				writeJSON(w, http.StatusOK, Response{Success: false, Message: "整理失败：" + fpErr.Error()})
 				return
 			}
 			plan, planErr := organizer.BuildPlan(filepath.Dir(target), []organizer.Operation{{
-				Source:         source,
+				Source:         resolvedSource,
 				Target:         target,
 				Mode:           orgMode,
 				OverwriteMode:  overwriteMode,
@@ -155,7 +158,7 @@ func (d Dependencies) manualTransfer(w http.ResponseWriter, r *http.Request) {
 				cancel()
 				d.TransferTracker.Finish(taskID)
 			}()
-			if execErr := organizer.ExecuteWithinSourceRoot(taskCtx, filepath.Dir(source), plan); execErr != nil {
+			if execErr := organizer.ExecuteWithinSourceRoot(taskCtx, filepath.Dir(resolvedSource), plan); execErr != nil {
 				d.recordManualTransferFailure(r, source, target, string(orgMode), execErr.Error())
 				writeJSON(w, http.StatusOK, Response{Success: false, Message: "整理失败：" + execErr.Error()})
 				return
@@ -201,12 +204,12 @@ func (d Dependencies) manualTransfer(w http.ResponseWriter, r *http.Request) {
 	}
 
 	scraped := false
-	scrapeEnabled := v2Req.Scrape != nil && *v2Req.Scrape
+	scrapeEnabled := v2Req.Scrape.Val != nil && *v2Req.Scrape.Val
 	tmdbIDVal, _ := strconv.Atoi(anyToTrimmedString(v2Req.TMDBID))
-	if scrapeEnabled && d.Scraper != nil && strings.EqualFold(targetStorage, "local") {
-		if _, _, err := d.scrapeLocalPath(r.Context(), target, false, v2Req.MediaType, tmdbIDVal); err != nil {
+	if scrapeEnabled && d.Scraper != nil {
+		if _, _, err := d.scrapeStoragePath(r.Context(), targetStorage, target, false, string(v2Req.MediaType), tmdbIDVal); err != nil {
 			if d.Logger != nil {
-				d.Logger.Warn("手动整理后刮削失败", "target", target, "error", err)
+				d.Logger.Warn("手动整理后刮削失败", "storage", targetStorage, "target", target, "error", err)
 			}
 		} else {
 			scraped = true
@@ -214,7 +217,7 @@ func (d Dependencies) manualTransfer(w http.ResponseWriter, r *http.Request) {
 	}
 
 	refreshed := false
-	refreshEnabled := v2Req.RefreshMediaServer != nil && *v2Req.RefreshMediaServer
+	refreshEnabled := v2Req.RefreshMediaServer.Val != nil && *v2Req.RefreshMediaServer.Val
 	if refreshEnabled && d.MediaServerRefresher != nil {
 		if err := d.MediaServerRefresher.RefreshAllMediaServers(r.Context()); err != nil {
 			if d.Logger != nil {
@@ -278,7 +281,7 @@ func (d Dependencies) executeCrossStorageTransfer(
 	)
 	rc, _, err = opener.Open(taskCtx, srcStorage, source)
 	if err != nil && strings.EqualFold(srcStorage, "local") {
-		if f, openErr := os.Open(source); openErr == nil {
+		if f, openErr := os.Open(d.resolveLocalStoragePath(source)); openErr == nil {
 			if info, statErr := f.Stat(); statErr == nil && info.Mode().IsRegular() {
 				rc = f
 				totalBytes = info.Size()
@@ -315,7 +318,7 @@ func (d Dependencies) executeCrossStorageTransfer(
 	if strings.EqualFold(mode, "move") {
 		_ = rc.Close()
 		if _, delErr := provider.Delete(taskCtx, srcStorage, source); delErr != nil && strings.EqualFold(srcStorage, "local") {
-			_ = os.Remove(source)
+			_ = os.Remove(d.resolveLocalStoragePath(source))
 		}
 	}
 	return nil
@@ -354,52 +357,57 @@ func (d Dependencies) manualTransferTargetPath(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var body struct {
-		SourcePath string `json:"source_path"`
-		Filename   string `json:"filename"`
-		TargetRoot string `json:"target_path"`
-		MediaType  string `json:"media_type"`
-		TypeName   string `json:"type_name"`
-		Title      string `json:"title"`
-		Year       string `json:"year"`
-		Category   string `json:"category"`
-		Season     int    `json:"season"`
-		Episode    int    `json:"episode"`
-		TMDBID     string `json:"tmdbid"`
-		Template   string `json:"template"`
+		SourcePath dtFlexString `json:"source_path"`
+		Filename   dtFlexString `json:"filename"`
+		TargetRoot dtFlexString `json:"target_path"`
+		MediaType  dtFlexString `json:"media_type"`
+		TypeName   dtFlexString `json:"type_name"`
+		Title      dtFlexString `json:"title"`
+		Year       dtFlexString `json:"year"`
+		Category   dtFlexString `json:"category"`
+		Season     dtFlexInt    `json:"season"`
+		Episode    dtFlexInt    `json:"episode"`
+		TMDBID     dtFlexString `json:"tmdbid"`
+		MediaID    dtFlexString `json:"media_id"`
+		Template   dtFlexString `json:"template"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "请提供有效的目标路径计算参数"})
 		return
 	}
-	source := strings.TrimSpace(body.SourcePath)
+	source := strings.TrimSpace(string(body.SourcePath))
 	if source == "" {
-		source = strings.TrimSpace(body.Filename)
+		source = strings.TrimSpace(string(body.Filename))
 	}
 	if source == "" {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "source_path 与 filename 不能同时为空"})
 		return
 	}
 
-	mediaType := strings.TrimSpace(body.MediaType)
+	mediaType := strings.TrimSpace(string(body.MediaType))
 	if mediaType == "" {
-		mediaType = strings.TrimSpace(body.TypeName)
+		mediaType = strings.TrimSpace(string(body.TypeName))
 	}
 	var episodes []int
-	if body.Episode > 0 {
-		episodes = []int{body.Episode}
+	if int(body.Episode) > 0 {
+		episodes = []int{int(body.Episode)}
+	}
+	tmdbIDStr := strings.TrimSpace(string(body.TMDBID))
+	if tmdbIDStr == "" {
+		tmdbIDStr = strings.TrimSpace(string(body.MediaID))
 	}
 
 	templates := d.namingTemplates()
 	relative, err := organization.RenderRelativeTarget(organization.NamingInput{
 		SourcePath:       source,
 		MediaType:        mediaType,
-		Title:            body.Title,
-		Year:             body.Year,
-		Category:         body.Category,
-		Season:           body.Season,
+		Title:            string(body.Title),
+		Year:             string(body.Year),
+		Category:         string(body.Category),
+		Season:           int(body.Season),
 		Episodes:         episodes,
-		TMDBID:           body.TMDBID,
-		ExplicitTemplate: body.Template,
+		TMDBID:           tmdbIDStr,
+		ExplicitTemplate: string(body.Template),
 	}, templates)
 	if err != nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "计算目标路径失败：" + err.Error()})
@@ -407,7 +415,7 @@ func (d Dependencies) manualTransferTargetPath(w http.ResponseWriter, r *http.Re
 	}
 
 	fullTarget := relative
-	if root := strings.TrimSpace(body.TargetRoot); root != "" {
+	if root := strings.TrimSpace(string(body.TargetRoot)); root != "" {
 		cleanedRoot := strings.TrimRight(strings.ReplaceAll(root, `\`, "/"), "/")
 		fullTarget = path.Join(cleanedRoot, relative)
 	}
@@ -436,6 +444,43 @@ func (d Dependencies) namingTemplates() organization.NamingTemplates {
 		}
 	}
 	return templates
+}
+
+// resolveLocalStoragePath 将前端文件管理器或手动整理传入的本地路径（可能不带前导 `/` 或相对于 StorageLocalPath）解析为真实文件系统路径。
+func (d Dependencies) resolveLocalStoragePath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if idx := strings.Index(trimmed, ":"); idx >= 2 && isSubtitleStorageScheme(trimmed[:idx]) {
+		if strings.EqualFold(strings.TrimSpace(trimmed[:idx]), "local") {
+			trimmed = strings.TrimSpace(trimmed[idx+1:])
+		}
+	}
+	if trimmed == "" {
+		return ""
+	}
+	if _, err := os.Stat(trimmed); err == nil {
+		return trimmed
+	}
+	root := strings.TrimSpace(d.Config.StorageLocalPath)
+	relPart := strings.TrimLeft(strings.ReplaceAll(trimmed, `\`, "/"), "/")
+	if root != "" && relPart != "" && !filepath.IsAbs(trimmed) {
+		joined := filepath.Join(filepath.Clean(root), filepath.FromSlash(relPart))
+		if _, err := os.Stat(joined); err == nil {
+			return joined
+		}
+	}
+	if !strings.HasPrefix(trimmed, "/") && !filepath.IsAbs(trimmed) && relPart != "" {
+		prefixed := "/" + relPart
+		if _, err := os.Stat(prefixed); err == nil {
+			return prefixed
+		}
+	}
+	if root != "" && relPart != "" && !filepath.IsAbs(trimmed) {
+		return filepath.Join(filepath.Clean(root), filepath.FromSlash(relPart))
+	}
+	return trimmed
 }
 
 var _ = storage.ErrUnsupportedStorage

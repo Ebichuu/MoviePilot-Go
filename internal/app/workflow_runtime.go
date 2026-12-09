@@ -219,6 +219,33 @@ func newWorkflowRuntime(
 					sv := s
 					season = &sv
 				}
+				subCfg := map[string]any{}
+				for _, imgKey := range []string{"poster", "poster_path"} {
+					if p, _ := m[imgKey].(string); strings.TrimSpace(p) != "" {
+						subCfg["poster"] = strings.TrimSpace(p)
+						break
+					}
+				}
+				for _, bgKey := range []string{"backdrop", "backdrop_path"} {
+					if b, _ := m[bgKey].(string); strings.TrimSpace(b) != "" {
+						subCfg["backdrop"] = strings.TrimSpace(b)
+						break
+					}
+				}
+				if rt.services.Metadata != nil && mediaID != "" && (subCfg["poster"] == nil || subCfg["backdrop"] == nil) {
+					prefix := "movie:"
+					if mtype == "电视剧" {
+						prefix = "tv:"
+					}
+					if detail, dErr := rt.services.Metadata.Detail(context.Background(), "themoviedb", prefix+mediaID); dErr == nil {
+						if subCfg["poster"] == nil && strings.TrimSpace(detail.PosterURL) != "" {
+							subCfg["poster"] = strings.TrimSpace(detail.PosterURL)
+						}
+						if subCfg["backdrop"] == nil && strings.TrimSpace(detail.BackdropURL) != "" {
+							subCfg["backdrop"] = strings.TrimSpace(detail.BackdropURL)
+						}
+					}
+				}
 				subID, err := rt.services.Subscriptions.CreateSubscription(context.Background(), database.NewSubscription{
 					Username:    username,
 					Name:        title,
@@ -227,7 +254,7 @@ func newWorkflowRuntime(
 					MediaSource: "themoviedb",
 					MediaID:     mediaID,
 					State:       subscription.PendingSearch,
-					Config:      map[string]any{},
+					Config:      subCfg,
 				})
 				if err != nil {
 					continue

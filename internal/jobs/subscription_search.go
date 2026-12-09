@@ -69,8 +69,9 @@ type SubscriptionSearchHandler interface {
 
 type subscriptionSearchWorker struct {
 	river.WorkerDefaults[SubscriptionSearchSweepArgs]
-	handler SubscriptionSearchHandler
-	now     func() time.Time
+	handler  SubscriptionSearchHandler
+	now      func() time.Time
+	progress *progressTracker
 }
 
 func (w *subscriptionSearchWorker) Work(ctx context.Context, job *river.Job[SubscriptionSearchSweepArgs]) error {
@@ -93,12 +94,16 @@ func (w *subscriptionSearchWorker) Work(ctx context.Context, job *river.Job[Subs
 	if err := job.Args.Validate(now); err != nil {
 		return river.JobCancel(err)
 	}
-	if err := w.handler.HandleSubscriptionSearch(ctx, job.Args.Cutoff.UTC()); err != nil {
+	w.progress.begin("subscribe_search", 15, "正在检索待匹配订阅资源...")
+	workCtx := withTrackerProgress(ctx, w.progress, "subscribe_search")
+	if err := w.handler.HandleSubscriptionSearch(workCtx, job.Args.Cutoff.UTC()); err != nil {
+		w.progress.finish("subscribe_search", "订阅搜索执行结束")
 		if contextErr := sanitizedDownloadContextError(ctx, err); contextErr != nil {
 			return contextErr
 		}
 		return ErrSubscriptionSearchExecution
 	}
+	w.progress.finish("subscribe_search", "订阅搜索完成")
 	return nil
 }
 
@@ -107,10 +112,14 @@ func (*subscriptionSearchWorker) Timeout(*river.Job[SubscriptionSearchSweepArgs]
 }
 
 func registerSubscriptionSearchWorker(workers *river.Workers, handler SubscriptionSearchHandler) (bool, error) {
+	return registerSubscriptionSearchWorkerWithProgress(workers, handler, nil)
+}
+
+func registerSubscriptionSearchWorkerWithProgress(workers *river.Workers, handler SubscriptionSearchHandler, progress *progressTracker) (bool, error) {
 	if handler == nil {
 		return false, nil
 	}
-	if err := river.AddWorkerSafely(workers, &subscriptionSearchWorker{handler: handler}); err != nil {
+	if err := river.AddWorkerSafely(workers, &subscriptionSearchWorker{handler: handler, progress: progress}); err != nil {
 		return false, errors.New("注册订阅精准搜索 worker 失败")
 	}
 	return true, nil
@@ -154,6 +163,7 @@ func (m *Manager) EnqueueSubscriptionSearchSweep(ctx context.Context) error {
 		}
 		return ErrSubscriptionSearchExecution
 	}
+	m.progress.markTriggered("subscribe_search", "正在准备执行订阅搜索...")
 	return nil
 }
 

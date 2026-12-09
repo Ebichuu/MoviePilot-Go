@@ -86,10 +86,14 @@ type Config struct {
 	BootstrapPassword   string
 	APIToken            string
 
-	FrontendDir string
-	ConfigDir   string
-	AppDomain   string
-	Location    *time.Location
+	FrontendDir              string
+	ConfigDir                string
+	AppDomain                string
+	Wallpaper                string
+	CustomizeWallpaperAPIURL string
+	AuthSite                 string
+	AuxiliaryAuthEnable      bool
+	Location                 *time.Location
 
 	RequestTimeout  time.Duration
 	ShutdownTimeout time.Duration
@@ -232,9 +236,13 @@ func Load() (Config, error) {
 		BootstrapPassword:   lookup("MOVIEPILOT_BOOTSTRAP_PASSWORD"),
 		APIToken:            lookup("MOVIEPILOT_API_TOKEN", "API_TOKEN"),
 
-		FrontendDir: defaultString(lookup("MOVIEPILOT_FRONTEND_DIR"), defaultFrontendDir),
-		ConfigDir:   configDir,
-		AppDomain:   lookup("APP_DOMAIN", "MOVIEPILOT_APP_DOMAIN"),
+		FrontendDir:              defaultString(lookup("MOVIEPILOT_FRONTEND_DIR"), defaultFrontendDir),
+		ConfigDir:                configDir,
+		AppDomain:                lookup("APP_DOMAIN", "MOVIEPILOT_APP_DOMAIN"),
+		Wallpaper:                defaultString(lookup("WALLPAPER", "MOVIEPILOT_WALLPAPER"), "tmdb"),
+		CustomizeWallpaperAPIURL: lookup("CUSTOMIZE_WALLPAPER_API_URL", "MOVIEPILOT_CUSTOMIZE_WALLPAPER_API_URL"),
+		AuthSite:                 lookup("AUTH_SITE", "MOVIEPILOT_AUTH_SITE"),
+		AuxiliaryAuthEnable:      parseBoolDefault(lookup("AUXILIARY_AUTH_ENABLE", "MOVIEPILOT_AUXILIARY_AUTH_ENABLE"), false),
 
 		RequestTimeout:  defaultRequestTimeout,
 		ShutdownTimeout: defaultShutdownTimeout,

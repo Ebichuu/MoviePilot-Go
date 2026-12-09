@@ -7,6 +7,7 @@ import (
 
 	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
+	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
 
@@ -29,26 +30,34 @@ func (d Dependencies) systemRuleTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	parsed := media.ParseWithSubtitle(title, subtitle, media.Options{})
+	result := map[string]any{
+		"title": title, "subtitle": subtitle, "rulegroup_name": groupName,
+		"rulegroup": nil, "meta_info": ruleTestMetaInfoFromParsed(parsed),
+		"media_info": nil, "priority": nil, "matched": false,
+	}
+	if groupName == "" {
+		writeJSON(w, http.StatusOK, Response{
+			Success: false, Message: "请选择过滤规则组", Data: result,
+		})
+		return
+	}
+
 	groups := []subscription.V2FilterRuleGroup{}
 	customRules := []subscription.V2CustomFilterRule{}
-	if d.Store != nil {
-		if _, err := d.Store.GetSetting(r.Context(), ruleTestGroupsSetting, &groups); err != nil {
+	if store := d.userConfigStore(); store != nil {
+		if _, err := store.GetSetting(r.Context(), ruleTestGroupsSetting, &groups); err != nil {
 			if d.Logger != nil {
 				d.Logger.Warn("读取过滤规则组失败", "request_id", requestID(r.Context()), "error", err)
 			}
 		}
-		if _, err := d.Store.GetSetting(r.Context(), ruleTestCustomRulesSetting, &customRules); err != nil {
+		if _, err := store.GetSetting(r.Context(), ruleTestCustomRulesSetting, &customRules); err != nil {
 			if d.Logger != nil {
 				d.Logger.Warn("读取自定义过滤规则失败", "request_id", requestID(r.Context()), "error", err)
 			}
 		}
 	}
 
-	result := map[string]any{
-		"title": title, "subtitle": subtitle, "rulegroup_name": groupName,
-		"rulegroup": nil, "meta_info": ruleTestMetaInfo(title, subtitle),
-		"media_info": nil, "priority": nil, "matched": false,
-	}
 	var matched *subscription.V2FilterRuleGroup
 	for index := range groups {
 		if groups[index].Name == groupName {
@@ -68,10 +77,66 @@ func (d Dependencies) systemRuleTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result["rulegroup"] = map[string]any{
-		"name": matched.Name, "rule_string": matched.RuleString, "category": matched.Category,
+		"name":        matched.Name,
+		"rule_string": matched.RuleString,
+		"media_type":  matched.MediaType,
+		"category":    matched.Category,
 	}
 
-	parsed := media.Parse(title+" "+subtitle, media.Options{})
+	mediaFacts := subscription.V2FilterMedia{}
+	if parsed.Type == media.TypeMovie || parsed.Type == media.TypeTV {
+		mediaFacts.MediaType = string(parsed.Type)
+	}
+	mediaRecognized := false
+	if d.Metadata != nil {
+		if item, found, err := d.identifyMedia(r.Context(), parsed, "", title); err == nil && found {
+			info := v2MediaInfo(item, parsed.BeginSeason)
+			mType, _ := info["type"].(string)
+			cat := metadata.V2Category(mType, item)
+			if cat != "" {
+				info["category"] = cat
+			}
+			result["media_info"] = info
+			if mType != "" {
+				mediaFacts.MediaType = mType
+			}
+			mediaFacts.Category = cat
+			mediaFacts.OriginalLanguage = item.OriginalLanguage
+			mediaRecognized = true
+		}
+	}
+
+	if strings.TrimSpace(matched.RuleString) == "" {
+		writeJSON(w, http.StatusOK, Response{
+			Success: true, Message: "过滤规则组未配置规则", Data: result,
+		})
+		return
+	}
+
+	if matched.MediaType != "" && mediaFacts.MediaType != "" && matched.MediaType != mediaFacts.MediaType {
+		writeJSON(w, http.StatusOK, Response{
+			Success: true, Message: "媒体类型与过滤规则组不匹配", Data: result,
+		})
+		return
+	}
+	if mediaRecognized && matched.Category != "" && matched.Category != mediaFacts.Category {
+		writeJSON(w, http.StatusOK, Response{
+			Success: true, Message: "媒体二级分类与过滤规则组不匹配", Data: result,
+		})
+		return
+	}
+
+	// 未连接媒体源识别出具体二级分类时，对齐 V2 `if mediainfo:` 语义，放行当前选中的规则组进入正则求值。
+	evalFacts := mediaFacts
+	if !mediaRecognized {
+		if evalFacts.MediaType == "" {
+			evalFacts.MediaType = matched.MediaType
+		}
+		if evalFacts.Category == "" {
+			evalFacts.Category = matched.Category
+		}
+	}
+
 	candidate := subscription.Candidate{
 		Key:      "ruletest",
 		Resource: indexer.Resource{Title: title, Description: subtitle},
@@ -79,7 +144,7 @@ func (d Dependencies) systemRuleTest(w http.ResponseWriter, r *http.Request) {
 	}
 	eval, err := subscription.EvaluateBestVersionUpgrade(
 		candidate, nil, groups, []string{groupName}, customRules,
-		subscription.V2FilterMedia{}, time.Now(),
+		evalFacts, time.Now(),
 	)
 	if err != nil {
 		writeJSON(w, http.StatusOK, Response{
@@ -87,24 +152,50 @@ func (d Dependencies) systemRuleTest(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	result["matched"] = eval.Matched
-	if eval.Matched {
-		result["priority"] = eval.Rank
-		result["pri_order"] = eval.PriOrder
-		result["matched_level"] = eval.MatchedLevel
-		result["will_complete_best_version"] = eval.WillComplete
+	if !eval.Matched || eval.PriOrder <= 0 {
+		result["matched"] = false
+		result["priority"] = nil
+		writeJSON(w, http.StatusOK, Response{
+			Success: true, Message: "未匹配到优先级规则", Data: result,
+		})
+		return
 	}
+	result["matched"] = true
+	result["priority"] = eval.Rank
+	result["pri_order"] = eval.PriOrder
+	result["matched_level"] = eval.MatchedLevel
+	result["will_complete_best_version"] = eval.WillComplete
 	writeJSON(w, http.StatusOK, Response{Success: true, Data: result})
 }
 
 // ruleTestMetaInfo 复刻 V2 `MetaInfo(title, subtitle).to_dict()` 的关键字段。
 func ruleTestMetaInfo(title, subtitle string) map[string]any {
-	parsed := media.Parse(title+" "+subtitle, media.Options{})
+	return ruleTestMetaInfoFromParsed(media.ParseWithSubtitle(title, subtitle, media.Options{}))
+}
+
+func ruleTestMetaInfoFromParsed(parsed media.ParseResult) map[string]any {
+	name := strings.TrimSpace(parsed.Name())
+	season := strings.TrimSpace(parsed.Season())
+	episode := strings.TrimSpace(parsed.Episode())
+	resType := strings.TrimSpace(parsed.ResourceType)
 	return map[string]any{
-		"title": strings.TrimSpace(parsed.Name()), "en_title": strings.TrimSpace(parsed.Name()),
-		"year": strings.TrimSpace(parsed.Year), "season": strings.TrimSpace(parsed.Season()),
-		"episode": strings.TrimSpace(parsed.Episode()), "type": string(parsed.Type),
-		"original_name": strings.TrimSpace(parsed.OriginalName),
+		"name":            name,
+		"title":           name,
+		"cn_name":         strings.TrimSpace(parsed.ChineseName),
+		"en_name":         strings.TrimSpace(parsed.EnglishName),
+		"en_title":        name,
+		"year":            strings.TrimSpace(parsed.Year),
+		"season":          season,
+		"episode":         episode,
+		"season_episode":  season + episode,
+		"type":            string(parsed.Type),
+		"original_name":   strings.TrimSpace(parsed.OriginalName),
+		"resource_pix":    strings.TrimSpace(parsed.Resolution),
+		"resource_type":   resType,
+		"edition":         resType,
+		"resource_effect": strings.TrimSpace(parsed.ResourceEffect),
+		"video_encode":    strings.TrimSpace(parsed.VideoEncode),
+		"audio_encode":    strings.TrimSpace(parsed.AudioEncode),
 	}
 }
 

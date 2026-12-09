@@ -119,7 +119,7 @@ func rssMetadataQuery(resource indexer.Resource, parsed *media.ParseResult) meta
 	if parsed != nil {
 		result = *parsed
 	} else {
-		result = media.Parse(resource.Title, media.Options{})
+		result = media.ParseWithSubtitle(resource.Title, resource.Description, media.Options{})
 		if result.Type != media.TypeTV && isRSSCategoryTV(resource.Category) {
 			result.Type = media.TypeTV
 		}

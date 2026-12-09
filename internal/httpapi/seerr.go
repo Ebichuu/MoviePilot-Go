@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
+	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
 
 type seerrWebhookRequest struct {
@@ -89,6 +90,8 @@ func (d Dependencies) seerrSubscribe(w http.ResponseWriter, r *http.Request) {
 
 	createdIDs := make([]int64, 0, 4)
 	if mediaType == "电影" {
+		cfg := map[string]any{"source": "seerr"}
+		d.enrichNewSubscriptionConfig(r.Context(), "themoviedb", tmdbID, mediaType, title, year, nil, cfg)
 		id, createErr := d.Store.CreateSubscription(r.Context(), database.NewSubscription{
 			Username:    username,
 			Name:        title,
@@ -96,10 +99,8 @@ func (d Dependencies) seerrSubscribe(w http.ResponseWriter, r *http.Request) {
 			Year:        year,
 			MediaSource: "themoviedb",
 			MediaID:     tmdbID,
-			State:       "R",
-			Config: map[string]any{
-				"source": "seerr",
-			},
+			State:       subscription.PendingSearch,
+			Config:      cfg,
 		})
 		if createErr != nil {
 			writeJSON(w, http.StatusOK, Response{Success: false, Message: "创建 Seerr 电影订阅失败"})
@@ -113,6 +114,8 @@ func (d Dependencies) seerrSubscribe(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, season := range seasons {
 			s := season
+			cfg := map[string]any{"source": "seerr"}
+			d.enrichNewSubscriptionConfig(r.Context(), "themoviedb", tmdbID, mediaType, title, year, &s, cfg)
 			id, createErr := d.Store.CreateSubscription(r.Context(), database.NewSubscription{
 				Username:    username,
 				Name:        title,
@@ -121,10 +124,8 @@ func (d Dependencies) seerrSubscribe(w http.ResponseWriter, r *http.Request) {
 				Season:      &s,
 				MediaSource: "themoviedb",
 				MediaID:     tmdbID,
-				State:       "R",
-				Config: map[string]any{
-					"source": "seerr",
-				},
+				State:       subscription.PendingSearch,
+				Config:      cfg,
 			})
 			if createErr != nil {
 				writeJSON(w, http.StatusOK, Response{Success: false, Message: "创建 Seerr 剧集订阅失败"})

@@ -107,3 +107,50 @@ func TestCookieUpdaterRejectsAdapterWithoutSignIn(t *testing.T) {
 		t.Fatalf("UpdateSiteCookie() = (%t, %q)", success, message)
 	}
 }
+
+type fakeCodeSignInAdapter struct {
+	gotCode string
+	cookie  string
+}
+
+func (*fakeCodeSignInAdapter) Name() string { return "fake2fa" }
+func (*fakeCodeSignInAdapter) Search(context.Context, indexer.Query) ([]indexer.Resource, error) {
+	return nil, nil
+}
+func (a *fakeCodeSignInAdapter) SignInWithCode(_ context.Context, _, _, code string) (string, error) {
+	a.gotCode = code
+	return a.cookie, nil
+}
+
+func TestCookieUpdaterPasses2FACodeAndBootstrapsEmptyCookieSite(t *testing.T) {
+	t.Parallel()
+
+	adapter := &fakeCodeSignInAdapter{cookie: "c_secure_uid=99; c_secure_pass=ok2fa"}
+	store := &fakeCookieStore{site: database.Site{
+		ID:      8,
+		Name:    "NexusSite",
+		URL:     "https://nexus.example.org",
+		Adapter: "nexusphp",
+		Config:  map[string]any{}, // 初始未填 Cookie
+	}}
+	updater := NewCookieUpdater(store, func(s database.Site) (indexer.Adapter, error) {
+		if c, _ := s.Config["cookie"].(string); c == "" {
+			return nil, errors.New("NexusPHP 未配置 Cookie")
+		}
+		return adapter, nil
+	})
+
+	success, message, err := updater.UpdateSiteCookie(t.Context(), 8, "alice", "secret", "654321")
+	if err != nil {
+		t.Fatalf("UpdateSiteCookie() error = %v", err)
+	}
+	if !success || message != "站点 Cookie 更新成功" {
+		t.Fatalf("UpdateSiteCookie() = (%t, %q)", success, message)
+	}
+	if adapter.gotCode != "654321" {
+		t.Fatalf("2FA code = %q, want 654321", adapter.gotCode)
+	}
+	if got := store.updated.Config["cookie"]; got != "c_secure_uid=99; c_secure_pass=ok2fa" {
+		t.Fatalf("persisted cookie = %v", got)
+	}
+}

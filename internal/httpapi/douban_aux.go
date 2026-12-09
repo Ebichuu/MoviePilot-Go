@@ -246,7 +246,9 @@ func (d Dependencies) doubanPersonCredits(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusOK, []any{})
 		return
 	}
-	payload, ok := d.doubanFetch(w, r, client, "elessar/work_collections/"+collectionID+"/works?start=0&count=20")
+	page := creditsPageFromRequest(r)
+	start := (page - 1) * 20
+	payload, ok := d.doubanFetch(w, r, client, "elessar/work_collections/"+collectionID+"/works?start="+strconv.Itoa(start)+"&count=20")
 	if !ok {
 		return
 	}
@@ -267,7 +269,7 @@ func (d Dependencies) doubanPersonCredits(w http.ResponseWriter, r *http.Request
 		}
 		medias = append(medias, doubanRecommendMedia(work.Subject, "movie"))
 	}
-	writeJSON(w, http.StatusOK, medias)
+	writeMediaList(w, medias)
 }
 
 // doubanWorkCollection 从人物详情里找作品集 ID，找不到返回空串。
@@ -325,7 +327,19 @@ func (d Dependencies) doubanRecommend(w http.ResponseWriter, r *http.Request) {
 		}
 		medias = append(medias, doubanRecommendMedia(entry, slug))
 	}
-	writeJSON(w, http.StatusOK, medias)
+	if page := creditsPageFromRequest(r); page > 1 {
+		start := (page - 1) * 20
+		if start >= len(medias) {
+			writeMediaList(w, nil)
+			return
+		}
+		end := start + 20
+		if end > len(medias) {
+			end = len(medias)
+		}
+		medias = medias[start:end]
+	}
+	writeMediaList(w, medias)
 }
 
 // doubanRecommendMedia 把推荐/作品条目转成与其它来源一致的媒体结构。

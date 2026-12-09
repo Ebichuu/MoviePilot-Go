@@ -61,6 +61,7 @@ type Definition struct {
 	SigninPath     string            `json:"signin_path,omitempty"`
 	SigninUserKey  string            `json:"signin_username_field,omitempty"`
 	SigninPassKey  string            `json:"signin_password_field,omitempty"`
+	SigninCodeKey  string            `json:"signin_code_field,omitempty"`
 	SigninParams   map[string]string `json:"signin_params,omitempty"`
 	Method         string            `json:"method"`
 	QueryParam     string            `json:"query_param"`
@@ -648,9 +649,14 @@ func (a *DeclarativeAdapter) TestSite(ctx context.Context) error {
 }
 
 // SignIn 用用户名/密码登录声明式站点，返回后续请求可用的 Cookie 串。
-// 登录地址与字段名来自站点配置（signin_path / signin_username_field /
-// signin_password_field / signin_params），未配置时如实拒绝而不是猜测。
 func (a *DeclarativeAdapter) SignIn(ctx context.Context, username, password string) (string, error) {
+	return a.SignInWithCode(ctx, username, password, "")
+}
+
+// SignInWithCode 用用户名/密码及可选两步验证码登录声明式站点，返回后续请求可用的 Cookie 串。
+// 登录地址与字段名来自站点配置（signin_path / signin_username_field /
+// signin_password_field / signin_code_field / signin_params），未配置时如实拒绝而不是猜测。
+func (a *DeclarativeAdapter) SignInWithCode(ctx context.Context, username, password, code string) (string, error) {
 	if a == nil || a.client == nil {
 		return "", siteTestFailure("站点适配器未初始化")
 	}
@@ -675,6 +681,14 @@ func (a *DeclarativeAdapter) SignIn(ctx context.Context, username, password stri
 	form.Set(passwordField, password)
 	for key, value := range a.def.SigninParams {
 		form.Set(key, value)
+	}
+	if trimmedCode := strings.TrimSpace(code); trimmedCode != "" {
+		if codeField := strings.TrimSpace(a.def.SigninCodeKey); codeField != "" {
+			form.Set(codeField, trimmedCode)
+		} else {
+			form.Set("two_step_code", trimmedCode)
+			form.Set("code", trimmedCode)
+		}
 	}
 	headers := make(http.Header, len(a.def.Headers)+1)
 	for key, value := range a.def.Headers {

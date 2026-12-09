@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 
@@ -51,7 +52,12 @@ func (s *siteSigninSweep) SigninEnabledSites(ctx context.Context) (jobs.SiteSign
 		return jobs.SiteSigninReport{}, err
 	}
 	report := jobs.SiteSigninReport{Items: make([]jobs.SiteSigninResult, 0, len(sites))}
-	for _, site := range sites {
+	total := len(sites)
+	for idx, site := range sites {
+		if total > 0 {
+			pct := 15.0 + 80.0*float64(idx)/float64(total)
+			jobs.ReportProgress(ctx, pct, fmt.Sprintf("正在签到站点 (%d/%d): %s", idx+1, total, site.Name))
+		}
 		result := s.signinSite(ctx, site)
 		switch result.Status {
 		case "signed":

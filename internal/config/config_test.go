@@ -105,3 +105,73 @@ func TestEnvironmentSettingsUpdateAndPersist(t *testing.T) {
 		t.Fatal("protected key must not be persisted to app.env")
 	}
 }
+
+func TestEnvironmentSettingsPreservesTypesAcrossReload(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Config{
+		ConfigDir:            dir,
+		BootstrapUsername:    "admin",
+		Location:             time.UTC,
+		SubscribeRSSInterval: 30 * time.Minute,
+	}
+	settings := NewEnvironmentSettings(cfg, nil)
+
+	initSnap := settings.Snapshot()
+	if initSnap["SUPERUSER"] != "admin" || initSnap["DB_TYPE"] != "postgresql" || initSnap["SUBSCRIBE_MODE"] != "spider" {
+		t.Fatalf("initial defaults = %#v", initSnap)
+	}
+	if ccLocal, ok := initSnap["COOKIECLOUD_ENABLE_LOCAL"].(bool); !ok || ccLocal {
+		t.Fatalf("COOKIECLOUD_ENABLE_LOCAL = %#v (%T), want bool false", initSnap["COOKIECLOUD_ENABLE_LOCAL"], initSnap["COOKIECLOUD_ENABLE_LOCAL"])
+	}
+	if domains, ok := initSnap["SECURITY_IMAGE_DOMAINS"].([]string); !ok || len(domains) != 0 {
+		t.Fatalf("SECURITY_IMAGE_DOMAINS = %#v (%T), want empty []string", initSnap["SECURITY_IMAGE_DOMAINS"], initSnap["SECURITY_IMAGE_DOMAINS"])
+	}
+
+	results, err := settings.Update(context.Background(), map[string]any{
+		"LOCAL_EXISTS_SEARCH":                false,
+		"SUBSCRIBE_SEARCH":                   "false",
+		"TMDB_SCRAP_ORIGINAL_IMAGE":          nil,
+		"SUBSCRIBE_SEARCH_INTERVAL":          json.Number("24"),
+		"LLM_TEMPERATURE":                    "0.7",
+		"SECURITY_IMAGE_DOMAINS":             []any{"img.example.com", " cdn.example.com "},
+		"IMAGE_PROXY_ALLOWED_PRIVATE_RANGES": []any{},
+		"SUBSCRIBE_MODE":                     "auto",
+		"MOVIEPILOT_AUTO_UPDATE":             "release",
+	})
+	if err != nil {
+		t.Fatalf("Update() error = %v", err)
+	}
+	for key, res := range results {
+		if res.Failed {
+			t.Fatalf("key %s unexpectedly failed: %#v", key, res)
+		}
+	}
+
+	reloaded := NewEnvironmentSettings(cfg, nil)
+	snap := reloaded.Snapshot()
+
+	for _, boolKey := range []string{"LOCAL_EXISTS_SEARCH", "SUBSCRIBE_SEARCH", "TMDB_SCRAP_ORIGINAL_IMAGE", "COOKIECLOUD_ENABLE_LOCAL"} {
+		v, ok := snap[boolKey].(bool)
+		if !ok || v {
+			t.Fatalf("reloaded %s = %#v (%T), want bool false", boolKey, snap[boolKey], snap[boolKey])
+		}
+	}
+	if v, ok := snap["SUBSCRIBE_SEARCH_INTERVAL"].(int64); !ok || v != 24 {
+		t.Fatalf("reloaded SUBSCRIBE_SEARCH_INTERVAL = %#v (%T), want int64(24)", snap["SUBSCRIBE_SEARCH_INTERVAL"], snap["SUBSCRIBE_SEARCH_INTERVAL"])
+	}
+	if v, ok := snap["LLM_TEMPERATURE"].(float64); !ok || v != 0.7 {
+		t.Fatalf("reloaded LLM_TEMPERATURE = %#v (%T), want float64(0.7)", snap["LLM_TEMPERATURE"], snap["LLM_TEMPERATURE"])
+	}
+	if domains, ok := snap["SECURITY_IMAGE_DOMAINS"].([]string); !ok || len(domains) != 2 || domains[0] != "img.example.com" || domains[1] != "cdn.example.com" {
+		t.Fatalf("reloaded SECURITY_IMAGE_DOMAINS = %#v (%T)", snap["SECURITY_IMAGE_DOMAINS"], snap["SECURITY_IMAGE_DOMAINS"])
+	}
+	if ranges, ok := snap["IMAGE_PROXY_ALLOWED_PRIVATE_RANGES"].([]string); !ok || len(ranges) != 0 {
+		t.Fatalf("reloaded IMAGE_PROXY_ALLOWED_PRIVATE_RANGES = %#v (%T), want empty []string", snap["IMAGE_PROXY_ALLOWED_PRIVATE_RANGES"], snap["IMAGE_PROXY_ALLOWED_PRIVATE_RANGES"])
+	}
+	if snap["SUBSCRIBE_MODE"] != "spider" {
+		t.Fatalf("reloaded SUBSCRIBE_MODE = %#v, want spider", snap["SUBSCRIBE_MODE"])
+	}
+	if snap["MOVIEPILOT_AUTO_UPDATE"] != "release" {
+		t.Fatalf("reloaded MOVIEPILOT_AUTO_UPDATE = %#v, want release", snap["MOVIEPILOT_AUTO_UPDATE"])
+	}
+}

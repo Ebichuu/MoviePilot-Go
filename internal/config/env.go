@@ -41,6 +41,82 @@ var protectedEnvKeys = map[string]struct{}{
 	"MOVIEPILOT_REDIS_URL":          {},
 }
 
+// envBoolKeys 声明前端开关控件（VSwitch / VCheckbox）消费的布尔型系统环境配置项。
+// 从 app.env 重新加载或经由 API 更新时必须保持 Go bool 类型，避免返回字符串 "false"
+// 被前端 JS 误判为 truthy true。注意：MOVIEPILOT_AUTO_UPDATE 取值为 "release"/"dev"/"false"，不可列入此处。
+var envBoolKeys = map[string]struct{}{
+	"SITE_MESSAGE":                        {},
+	"AUXILIARY_AUTH_ENABLE":               {},
+	"COOKIECLOUD_ENABLE_LOCAL":            {},
+	"SUBSCRIBE_SEARCH":                    {},
+	"LOCAL_EXISTS_SEARCH":                 {},
+	"SEARCH_MULTIPLE_NAME":                {},
+	"DOWNLOAD_SUBTITLE":                   {},
+	"GLOBAL_IMAGE_CACHE":                  {},
+	"SUBSCRIBE_STATISTIC_SHARE":           {},
+	"PLUGIN_STATISTIC_SHARE":              {},
+	"USAGE_STATISTIC_SHARE":               {},
+	"WORKFLOW_STATISTIC_SHARE":            {},
+	"BIG_MEMORY_MODE":                     {},
+	"DB_WAL_ENABLE":                       {},
+	"AUTO_UPDATE_RESOURCE":                {},
+	"DATA_CLEANUP_ENABLE":                 {},
+	"RECOGNIZE_PLUGIN_FIRST":              {},
+	"MEDIA_RECOGNIZE_SHARE":               {},
+	"SCRAP_FOLLOW_TMDB":                   {},
+	"FANART_ENABLE":                       {},
+	"TMDB_SCRAP_ORIGINAL_IMAGE":           {},
+	"DOH_ENABLE":                          {},
+	"DEBUG":                               {},
+	"PLUGIN_AUTO_RELOAD":                  {},
+	"RUST_ACCEL":                          {},
+	"ENCODING_DETECTION_PERFORMANCE_MODE": {},
+	"AI_AGENT_ENABLE":                     {},
+	"AI_AGENT_GLOBAL":                     {},
+	"AI_AGENT_HIDE_ENTRY":                 {},
+	"AI_AGENT_VERBOSE":                    {},
+	"AI_AGENT_RETRY_TRANSFER":             {},
+	"AI_RECOMMEND_ENABLED":                {},
+	"LLM_SUPPORT_IMAGE_INPUT":             {},
+	"LLM_SUPPORT_AUDIO_INPUT":             {},
+	"LLM_SUPPORT_AUDIO_OUTPUT":            {},
+	"LLM_USE_PROXY":                       {},
+	"AUDIO_OUTPUT_INCLUDE_TEXT":           {},
+	"LLM_DISABLE_THINKING":                {},
+	"ALLOW_PRIVATE_SITE_HOSTS":            {},
+	"ADVANCED_MODE":                       {},
+}
+
+// envIntKeys 声明前端 VSelect / VTextField(number) 消费的整型系统环境配置项。
+var envIntKeys = map[string]struct{}{
+	"SUBSCRIBE_RSS_INTERVAL":             {},
+	"SUBSCRIBE_SEARCH_INTERVAL":          {},
+	"COOKIECLOUD_INTERVAL":               {},
+	"SITEDATA_REFRESH_INTERVAL":          {},
+	"SEARCH_RESOURCE_PAGES":              {},
+	"AI_AGENT_JOB_INTERVAL":              {},
+	"LLM_MAX_CONTEXT_TOKENS":             {},
+	"AI_RECOMMEND_MAX_ITEMS":             {},
+	"DATA_CLEANUP_MESSAGE_DAYS":          {},
+	"DATA_CLEANUP_DOWNLOAD_HISTORY_DAYS": {},
+	"DATA_CLEANUP_SITE_USERDATA_DAYS":    {},
+	"DATA_CLEANUP_TRANSFER_HISTORY_DAYS": {},
+	"META_CACHE_EXPIRE":                  {},
+	"TRANSFER_THREADS":                   {},
+	"MEDIASERVER_SYNC_INTERVAL":          {},
+}
+
+// envFloatKeys 声明浮点型系统环境配置项。
+var envFloatKeys = map[string]struct{}{
+	"LLM_TEMPERATURE": {},
+}
+
+// envStringSliceKeys 声明前端数组型芯片列表（VCombobox / 域名与网段白名单）配置项。
+var envStringSliceKeys = map[string]struct{}{
+	"SECURITY_IMAGE_DOMAINS":             {},
+	"IMAGE_PROXY_ALLOWED_PRIVATE_RANGES": {},
+}
+
 // NewEnvironmentSettings 基于当前 Config 与 `CONFIG_DIR/app.env` 构建系统环境配置视图。
 func NewEnvironmentSettings(
 	cfg Config,
@@ -58,7 +134,7 @@ func NewEnvironmentSettings(
 			if _, blocked := protectedEnvKeys[key]; blocked {
 				continue
 			}
-			values[key] = raw
+			values[key] = parsePersistedEnvValue(key, raw)
 		}
 	}
 
@@ -66,13 +142,17 @@ func NewEnvironmentSettings(
 	if cfg.Location != nil && cfg.Location.String() != "" {
 		tz = cfg.Location.String()
 	}
-	rssMinutes := int(cfg.SubscribeRSSInterval / time.Minute)
+	rssMinutes := int64(cfg.SubscribeRSSInterval / time.Minute)
 	if rssMinutes <= 0 {
-		rssMinutes = int(defaultSubscribeRSS / time.Minute)
+		rssMinutes = int64(defaultSubscribeRSS / time.Minute)
 	}
 	tmdbDomain := strings.TrimSpace(cfg.TMDBImageDomain)
 	if tmdbDomain == "" {
 		tmdbDomain = defaultTMDBImageDomain
+	}
+	superuser := strings.TrimSpace(cfg.BootstrapUsername)
+	if superuser == "" {
+		superuser = defaultBootstrapUsername
 	}
 
 	values["APP_DOMAIN"] = cfg.AppDomain
@@ -80,7 +160,47 @@ func NewEnvironmentSettings(
 	values["TMDB_IMAGE_DOMAIN"] = tmdbDomain
 	values["SUBSCRIBE_RSS_INTERVAL"] = rssMinutes
 	values["SITE_MESSAGE"] = cfg.SiteMessage
+	values["AUXILIARY_AUTH_ENABLE"] = cfg.AuxiliaryAuthEnable
+	values["COOKIECLOUD_ENABLE_LOCAL"] = cfg.CookieCloudEnableLocal
 	values["TZ"] = tz
+	if _, hasSuperuser := values["SUPERUSER"]; !hasSuperuser || strings.TrimSpace(formatEnvString(values["SUPERUSER"])) == "" {
+		values["SUPERUSER"] = superuser
+	}
+	if _, hasDBType := values["DB_TYPE"]; !hasDBType || strings.TrimSpace(formatEnvString(values["DB_TYPE"])) == "" {
+		values["DB_TYPE"] = "postgresql"
+	}
+	if _, hasSubMode := values["SUBSCRIBE_MODE"]; !hasSubMode || strings.TrimSpace(formatEnvString(values["SUBSCRIBE_MODE"])) == "" {
+		values["SUBSCRIBE_MODE"] = "spider"
+	}
+	if cfg.AuthSite != "" {
+		values["AUTH_SITE"] = cfg.AuthSite
+	}
+	if _, hasAPIToken := values["API_TOKEN"]; !hasAPIToken && strings.TrimSpace(cfg.APIToken) != "" {
+		values["API_TOKEN"] = strings.TrimSpace(cfg.APIToken)
+	}
+	if _, hasTMDBKey := values["TMDB_API_KEY"]; !hasTMDBKey && strings.TrimSpace(cfg.TMDBToken) != "" {
+		values["TMDB_API_KEY"] = strings.TrimSpace(cfg.TMDBToken)
+	}
+	if _, hasFanart := values["FANART_ENABLE"]; !hasFanart {
+		values["FANART_ENABLE"] = cfg.FanartEnable
+	}
+	if _, hasAllowPrivate := values["ALLOW_PRIVATE_SITE_HOSTS"]; !hasAllowPrivate {
+		values["ALLOW_PRIVATE_SITE_HOSTS"] = cfg.AllowPrivateSiteHosts
+	}
+	if _, hasPersistedWallpaper := values["WALLPAPER"]; !hasPersistedWallpaper {
+		wp := strings.TrimSpace(cfg.Wallpaper)
+		if wp == "" {
+			wp = "tmdb"
+		}
+		values["WALLPAPER"] = wp
+	} else if envWP, ok := os.LookupEnv("WALLPAPER"); ok && strings.TrimSpace(envWP) != "" {
+		values["WALLPAPER"] = strings.TrimSpace(envWP)
+	} else if envWP, ok := os.LookupEnv("MOVIEPILOT_WALLPAPER"); ok && strings.TrimSpace(envWP) != "" {
+		values["WALLPAPER"] = strings.TrimSpace(envWP)
+	}
+	if _, hasPersistedCustomWP := values["CUSTOMIZE_WALLPAPER_API_URL"]; !hasPersistedCustomWP && cfg.CustomizeWallpaperAPIURL != "" {
+		values["CUSTOMIZE_WALLPAPER_API_URL"] = cfg.CustomizeWallpaperAPIURL
+	}
 	if cfg.MovieRenameFormat != "" {
 		values["MOVIE_RENAME_FORMAT"] = cfg.MovieRenameFormat
 	}
@@ -89,9 +209,40 @@ func NewEnvironmentSettings(
 	}
 	if cfg.CookieCloudHost != "" {
 		values["COOKIECLOUD_HOST"] = cfg.CookieCloudHost
+	} else if _, hasHost := values["COOKIECLOUD_HOST"]; !hasHost {
+		values["COOKIECLOUD_HOST"] = defaultCookieCloudHost
 	}
-	if cfg.CookieCloudEnableLocal {
-		values["COOKIECLOUD_ENABLE_LOCAL"] = true
+	if _, hasCCKey := values["COOKIECLOUD_KEY"]; !hasCCKey && cfg.CookieCloudKey != "" {
+		values["COOKIECLOUD_KEY"] = cfg.CookieCloudKey
+	}
+	if _, hasCCInterval := values["COOKIECLOUD_INTERVAL"]; !hasCCInterval {
+		if cfg.CookieCloudInterval > 0 {
+			values["COOKIECLOUD_INTERVAL"] = int64(cfg.CookieCloudInterval / time.Minute)
+		} else {
+			values["COOKIECLOUD_INTERVAL"] = int64(defaultCookieCloudInterval / time.Minute)
+		}
+	}
+	for k, defVal := range map[string]any{
+		"SUBSCRIBE_SEARCH":          false,
+		"SUBSCRIBE_SEARCH_INTERVAL": int64(24),
+		"LOCAL_EXISTS_SEARCH":       false,
+		"SEARCH_MULTIPLE_NAME":      false,
+		"DOWNLOAD_SUBTITLE":         false,
+		"TORRENT_TAG":               "MOVIEPILOT",
+		"SCRAP_SOURCE":              "themoviedb",
+		"SCRAP_FOLLOW_TMDB":         true,
+		"SITEDATA_REFRESH_INTERVAL": int64(6),
+		"SEARCH_RESOURCE_PAGES":     int64(1),
+		"GLOBAL_IMAGE_CACHE":        false,
+	} {
+		if _, exists := values[k]; !exists {
+			values[k] = defVal
+		}
+	}
+	for sliceKey := range envStringSliceKeys {
+		if _, exists := values[sliceKey]; !exists {
+			values[sliceKey] = []string{}
+		}
 	}
 
 	return &EnvironmentSettings{
@@ -114,9 +265,18 @@ func (s *EnvironmentSettings) Snapshot() map[string]any {
 		if _, blocked := protectedEnvKeys[key]; blocked {
 			continue
 		}
-		out[key] = value
+		out[key] = cloneEnvValue(value)
 	}
 	return out
+}
+
+func cloneEnvValue(value any) any {
+	if slice, ok := value.([]string); ok {
+		cloned := make([]string, len(slice))
+		copy(cloned, slice)
+		return cloned
+	}
+	return value
 }
 
 // SiteMessagesEnabled 返回当前是否启用了站点消息抓取。
@@ -193,7 +353,7 @@ func (s *EnvironmentSettings) Update(ctx context.Context, env map[string]any) (m
 
 	staged := make(map[string]any, len(s.values))
 	for k, v := range s.values {
-		staged[k] = v
+		staged[k] = cloneEnvValue(v)
 	}
 
 	var pendingRSSInterval *time.Duration
@@ -275,8 +435,223 @@ func validEnvKey(key string) bool {
 	return true
 }
 
-func normalizeEnvValue(key string, raw any) (any, bool, string) {
+func parsePersistedEnvValue(key, raw string) any {
+	trimmed := strings.TrimSpace(raw)
+	if _, isBool := envBoolKeys[key]; isBool {
+		if parsed, err := strconv.ParseBool(strings.ToLower(trimmed)); err == nil {
+			return parsed
+		}
+		return false
+	}
+	if _, isInt := envIntKeys[key]; isInt {
+		if parsed, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+			return parsed
+		}
+		if key == "SUBSCRIBE_RSS_INTERVAL" {
+			if dur, err := parseRSSInterval(trimmed); err == nil {
+				return int64(dur / time.Minute)
+			}
+		}
+		return int64(0)
+	}
+	if _, isFloat := envFloatKeys[key]; isFloat {
+		if parsed, err := strconv.ParseFloat(trimmed, 64); err == nil {
+			return parsed
+		}
+		return float64(0)
+	}
+	if _, isSlice := envStringSliceKeys[key]; isSlice {
+		if slice, ok, _ := normalizeStringSliceEnvValue(key, trimmed); ok {
+			return slice
+		}
+		return []string{}
+	}
+	if key == "SUBSCRIBE_MODE" && (trimmed == "" || strings.EqualFold(trimmed, "auto")) {
+		return "spider"
+	}
+	return trimmed
+}
+
+func normalizeStringSliceEnvValue(key string, raw any) ([]string, bool, string) {
 	if raw == nil {
+		return []string{}, true, ""
+	}
+	sanitizeItems := func(items []string) ([]string, bool, string) {
+		out := make([]string, 0, len(items))
+		for _, item := range items {
+			if strings.ContainsAny(item, "\x00\r\n") {
+				return nil, false, fmt.Sprintf("配置项 %s 包含非法控制字符", key)
+			}
+			if s := strings.TrimSpace(item); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out, true, ""
+	}
+	switch v := raw.(type) {
+	case []string:
+		return sanitizeItems(v)
+	case []any:
+		items := make([]string, 0, len(v))
+		for _, elem := range v {
+			if elem == nil {
+				continue
+			}
+			str, ok := elem.(string)
+			if !ok {
+				return nil, false, fmt.Sprintf("配置项 %s 元素必须为字符串", key)
+			}
+			items = append(items, str)
+		}
+		return sanitizeItems(items)
+	case string:
+		if strings.ContainsAny(v, "\x00\r\n") {
+			return nil, false, fmt.Sprintf("配置项 %s 包含非法控制字符", key)
+		}
+		s := strings.TrimSpace(v)
+		if s == "" || s == "[]" {
+			return []string{}, true, ""
+		}
+		if strings.HasPrefix(s, "[") {
+			var decoded []string
+			if err := json.Unmarshal([]byte(s), &decoded); err != nil {
+				return nil, false, fmt.Sprintf("配置项 %s 格式无效", key)
+			}
+			return sanitizeItems(decoded)
+		}
+		return sanitizeItems(strings.Split(s, ","))
+	default:
+		return nil, false, fmt.Sprintf("配置项 %s 格式无效", key)
+	}
+}
+
+func normalizeEnvValue(key string, raw any) (any, bool, string) {
+	if _, isSlice := envStringSliceKeys[key]; isSlice {
+		return normalizeStringSliceEnvValue(key, raw)
+	}
+	if _, isBool := envBoolKeys[key]; isBool {
+		if raw == nil {
+			return false, true, ""
+		}
+		switch v := raw.(type) {
+		case bool:
+			return v, true, ""
+		case string:
+			if strings.ContainsAny(v, "\x00\r\n") {
+				return nil, false, fmt.Sprintf("配置项 %s 包含非法控制字符", key)
+			}
+			s := strings.TrimSpace(v)
+			if s == "" {
+				return false, true, ""
+			}
+			if parsed, err := strconv.ParseBool(strings.ToLower(s)); err == nil {
+				return parsed, true, ""
+			}
+			return nil, false, key + " 必须为布尔值"
+		case json.Number:
+			if parsed, err := strconv.ParseBool(v.String()); err == nil {
+				return parsed, true, ""
+			}
+			return nil, false, key + " 必须为布尔值"
+		case int:
+			if v == 0 || v == 1 {
+				return v == 1, true, ""
+			}
+			return nil, false, key + " 必须为布尔值"
+		case int64:
+			if v == 0 || v == 1 {
+				return v == 1, true, ""
+			}
+			return nil, false, key + " 必须为布尔值"
+		case float64:
+			if v == 0 || v == 1 {
+				return v == 1, true, ""
+			}
+			return nil, false, key + " 必须为布尔值"
+		default:
+			return nil, false, key + " 必须为布尔值"
+		}
+	}
+	if _, isInt := envIntKeys[key]; isInt {
+		if raw == nil {
+			return int64(0), true, ""
+		}
+		switch v := raw.(type) {
+		case int:
+			return int64(v), true, ""
+		case int64:
+			return v, true, ""
+		case float64:
+			if v == float64(int64(v)) {
+				return int64(v), true, ""
+			}
+			return nil, false, key + " 必须为整数"
+		case json.Number:
+			if i, err := v.Int64(); err == nil {
+				return i, true, ""
+			}
+			if f, err := v.Float64(); err == nil && f == float64(int64(f)) {
+				return int64(f), true, ""
+			}
+			return nil, false, key + " 必须为整数"
+		case string:
+			if strings.ContainsAny(v, "\x00\r\n") {
+				return nil, false, fmt.Sprintf("配置项 %s 包含非法控制字符", key)
+			}
+			s := strings.TrimSpace(v)
+			if s == "" {
+				return int64(0), true, ""
+			}
+			if i, err := strconv.ParseInt(s, 10, 64); err == nil {
+				return i, true, ""
+			}
+			if key == "SUBSCRIBE_RSS_INTERVAL" {
+				if dur, err := parseRSSInterval(s); err == nil {
+					return int64(dur / time.Minute), true, ""
+				}
+				return nil, false, "SUBSCRIBE_RSS_INTERVAL 无效"
+			}
+			return nil, false, key + " 必须为整数"
+		default:
+			return nil, false, key + " 必须为整数"
+		}
+	}
+	if _, isFloat := envFloatKeys[key]; isFloat {
+		if raw == nil {
+			return float64(0), true, ""
+		}
+		switch v := raw.(type) {
+		case float64:
+			return v, true, ""
+		case int:
+			return float64(v), true, ""
+		case int64:
+			return float64(v), true, ""
+		case json.Number:
+			if f, err := v.Float64(); err == nil {
+				return f, true, ""
+			}
+			return nil, false, key + " 必须为数值"
+		case string:
+			if strings.ContainsAny(v, "\x00\r\n") {
+				return nil, false, fmt.Sprintf("配置项 %s 包含非法控制字符", key)
+			}
+			s := strings.TrimSpace(v)
+			if s == "" {
+				return float64(0), true, ""
+			}
+			if f, err := strconv.ParseFloat(s, 64); err == nil {
+				return f, true, ""
+			}
+			return nil, false, key + " 必须为数值"
+		default:
+			return nil, false, key + " 必须为数值"
+		}
+	}
+	if raw == nil {
+		if key == "SUBSCRIBE_MODE" {
+			return "spider", true, ""
+		}
 		return "", true, ""
 	}
 	switch v := raw.(type) {
@@ -284,13 +659,11 @@ func normalizeEnvValue(key string, raw any) (any, bool, string) {
 		if strings.ContainsAny(v, "\x00\r\n") {
 			return nil, false, fmt.Sprintf("配置项 %s 包含非法控制字符", key)
 		}
-		if key == "SITE_MESSAGE" {
-			if parsed, err := strconv.ParseBool(strings.ToLower(strings.TrimSpace(v))); err == nil {
-				return parsed, true, ""
-			}
-			return nil, false, "SITE_MESSAGE 必须为布尔值"
+		s := strings.TrimSpace(v)
+		if key == "SUBSCRIBE_MODE" && (s == "" || strings.EqualFold(s, "auto")) {
+			return "spider", true, ""
 		}
-		return strings.TrimSpace(v), true, ""
+		return s, true, ""
 	case bool:
 		return v, true, ""
 	case json.Number:
@@ -361,6 +734,15 @@ func formatEnvString(value any) string {
 		return strconv.FormatFloat(v, 'f', -1, 64)
 	case json.Number:
 		return v.String()
+	case []string:
+		if len(v) == 0 {
+			return "[]"
+		}
+		encoded, err := json.Marshal(v)
+		if err != nil {
+			return "[]"
+		}
+		return string(encoded)
 	default:
 		return fmt.Sprint(v)
 	}

@@ -67,20 +67,20 @@ func TestMediaGroupsFromTMDBRaw(t *testing.T) {
 
 	recorder = httptest.NewRecorder()
 	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/media/group/seasons/g1", nil))
-	var detail map[string]any
-	if err := json.Unmarshal(recorder.Body.Bytes(), &detail); err != nil {
-		t.Fatalf("解析剧集组详情: %v", err)
+	var groupSeasons []map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &groupSeasons); err != nil {
+		t.Fatalf("解析剧集组季列表: %v; body=%s", err, recorder.Body.String())
 	}
-	if detail["id"] != "g1" || detail["name"] != "组一" {
-		t.Fatalf("剧集组详情 = %#v", detail)
+	if len(groupSeasons) != 1 || groupSeasons[0]["season_number"] != float64(1) || groupSeasons[0]["episode_count"] != float64(0) {
+		t.Fatalf("剧集组季列表 = %#v", groupSeasons)
 	}
 
-	// 上游失败 → [] / {}
+	// 上游失败 → []
 	for _, target := range []string{"/media/groups/999", "/media/group/seasons/unknown"} {
 		recorder = httptest.NewRecorder()
 		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, target, nil))
 		body := strings.TrimSpace(recorder.Body.String())
-		if body != "[]" && body != "{}" {
+		if body != "[]" {
 			t.Fatalf("%s = %s", target, body)
 		}
 	}
@@ -92,13 +92,13 @@ func TestMediaGroupsFromTMDBRaw(t *testing.T) {
 		t.Fatalf("results 类型不符 = %s", recorder.Body.String())
 	}
 
-	// 没有元数据源：[] / {}
+	// 没有元数据源：[]
 	emptyRouter := chi.NewRouter()
 	emptyRouter.Get("/media/groups/{tmdbid}", Dependencies{}.mediaGroups)
 	emptyRouter.Get("/media/group/seasons/{episode_group}", Dependencies{}.mediaGroupSeasons)
 	for target, want := range map[string]string{
 		"/media/groups/123":                  "[]",
-		"/media/group/seasons/episode_group": "{}",
+		"/media/group/seasons/episode_group": "[]",
 	} {
 		recorder = httptest.NewRecorder()
 		emptyRouter.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, target, nil))
@@ -139,18 +139,18 @@ func TestTMDBSeasonEndpointsProjectSeasonInfo(t *testing.T) {
 
 	recorder = httptest.NewRecorder()
 	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/tmdb/123/2", nil))
-	var season map[string]any
-	if err := json.Unmarshal(recorder.Body.Bytes(), &season); err != nil {
-		t.Fatalf("解析季详情: %v", err)
+	var episodes []map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &episodes); err != nil {
+		t.Fatalf("解析季剧集列表: %v; body=%s", err, recorder.Body.String())
 	}
-	if season["season_number"] != float64(2) || season["episode_count"] != float64(10) {
-		t.Fatalf("季详情 = %#v", season)
+	if len(episodes) != 10 || episodes[0]["season_number"] != float64(2) || episodes[0]["episode_number"] != float64(1) {
+		t.Fatalf("季剧集列表 = %#v", episodes)
 	}
 
-	// 不存在的季 → {}
+	// 不存在的季 → []（避免前端 renderList 把对象属性遍历出 null 导致崩溃）
 	recorder = httptest.NewRecorder()
 	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/tmdb/123/9", nil))
-	if strings.TrimSpace(recorder.Body.String()) != "{}" {
+	if strings.TrimSpace(recorder.Body.String()) != "[]" {
 		t.Fatalf("未知季 = %s", recorder.Body.String())
 	}
 
@@ -163,7 +163,7 @@ func TestTMDBSeasonEndpointsProjectSeasonInfo(t *testing.T) {
 		}
 	}
 
-	// 没有元数据源 → [] / {}
+	// 没有元数据源 → []
 	emptyRouter := chi.NewRouter()
 	emptyRouter.Get("/tmdb/seasons/{tmdbid}", Dependencies{}.tmdbSeasons)
 	emptyRouter.Get("/tmdb/{tmdbid}/{season}", Dependencies{}.tmdbSeasonDetail)
@@ -174,8 +174,51 @@ func TestTMDBSeasonEndpointsProjectSeasonInfo(t *testing.T) {
 	}
 	recorder = httptest.NewRecorder()
 	emptyRouter.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/tmdb/123/1", nil))
-	if strings.TrimSpace(recorder.Body.String()) != "{}" {
+	if strings.TrimSpace(recorder.Body.String()) != "[]" {
 		t.Fatalf("无元数据季详情 = %s", recorder.Body.String())
+	}
+}
+
+func TestTMDBSeasonDetailFromTMDBRawAndEpisodeGroup(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/3/tv/123/season/1":
+			_, _ = w.Write([]byte(`{"season_number":1,"episodes":[
+				{"episode_number":1,"season_number":1,"name":"首播集","air_date":"2024-01-01","overview":"简介","still_path":"/ep1.jpg","vote_average":8.5}
+			]}`))
+		case "/3/tv/episode_group/eg1":
+			_, _ = w.Write([]byte(`{"id":"eg1","groups":[
+				{"order":1,"episodes":[{"order":0,"name":"剧集组第1集","air_date":"2024-01-02","still_path":"/eg1.jpg"}]}
+			]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	deps := tmdbCoordinatorDeps(t, server.URL)
+	router := chi.NewRouter()
+	router.Get("/tmdb/{tmdbid}/{season}", deps.tmdbSeasonDetail)
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/tmdb/123/1", nil))
+	var eps []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &eps); err != nil {
+		t.Fatalf("decode season episodes: %v (%s)", err, rec.Body.String())
+	}
+	if len(eps) != 1 || eps[0]["name"] != "首播集" || eps[0]["still_path"] != "/ep1.jpg" || eps[0]["episode_number"] != float64(1) {
+		t.Fatalf("unexpected season episodes: %#v", eps)
+	}
+
+	egRec := httptest.NewRecorder()
+	router.ServeHTTP(egRec, httptest.NewRequest(http.MethodGet, "/tmdb/123/1?episode_group=eg1", nil))
+	var egEps []map[string]any
+	if err := json.Unmarshal(egRec.Body.Bytes(), &egEps); err != nil {
+		t.Fatalf("decode episode_group episodes: %v (%s)", err, egRec.Body.String())
+	}
+	if len(egEps) != 1 || egEps[0]["name"] != "剧集组第1集" || egEps[0]["episode_number"] != float64(1) || egEps[0]["still_path"] != "/eg1.jpg" {
+		t.Fatalf("unexpected episode_group episodes: %#v", egEps)
 	}
 }
 
@@ -203,5 +246,77 @@ func TestTMDBCompatibilityCacheEndpoints(t *testing.T) {
 		if !decoded.Success {
 			t.Fatalf("缓存清理 = %s", recorder.Body.String())
 		}
+	}
+}
+
+func TestTMDBCacheLiveListDeleteAndClearRoutes(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/3/search/multi":
+			_, _ = w.Write([]byte(`{"results":[{"id":693134,"media_type":"movie","title":"沙丘2","release_date":"2024-02-27","poster_path":"/dune2.jpg"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	client, err := metadata.NewHTTPClient(2, 5*time.Second, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.CloseIdleConnections)
+	coord, err := metadata.NewCoordinator(
+		[]metadata.Provider{metadata.NewTMDB(client, server.URL, "eyJhbGciOiJIUzI1NiJ9.test.sig")},
+		metadata.Options{
+			Cache:          metadata.NewMemoryCache(32),
+			CacheTTL:       time.Hour,
+			RequestTimeout: 5 * time.Second,
+			MaxResults:     10,
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := coord.Recognize(httptest.NewRequest(http.MethodGet, "/", nil).Context(), metadata.Query{
+		Keyword: "沙丘2", Type: "movie", Year: 2024,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	deps := Dependencies{Metadata: coord}
+	router := chi.NewRouter()
+	router.Get("/tmdb/cache", deps.tmdbCache)
+	router.Delete("/tmdb/cache", deps.tmdbCacheClear)
+	router.Delete("/tmdb/cache/*", deps.tmdbCacheDelete)
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/tmdb/cache", nil))
+	var listResp struct {
+		Success bool                       `json:"success"`
+		Data    metadata.TMDBCacheSnapshot `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode /tmdb/cache: %v (%s)", err, rec.Body.String())
+	}
+	if !listResp.Success || listResp.Data.Count != 1 || listResp.Data.Recognized != 1 || listResp.Data.Data[0].TMDBID != 693134 {
+		t.Fatalf("unexpected /tmdb/cache payload: %+v", listResp)
+	}
+
+	// 按前端 encodeURIComponent(key) 删除单条包含中文、方括号、空格与括号的缓存键。
+	encodedKey := "%5B%E7%94%B5%E5%BD%B1%5D%20%E6%B2%99%E4%B8%982%20(2024)"
+	delRec := httptest.NewRecorder()
+	router.ServeHTTP(delRec, httptest.NewRequest(http.MethodDelete, "/tmdb/cache/"+encodedKey, nil))
+	if !decodeResponseBody(t, delRec.Body.Bytes()).Success {
+		t.Fatalf("delete single cache key failed: %s", delRec.Body.String())
+	}
+
+	recAfter := httptest.NewRecorder()
+	router.ServeHTTP(recAfter, httptest.NewRequest(http.MethodGet, "/tmdb/cache", nil))
+	if err := json.Unmarshal(recAfter.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if listResp.Data.Count != 0 {
+		t.Fatalf("expected 0 entries after single delete, got %+v", listResp.Data)
 	}
 }

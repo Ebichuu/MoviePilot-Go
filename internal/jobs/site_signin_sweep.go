@@ -55,8 +55,9 @@ func (SiteSigninSweepArgs) Kind() string { return siteSigninSweepKind }
 type siteSigninSweepWorker struct {
 	river.WorkerDefaults[SiteSigninSweepArgs]
 
-	handler SiteSigninHandler
-	logger  *slog.Logger
+	handler  SiteSigninHandler
+	logger   *slog.Logger
+	progress *progressTracker
 }
 
 // Work 跑一轮签到。单个站点失败不影响其他站点，整轮只在通道级错误时返回 error。
@@ -64,11 +65,15 @@ func (w *siteSigninSweepWorker) Work(ctx context.Context, _ *river.Job[SiteSigni
 	if w.handler == nil {
 		return nil
 	}
-	report, err := w.handler.SigninEnabledSites(ctx)
+	w.progress.begin("site_signin", 15, "正在执行站点自动签到...")
+	workCtx := withTrackerProgress(ctx, w.progress, "site_signin")
+	report, err := w.handler.SigninEnabledSites(workCtx)
 	if err != nil {
+		w.progress.finish("site_signin", "站点自动签到执行失败")
 		w.log().Warn("站点签到失败", "err", err)
 		return err
 	}
+	w.progress.finish("site_signin", fmt.Sprintf("站点签到完成（成功 %d，跳过 %d，失败 %d）", report.Signed, report.Skipped, report.Failed))
 	w.log().Info("站点签到完成",
 		"signed", report.Signed, "skipped", report.Skipped, "failed", report.Failed)
 	for _, item := range report.Items {
@@ -89,10 +94,14 @@ func (w *siteSigninSweepWorker) log() *slog.Logger {
 
 // registerSiteSigninSweepWorker 注册签到 worker；handler 为 nil 时不启用。
 func registerSiteSigninSweepWorker(workers *river.Workers, handler SiteSigninHandler, logger *slog.Logger) (bool, error) {
+	return registerSiteSigninSweepWorkerWithProgress(workers, handler, logger, nil)
+}
+
+func registerSiteSigninSweepWorkerWithProgress(workers *river.Workers, handler SiteSigninHandler, logger *slog.Logger, progress *progressTracker) (bool, error) {
 	if handler == nil {
 		return false, nil
 	}
-	river.AddWorker(workers, &siteSigninSweepWorker{handler: handler, logger: logger})
+	river.AddWorker(workers, &siteSigninSweepWorker{handler: handler, logger: logger, progress: progress})
 	return true, nil
 }
 
@@ -173,5 +182,6 @@ func (m *Manager) EnqueueSiteSigninSweep(ctx context.Context) error {
 		}
 		return ErrSiteSigninSweepExecution
 	}
+	m.progress.markTriggered("site_signin", "正在准备执行站点自动签到...")
 	return nil
 }

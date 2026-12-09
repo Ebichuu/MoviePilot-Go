@@ -461,4 +461,28 @@ func TestStorageAuthBranches(t *testing.T) {
 	if !strings.Contains(recorder.Body.String(), `"success":true`) {
 		t.Fatalf("重置成功 = %s", recorder.Body.String())
 	}
+
+	// 未配置云盘/未接入存储的 usage 与 transtype 应优雅降级为 200 零值而非 500，
+	// 且带持久化存储时 alistgo / custom 存储支持保存与重置配置。
+	recorder = httptest.NewRecorder()
+	Dependencies{Storage: &storageFake{usageErr: storage.ErrOperationFailed}}.
+		storageUsage(recorder, storageNameRequest(http.MethodGet, "/x", "alipan", ""))
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"total":0`) {
+		t.Fatalf("未配置存储 usage 应降级为 200 零容量，实际 code=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+
+	recorder = httptest.NewRecorder()
+	Dependencies{Storage: &storageFake{transTypeErr: storage.ErrUnsupportedStorage}}.
+		storageTransType(recorder, storageNameRequest(http.MethodGet, "/x", "alistgo", ""))
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"copy":"复制"`) {
+		t.Fatalf("alistgo transtype = %d %s", recorder.Code, recorder.Body.String())
+	}
+
+	kv := &memorySettingsKV{}
+	recorder = httptest.NewRecorder()
+	Dependencies{Storage: &storageAuthFake{saveErr: storage.ErrUnsupportedStorage}, UserConfigs: kv}.
+		storageSave(recorder, storageNameRequest(http.MethodPost, "/x", "alistgo", `{"url":"http://alist:5244"}`))
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"success":true`) {
+		t.Fatalf("alistgo save with store = %d %s", recorder.Code, recorder.Body.String())
+	}
 }

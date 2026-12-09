@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
 )
@@ -65,6 +66,51 @@ func (d Dependencies) systemEnv(w http.ResponseWriter, _ *http.Request) {
 		}
 		info["TMDB_IMAGE_DOMAIN"] = domain
 	}
+	if su, ok := info["SUPERUSER"].(string); !ok || strings.TrimSpace(su) == "" {
+		superuser := strings.TrimSpace(d.Config.BootstrapUsername)
+		if superuser == "" {
+			superuser = "admin"
+		}
+		info["SUPERUSER"] = superuser
+	}
+	if cfgDir, ok := info["CONFIG_DIR"].(string); !ok || strings.TrimSpace(cfgDir) == "" {
+		dir := strings.TrimSpace(d.Config.ConfigDir)
+		if dir == "" {
+			dir = "config"
+		}
+		info["CONFIG_DIR"] = dir
+	}
+	if dbType, ok := info["DB_TYPE"].(string); !ok || strings.TrimSpace(dbType) == "" {
+		info["DB_TYPE"] = "postgresql"
+	}
+	if subMode, ok := info["SUBSCRIBE_MODE"].(string); !ok || strings.TrimSpace(subMode) == "" || strings.EqualFold(strings.TrimSpace(subMode), "auto") {
+		info["SUBSCRIBE_MODE"] = "spider"
+	}
+	for k, defVal := range map[string]any{
+		"COOKIECLOUD_ENABLE_LOCAL":  false,
+		"COOKIECLOUD_INTERVAL":      int64(1440),
+		"SUBSCRIBE_SEARCH":          false,
+		"SUBSCRIBE_SEARCH_INTERVAL": int64(24),
+		"LOCAL_EXISTS_SEARCH":       false,
+		"SEARCH_MULTIPLE_NAME":      false,
+		"DOWNLOAD_SUBTITLE":         false,
+		"TORRENT_TAG":               "MOVIEPILOT",
+		"SCRAP_SOURCE":              "themoviedb",
+		"SCRAP_FOLLOW_TMDB":         true,
+		"SITEDATA_REFRESH_INTERVAL": int64(6),
+		"SEARCH_RESOURCE_PAGES":     int64(1),
+		"GLOBAL_IMAGE_CACHE":        false,
+	} {
+		if v, exists := info[k]; !exists || v == nil {
+			info[k] = defVal
+		}
+	}
+	if _, exists := info["SECURITY_IMAGE_DOMAINS"]; !exists {
+		info["SECURITY_IMAGE_DOMAINS"] = []string{}
+	}
+	if _, exists := info["IMAGE_PROXY_ALLOWED_PRIVATE_RANGES"]; !exists {
+		info["IMAGE_PROXY_ALLOWED_PRIVATE_RANGES"] = []string{}
+	}
 	writeSuccess(w, info)
 }
 
@@ -88,7 +134,70 @@ func (d Dependencies) setSystemEnv(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "更新系统配置失败")
 		return
 	}
+	d.syncSystemEnvRuntime(r.Context(), env, results)
 	writeSystemEnvUpdateResponse(w, results)
+}
+
+func (d Dependencies) syncSystemEnvRuntime(
+	ctx context.Context,
+	env map[string]any,
+	results map[string]config.EnvironmentUpdateResult,
+) {
+	if len(env) == 0 {
+		return
+	}
+	snap := d.EnvironmentSettings.Snapshot()
+	if settingStore := d.userConfigStore(); settingStore != nil {
+		for _, key := range []string{
+			"TMDB_API_KEY",
+			"TMDB_API_DOMAIN",
+			"TMDB_LOCALE",
+			"PROXY_HOST",
+			"GLOBAL_IMAGE_CACHE",
+			"ADVANCED_MODE",
+		} {
+			if _, submitted := env[key]; !submitted {
+				continue
+			}
+			if res, hasRes := results[key]; hasRes && res.Failed {
+				continue
+			}
+			val, exists := snap[key]
+			if !exists {
+				val = env[key]
+			}
+			if err := settingStore.SetSetting(ctx, key, val, false); err != nil && d.Logger != nil {
+				d.Logger.Warn("同步系统环境设置到数据库失败", "key", key, "error", err)
+			}
+		}
+	}
+
+	if d.ReloadMetadata == nil {
+		return
+	}
+	needReload := false
+	for _, key := range []string{"TMDB_API_KEY", "TMDB_API_DOMAIN", "TMDB_LOCALE", "PROXY_HOST"} {
+		if _, submitted := env[key]; !submitted {
+			continue
+		}
+		if res, hasRes := results[key]; hasRes && res.Failed {
+			continue
+		}
+		needReload = true
+		break
+	}
+	if needReload {
+		reloadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		err := d.ReloadMetadata(reloadCtx)
+		cancel()
+		if d.Logger != nil {
+			if err != nil {
+				d.Logger.Warn("系统环境设置已保存，但媒体源热加载失败", "error", err)
+			} else {
+				d.Logger.Info("系统环境媒体源设置已热加载")
+			}
+		}
+	}
 }
 
 func cloneSystemEnvSnapshot(snapshot map[string]any) map[string]any {

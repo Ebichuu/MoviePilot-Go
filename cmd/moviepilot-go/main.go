@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -55,9 +56,31 @@ func main() {
 		}
 	}
 
-	logger.Info("启动 MoviePilot Go", "version", version.String())
-	if err := app.Run(ctx, cfg, logger); err != nil {
-		logger.Error("服务退出", "error", err)
-		os.Exit(1)
+	for {
+		logger.Info("启动 MoviePilot Go", "version", version.String())
+		err := app.Run(ctx, cfg, logger)
+		if errors.Is(err, app.ErrRestartRequested) && ctx.Err() == nil {
+			logger.Info("服务已优雅排空停止，正在重新加载配置并重启")
+			if reloaded, loadErr := config.Load(); loadErr != nil {
+				logger.Warn("重新加载配置失败，沿用上一轮有效配置继续启动", "error", loadErr)
+			} else {
+				// 开发环境未显式配置密钥时保留进程内临时密钥，避免页面点击优雅重启后当前登录态立即失效。
+				if reloaded.Environment == "development" {
+					if os.Getenv("MOVIEPILOT_JWT_SECRET") == "" {
+						reloaded.JWTSecret = cfg.JWTSecret
+					}
+					if os.Getenv("MOVIEPILOT_RESOURCE_SECRET") == "" {
+						reloaded.ResourceSecret = cfg.ResourceSecret
+					}
+				}
+				cfg = reloaded
+			}
+			continue
+		}
+		if err != nil {
+			logger.Error("服务退出", "error", err)
+			os.Exit(1)
+		}
+		break
 	}
 }

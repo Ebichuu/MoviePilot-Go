@@ -23,7 +23,13 @@ type siteSigner interface {
 	SignIn(ctx context.Context, username, password string) (string, error)
 }
 
-// CookieUpdater 实现 V2 `SiteChain.update_cookie`：用调用方给出的用户名密码登录站点，
+type siteCodeSigner interface {
+	SignInWithCode(ctx context.Context, username, password, code string) (string, error)
+}
+
+const signinBootstrapCookie = "__mp_signin_bootstrap__=1"
+
+// CookieUpdater 实现 V2 `SiteChain.update_cookie`：用调用方给出的用户名密码（及可选两步验证码）登录站点，
 // 把站点下发的 Cookie 写回站点配置，供后续搜索/取种使用。
 type CookieUpdater struct {
 	store SiteCookieUpdateStore
@@ -51,15 +57,19 @@ func (u *CookieUpdater) UpdateSiteCookie(
 	if err != nil {
 		return false, "", err
 	}
-	adapter, err := u.build(site)
+	buildSite := siteWithSigninBootstrapCookie(site)
+	adapter, err := u.build(buildSite)
 	if err != nil {
 		return false, err.Error(), nil
 	}
-	signer, ok := adapter.(siteSigner)
-	if !ok {
+	var cookie string
+	if codeSigner, ok := adapter.(siteCodeSigner); ok {
+		cookie, err = codeSigner.SignInWithCode(ctx, username, password, code)
+	} else if signer, ok := adapter.(siteSigner); ok {
+		cookie, err = signer.SignIn(ctx, username, password)
+	} else {
 		return false, "该站点适配器不支持登录，请手动更新 Cookie", nil
 	}
-	cookie, err := signer.SignIn(ctx, username, password)
 	if err != nil {
 		return false, siteSignInMessage(err), nil
 	}
@@ -71,6 +81,22 @@ func (u *CookieUpdater) UpdateSiteCookie(
 		return false, "", err
 	}
 	return true, "站点 Cookie 更新成功", nil
+}
+
+// siteWithSigninBootstrapCookie 为尚未填写初始 Cookie 的站点提供仅用于构建适配器的临时占位 Cookie，
+// 避免 NexusPHP / Haidan / TorrentLeech 等适配器在调用 SignIn 前因“未配置 Cookie”提前失败；该占位符不会落库。
+func siteWithSigninBootstrapCookie(site database.Site) database.Site {
+	cloned := site
+	cfg := make(map[string]any, len(site.Config)+1)
+	for k, v := range site.Config {
+		cfg[k] = v
+	}
+	rawCookie, _ := cfg["cookie"].(string)
+	if rawCookie == "" {
+		cfg["cookie"] = signinBootstrapCookie
+	}
+	cloned.Config = cfg
+	return cloned
 }
 
 // siteSignInMessage 把底层错误收敛成可直接展示的中文原因，不外泄内部细节。

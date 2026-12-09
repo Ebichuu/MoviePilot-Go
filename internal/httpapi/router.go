@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -63,6 +64,7 @@ type Dependencies struct {
 	ReloadMetadata              func(context.Context) error
 	Categories                  CategoryConfigService
 	SubscriptionHistory         SubscriptionHistoryStore
+	TransferHistory             TransferHistoryStore
 	DownloaderSettings          DownloaderSettingStore
 	DownloadSubmissions         DownloadSubmission
 	DownloadRequests            DownloadRequestStore
@@ -107,6 +109,10 @@ type Dependencies struct {
 	TransferTracker             *TransferTracker
 	Versions                    *VersionFetcher
 	PasskeyChallenges           *PasskeyChallengeStore
+	Wallpapers                  *WallpaperCache
+	SystemMessages              *SystemMessageHub
+	SiteAuth                    *SiteAuthVerifier
+	SSO                         *SSOService
 	// Plugins 是原生插件注册表；为 nil 表示本部署不启用插件体系，
 	// 此时插件路由返回空列表/明确失败，而不是 panic。
 	Plugins *pluginengine.Registry
@@ -116,6 +122,8 @@ type Dependencies struct {
 	SearchSubscriptionByID func(ctx context.Context, username string, id int64) error
 	// PublishEvent 将 HTTP 边界产生的业务事件广播到事件总线（驱动工作流与插件）。
 	PublishEvent func(eventType, username string, payload map[string]any)
+	// Restart 触发进程内优雅排空重启（HTTP 响应刷出后有序停止 HTTP/River/监控/连接池并重新加载启动）。
+	Restart func() error
 }
 
 // ScheduleInfo 对应 V2 `schemas.ScheduleInfo`（仪表盘后台服务列表项）。
@@ -157,6 +165,18 @@ func NewRouter(deps Dependencies) http.Handler {
 	}
 	if deps.PasskeyChallenges == nil {
 		deps.PasskeyChallenges = NewPasskeyChallengeStore()
+	}
+	if deps.Wallpapers == nil {
+		deps.Wallpapers = NewWallpaperCache()
+	}
+	if deps.SystemMessages == nil {
+		deps.SystemMessages = NewSystemMessageHub()
+	}
+	if deps.SiteAuth == nil {
+		deps.SiteAuth = NewSiteAuthVerifier()
+	}
+	if deps.SSO == nil {
+		deps.SSO = NewSSOService()
 	}
 	registerer := prometheus.NewRegistry()
 	registerer.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}))
@@ -205,9 +225,13 @@ func NewRouter(deps Dependencies) http.Handler {
 func (d Dependencies) v1Router() http.Handler {
 	router := chi.NewRouter()
 	router.Post("/login/access-token", d.login)
-	router.Get("/login/wallpaper", func(w http.ResponseWriter, _ *http.Request) { writeSuccess(w, nil) })
-	router.Get("/login/wallpapers", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, []string{}) })
-	router.Get("/auth/providers", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, []any{}) })
+	router.Get("/login/wallpaper", d.loginWallpaper)
+	router.Get("/login/wallpapers", d.loginWallpapersV1)
+	router.Get("/auth/providers", d.listAuthProvidersV1)
+	router.Post("/auth/exchange", d.authExchangeV1)
+	router.Get("/auth/sso/remoteEntry.js", d.ssoRemoteEntryJS)
+	router.Get("/auth/sso/{provider_id}/authorize", d.ssoAuthorize)
+	router.Get("/auth/sso/{provider_id}/callback", d.ssoCallback)
 	d.registerPublicCompatibility(router)
 	router.With(authenticateResource(d.Auth)).Get("/search/title/stream", d.searchTitleStream)
 	router.With(authenticateResource(d.Auth)).Get("/search/media/{mediaid}/stream", d.searchMediaStream)
@@ -243,9 +267,13 @@ func (d Dependencies) v2Router() http.Handler {
 		}
 		writeSuccess(w, token)
 	})
-	router.Get("/login/wallpaper", func(w http.ResponseWriter, _ *http.Request) { writeSuccess(w, nil) })
-	router.Get("/login/wallpapers", func(w http.ResponseWriter, _ *http.Request) { writeSuccess(w, []string{}) })
-	router.Get("/auth/providers", func(w http.ResponseWriter, _ *http.Request) { writeSuccess(w, []any{}) })
+	router.Get("/login/wallpaper", d.loginWallpaper)
+	router.Get("/login/wallpapers", d.loginWallpapersV2)
+	router.Get("/auth/providers", d.listAuthProvidersV2)
+	router.Post("/auth/exchange", d.authExchangeV2)
+	router.Get("/auth/sso/remoteEntry.js", d.ssoRemoteEntryJS)
+	router.Get("/auth/sso/{provider_id}/authorize", d.ssoAuthorize)
+	router.Get("/auth/sso/{provider_id}/callback", d.ssoCallback)
 	d.registerPublicCompatibility(router)
 	router.With(authenticateResource(d.Auth)).Get("/search/title/stream", d.searchTitleStream)
 	router.With(authenticateResource(d.Auth)).Get("/search/media/{mediaid}/stream", d.searchMediaStream)
@@ -261,28 +289,37 @@ func (d Dependencies) v2Router() http.Handler {
 func (d Dependencies) registerProtected(router chi.Router) {
 	d.registerProtectedCompatibility(router)
 	router.Get("/user/current", d.currentUser)
-	router.With(d.requireAdmin).Get("/user/", d.listUsers)
-	router.With(d.requireAdmin).Post("/user/", d.createUser)
-	router.With(d.requireAdmin).Put("/user/", d.updateUser)
+	router.With(d.requireAdmin).Get("/user", d.listUsersV2)
+	router.With(d.requireAdmin).Get("/user/", d.listUsersV2)
+	router.With(d.requireAdmin).Post("/user", d.createUserV2)
+	router.With(d.requireAdmin).Post("/user/", d.createUserV2)
+	router.Put("/user", d.updateUserV2)
+	router.Put("/user/", d.updateUserV2)
+	router.Put("/user/{username}", d.updateUserV2)
 	router.With(d.requireAdmin).Delete("/user/id/{user_id}", d.deleteUserByID)
 	router.With(d.requireAdmin).Delete("/user/name/{user_name}", d.deleteUserByName)
-	router.With(d.requireAdmin).Get("/user/{username}", d.getUser)
+	router.Get("/user/{username}", d.getUserV2)
 	router.Post("/user/avatar/{user_id}", d.uploadUserAvatar)
 	router.Get("/system/ping", func(w http.ResponseWriter, _ *http.Request) { writeSuccess(w, "pong") })
-	router.Get("/system/global", d.systemGlobal)
 	router.With(d.requireAdmin).Get("/system/doctor", d.systemDoctor)
 	router.With(d.requireAdmin).Get("/monitor/runtime", d.monitorRuntime)
 	commandRegistry := newCommandRegistry(d)
+	router.Get("/command", d.listCommands(commandRegistry))
+	router.Get("/command/", d.listCommands(commandRegistry))
 	router.Get("/command/list", d.listCommands(commandRegistry))
 	router.Post("/command", d.executeCommand(commandRegistry))
+	router.Post("/command/", d.executeCommand(commandRegistry))
 	router.Post("/command/{name}", d.executeCommandName(commandRegistry))
 	router.With(d.requireSystemEnvSuperuser).Get("/system/env", d.systemEnv)
 	router.With(d.requireSystemEnvSuperuser).Post("/system/env", d.setSystemEnv)
 	router.With(d.requireAdmin).Get("/system/setting/{key}", d.getSetting)
 	router.With(d.requireAdmin).Post("/system/setting/{key}", d.setSetting)
+	router.Get("/plugin", d.listPlugins)
 	router.Get("/plugin/", d.listPlugins)
 	router.Get("/plugin/installed", d.listInstalledPlugins)
 	mountWorkflowRoutes(router, d)
+	router.With(d.requireWorkflowManage).Get("/workflow", d.listWorkflows)
+	router.With(d.requireWorkflowManage).Post("/workflow", d.createWorkflow)
 	router.Get("/llm/models", func(w http.ResponseWriter, _ *http.Request) { writeSuccess(w, []any{}) })
 	router.Get("/llm/providers", func(w http.ResponseWriter, _ *http.Request) { writeSuccess(w, []any{}) })
 	router.Get("/download/clients", d.downloadClients)
@@ -368,6 +405,10 @@ func (d Dependencies) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
 	}
+	if meta := d.loadUserProfileMeta(r.Context(), user.ID); meta.IsActive != nil && !*meta.IsActive {
+		writeError(w, http.StatusUnauthorized, "用户未激活")
+		return
+	}
 	d.LoginThrottle.reset(username, clientIP)
 	token, err := d.Auth.AccessToken(user)
 	if err != nil {
@@ -384,10 +425,11 @@ func (d Dependencies) login(w http.ResponseWriter, r *http.Request) {
 		Name: resourceCookieName, Value: resourceToken, Path: "/", HttpOnly: true,
 		Secure: secure, SameSite: http.SameSiteLaxMode,
 	})
+	level := d.resolveUserAuthLevel(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"access_token": token, "token_type": "bearer", "super_user": user.SuperUser,
 		"user_id": user.ID, "user_name": user.Username, "avatar": user.Avatar,
-		"level": 1, "permissions": user.Permissions, "wizard": false,
+		"level": level, "permissions": user.Permissions, "wizard": false,
 	})
 }
 
@@ -407,7 +449,420 @@ func (d Dependencies) currentUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "查询用户失败")
 		return
 	}
-	writeJSON(w, http.StatusOK, user)
+	writeJSON(w, http.StatusOK, d.projectUserV2(r, user))
+}
+
+const userProfileMetaKeyPrefix = "user-profile:v1:"
+
+type userProfileMeta struct {
+	Email    string         `json:"email"`
+	Nickname string         `json:"nickname"`
+	IsActive *bool          `json:"is_active,omitempty"`
+	Settings map[string]any `json:"settings,omitempty"`
+}
+
+func defaultUserSettingsMap() map[string]any {
+	return map[string]any{
+		"nickname":             "",
+		"wechat_userid":        nil,
+		"wechatclawbot_userid": nil,
+		"feishu_openid":        nil,
+		"telegram_userid":      nil,
+		"slack_userid":         nil,
+		"discord_userid":       nil,
+		"vocechat_userid":      nil,
+		"synologychat_userid":  nil,
+		"douban_userid":        nil,
+	}
+}
+
+func (d Dependencies) loadUserProfileMeta(ctx context.Context, userID int64) userProfileMeta {
+	var meta userProfileMeta
+	if userID <= 0 {
+		return meta
+	}
+	store := d.userConfigStore()
+	if store == nil {
+		return meta
+	}
+	_, _ = store.GetSetting(ctx, userProfileMetaKeyPrefix+strconv.FormatInt(userID, 10), &meta)
+	return meta
+}
+
+func (d Dependencies) saveUserProfileMeta(ctx context.Context, userID int64, meta userProfileMeta) {
+	if userID <= 0 {
+		return
+	}
+	store := d.userConfigStore()
+	if store == nil {
+		return
+	}
+	_ = store.SetSetting(ctx, userProfileMetaKeyPrefix+strconv.FormatInt(userID, 10), meta, false)
+}
+
+func (d Dependencies) projectUserV2(r *http.Request, user auth.User) map[string]any {
+	meta := d.loadUserProfileMeta(r.Context(), user.ID)
+	isActive := true
+	if meta.IsActive != nil {
+		isActive = *meta.IsActive
+	}
+	settings := defaultUserSettingsMap()
+	for k, v := range meta.Settings {
+		settings[k] = v
+	}
+	nickname := strings.TrimSpace(meta.Nickname)
+	if nickname == "" {
+		if rawNick, ok := settings["nickname"].(string); ok {
+			nickname = strings.TrimSpace(rawNick)
+		}
+	}
+	settings["nickname"] = nickname
+
+	permissions := user.Permissions
+	if permissions == nil {
+		permissions = map[string]any{}
+	}
+	isOTP := false
+	if record, found, err := d.getMFARecord(r, user.Username); err == nil && found && record.Enabled {
+		isOTP = true
+	}
+	return map[string]any{
+		"id":           user.ID,
+		"name":         user.Username,
+		"email":        meta.Email,
+		"nickname":     nickname,
+		"is_active":    isActive,
+		"is_superuser": user.SuperUser,
+		"avatar":       user.Avatar,
+		"is_otp":       isOTP,
+		"permissions":  permissions,
+		"settings":     settings,
+	}
+}
+
+func (d Dependencies) listUsersV2(w http.ResponseWriter, r *http.Request) {
+	users, err := d.Store.ListUsers(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "查询用户失败")
+		return
+	}
+	out := make([]map[string]any, 0, len(users))
+	for _, u := range users {
+		out = append(out, d.projectUserV2(r, u))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (d Dependencies) getUserV2(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(chi.URLParam(r, "username"))
+	caller, ok := d.authorizedUser(r)
+	if !ok || (!caller.SuperUser && !strings.EqualFold(caller.Username, name)) {
+		writeError(w, http.StatusForbidden, "用户权限不足")
+		return
+	}
+	user, err := d.Store.UserByName(r.Context(), name)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "用户不存在")
+		return
+	}
+	writeJSON(w, http.StatusOK, d.projectUserV2(r, user))
+}
+
+type userV2WriteRequest struct {
+	ID             int64
+	Name           string
+	Password       string
+	Email          *string
+	Nickname       *string
+	Avatar         *string
+	IsActive       *bool
+	IsSuperUser    *bool
+	Permissions    map[string]any
+	PermissionsSet bool
+	Settings       map[string]any
+	SettingsSet    bool
+}
+
+func decodeUserV2WriteRequest(r *http.Request, maxBytes int64) (userV2WriteRequest, error) {
+	var out userV2WriteRequest
+	if r == nil || r.Body == nil {
+		return out, errors.New("缺少请求体")
+	}
+	if maxBytes <= 0 {
+		maxBytes = 4 << 20
+	}
+	var raw map[string]json.RawMessage
+	decoder := json.NewDecoder(io.LimitReader(r.Body, maxBytes))
+	if err := decoder.Decode(&raw); err != nil || raw == nil {
+		return out, errors.New("参数错误")
+	}
+	if v, ok := raw["id"]; ok {
+		parsed, err := parseFlexOptionalInt64(v)
+		if err != nil {
+			return out, err
+		}
+		if parsed != nil {
+			out.ID = *parsed
+		}
+	}
+	if v, ok := raw["name"]; ok {
+		s, err := parseFlexString(v)
+		if err != nil {
+			return out, err
+		}
+		out.Name = s
+	}
+	if v, ok := raw["password"]; ok {
+		s, err := parseFlexString(v)
+		if err != nil {
+			return out, err
+		}
+		out.Password = s
+	}
+	if v, ok := raw["email"]; ok {
+		s, err := parseFlexOptionalString(v)
+		if err != nil {
+			return out, err
+		}
+		if s == nil {
+			empty := ""
+			out.Email = &empty
+		} else {
+			out.Email = s
+		}
+	}
+	if v, ok := raw["nickname"]; ok {
+		s, err := parseFlexOptionalString(v)
+		if err != nil {
+			return out, err
+		}
+		if s == nil {
+			empty := ""
+			out.Nickname = &empty
+		} else {
+			out.Nickname = s
+		}
+	}
+	if v, ok := raw["avatar"]; ok {
+		s, err := parseFlexOptionalString(v)
+		if err != nil {
+			return out, err
+		}
+		out.Avatar = s
+	}
+	if v, ok := raw["is_active"]; ok {
+		b, err := parseFlexOptionalBool(v)
+		if err != nil {
+			return out, err
+		}
+		out.IsActive = b
+	}
+	if v, ok := raw["is_superuser"]; ok {
+		b, err := parseFlexOptionalBool(v)
+		if err != nil {
+			return out, err
+		}
+		out.IsSuperUser = b
+	}
+	if v, ok := raw["permissions"]; ok {
+		m, err := parseFlexObjectMap(v)
+		if err != nil {
+			return out, err
+		}
+		out.Permissions = m
+		out.PermissionsSet = true
+	}
+	if v, ok := raw["settings"]; ok {
+		m, err := parseFlexObjectMap(v)
+		if err != nil {
+			return out, err
+		}
+		out.Settings = m
+		out.SettingsSet = true
+	}
+	return out, nil
+}
+
+func (d Dependencies) createUserV2(w http.ResponseWriter, r *http.Request) {
+	request, err := decodeUserV2WriteRequest(r, d.Config.MaxRequestBody)
+	if err != nil {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "参数错误"})
+		return
+	}
+	name := strings.TrimSpace(request.Name)
+	if name == "" {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "用户名不能为空"})
+		return
+	}
+	if d.Store == nil {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "创建用户失败"})
+		return
+	}
+	if _, err := d.Store.UserByName(r.Context(), name); err == nil {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "用户已存在"})
+		return
+	}
+	if !validUserPassword(request.Password) {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: userPasswordRule})
+		return
+	}
+	hash, err := auth.HashPassword(request.Password)
+	if err != nil {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "密码处理失败"})
+		return
+	}
+	superUser := false
+	if request.IsSuperUser != nil {
+		superUser = *request.IsSuperUser
+	}
+	created, err := d.Store.CreateUser(r.Context(), name, hash, superUser, request.Permissions)
+	if err != nil {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "创建用户失败"})
+		return
+	}
+	if request.Avatar != nil && strings.TrimSpace(*request.Avatar) != "" && len(*request.Avatar) <= avatarMaxBytes*2 {
+		_ = d.Store.UpdateUserAvatar(r.Context(), created.ID, strings.TrimSpace(*request.Avatar))
+	}
+	isActive := true
+	if request.IsActive != nil {
+		isActive = *request.IsActive
+	}
+	meta := userProfileMeta{
+		IsActive: &isActive,
+		Settings: request.Settings,
+	}
+	if request.Email != nil {
+		meta.Email = strings.TrimSpace(*request.Email)
+	}
+	if request.Nickname != nil {
+		meta.Nickname = strings.TrimSpace(*request.Nickname)
+	} else if rawNick, ok := request.Settings["nickname"].(string); ok {
+		meta.Nickname = strings.TrimSpace(rawNick)
+	}
+	d.saveUserProfileMeta(r.Context(), created.ID, meta)
+	writeJSON(w, http.StatusOK, Response{Success: true})
+}
+
+func (d Dependencies) updateUserV2(w http.ResponseWriter, r *http.Request) {
+	request, err := decodeUserV2WriteRequest(r, d.Config.MaxRequestBody)
+	if err != nil {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "参数错误"})
+		return
+	}
+	targetID := request.ID
+	routeParam := strings.TrimSpace(chi.URLParam(r, "user_id"))
+	if routeParam == "" {
+		routeParam = strings.TrimSpace(chi.URLParam(r, "username"))
+	}
+	if routeParam != "" {
+		parsedRouteID, parseErr := strconv.ParseInt(routeParam, 10, 64)
+		if parseErr != nil || parsedRouteID <= 0 {
+			writeJSON(w, http.StatusOK, Response{Success: false, Message: "用户ID无效"})
+			return
+		}
+		if targetID > 0 && targetID != parsedRouteID {
+			writeJSON(w, http.StatusOK, Response{Success: false, Message: "参数错误"})
+			return
+		}
+		targetID = parsedRouteID
+	}
+	caller, hasCaller := d.authorizedUser(r)
+	if targetID <= 0 && hasCaller && request.Name != "" && strings.EqualFold(caller.Username, strings.TrimSpace(request.Name)) {
+		targetID = caller.ID
+	}
+	if targetID <= 0 {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "用户ID不能为空"})
+		return
+	}
+	if !hasCaller || (!caller.SuperUser && caller.ID != targetID) {
+		writeError(w, http.StatusForbidden, "用户权限不足")
+		return
+	}
+	if d.Store == nil {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "更新用户失败"})
+		return
+	}
+	current, err := d.Store.UserByID(r.Context(), targetID)
+	if err != nil {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "用户不存在"})
+		return
+	}
+	name := strings.TrimSpace(request.Name)
+	if name == "" {
+		name = current.Username
+	}
+	if name != current.Username {
+		if _, err := d.Store.UserByName(r.Context(), name); err == nil {
+			writeJSON(w, http.StatusOK, Response{Success: false, Message: "用户已存在"})
+			return
+		}
+	}
+	hash := ""
+	if strings.TrimSpace(request.Password) != "" {
+		if !validUserPassword(request.Password) {
+			writeJSON(w, http.StatusOK, Response{Success: false, Message: userPasswordRule})
+			return
+		}
+		hash, err = auth.HashPassword(request.Password)
+		if err != nil {
+			writeJSON(w, http.StatusOK, Response{Success: false, Message: "密码处理失败"})
+			return
+		}
+	}
+	superUser := current.SuperUser
+	permissions := current.Permissions
+	if caller.SuperUser {
+		if request.IsSuperUser != nil {
+			superUser = *request.IsSuperUser
+		}
+		if current.SuperUser && !superUser {
+			if count, countErr := d.Store.CountSuperUsers(r.Context()); countErr == nil && count <= 1 {
+				writeJSON(w, http.StatusOK, Response{Success: false, Message: "不能取消最后一个超级管理员权限"})
+				return
+			}
+		}
+		if request.PermissionsSet && request.Permissions != nil {
+			permissions = request.Permissions
+		}
+	}
+	if _, err := d.Store.UpdateUser(r.Context(), targetID, name, hash, superUser, permissions); err != nil {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "更新用户失败"})
+		return
+	}
+	if request.Avatar != nil && len(*request.Avatar) <= avatarMaxBytes*2 {
+		_ = d.Store.UpdateUserAvatar(r.Context(), targetID, strings.TrimSpace(*request.Avatar))
+	}
+	meta := d.loadUserProfileMeta(r.Context(), targetID)
+	if request.Email != nil {
+		meta.Email = strings.TrimSpace(*request.Email)
+	}
+	if request.SettingsSet && request.Settings != nil {
+		if meta.Settings == nil {
+			meta.Settings = make(map[string]any, len(request.Settings))
+		}
+		for k, v := range request.Settings {
+			meta.Settings[k] = v
+		}
+	}
+	if request.Nickname != nil {
+		meta.Nickname = strings.TrimSpace(*request.Nickname)
+		if meta.Settings == nil {
+			meta.Settings = map[string]any{}
+		}
+		meta.Settings["nickname"] = meta.Nickname
+	} else if request.SettingsSet && request.Settings != nil {
+		if rawNick, ok := request.Settings["nickname"].(string); ok {
+			meta.Nickname = strings.TrimSpace(rawNick)
+		}
+	}
+	if caller.SuperUser && request.IsActive != nil {
+		if !(current.SuperUser && caller.ID == current.ID && !*request.IsActive) {
+			active := *request.IsActive
+			meta.IsActive = &active
+		}
+	}
+	d.saveUserProfileMeta(r.Context(), targetID, meta)
+	writeJSON(w, http.StatusOK, Response{Success: true})
 }
 
 func (d Dependencies) systemGlobal(w http.ResponseWriter, r *http.Request) {
@@ -415,18 +870,29 @@ func (d Dependencies) systemGlobal(w http.ResponseWriter, r *http.Request) {
 	if tmdbImageDomain == "" {
 		tmdbImageDomain = "image.tmdb.org"
 	}
+	recognizeSource := "themoviedb"
+	if d.EnvironmentSettings != nil {
+		if snap := d.EnvironmentSettings.Snapshot(); snap != nil {
+			if rawSource, ok := snap["RECOGNIZE_SOURCE"].(string); ok && strings.TrimSpace(rawSource) != "" {
+				recognizeSource = strings.TrimSpace(rawSource)
+			}
+			if rawDomain, ok := snap["TMDB_IMAGE_DOMAIN"].(string); ok && strings.TrimSpace(rawDomain) != "" {
+				tmdbImageDomain = strings.TrimSpace(rawDomain)
+			}
+		}
+	}
 	advancedMode := true
 	globalImageCache := false
 	if d.Store != nil {
 		var savedAdv any
 		if found, err := d.Store.GetSetting(r.Context(), "ADVANCED_MODE", &savedAdv); err == nil && found {
-			if b, ok := savedAdv.(bool); ok {
+			if b, ok := flexAnyToBool(savedAdv); ok {
 				advancedMode = b
 			}
 		}
 		var savedImgCache any
 		if found, err := d.Store.GetSetting(r.Context(), "GLOBAL_IMAGE_CACHE", &savedImgCache); err == nil && found {
-			if b, ok := savedImgCache.(bool); ok {
+			if b, ok := flexAnyToBool(savedImgCache); ok {
 				globalImageCache = b
 			}
 		}
@@ -438,6 +904,7 @@ func (d Dependencies) systemGlobal(w http.ResponseWriter, r *http.Request) {
 		"PROJECT_NAME":       "MoviePilot",
 		"ENV":                d.Config.Environment,
 		"TMDB_IMAGE_DOMAIN":  tmdbImageDomain,
+		"RECOGNIZE_SOURCE":   recognizeSource,
 		"GLOBAL_IMAGE_CACHE": globalImageCache,
 		"ADVANCED_MODE":      advancedMode,
 	})
@@ -457,44 +924,132 @@ func (d Dependencies) getSetting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := chi.URLParam(r, "key")
+	settingStore := d.userConfigStore()
+	if settingStore == nil {
+		writeError(w, http.StatusInternalServerError, "读取系统设置失败")
+		return
+	}
 	var value any
-	found, err := d.Store.GetSetting(r.Context(), key, &value)
+	found, err := settingStore.GetSetting(r.Context(), key, &value)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "读取系统设置失败")
 		return
 	}
-	if !found {
-		value = nil
+	if !found || value == nil {
+		value = defaultUnsetSystemSettingValue(key, d.Storage != nil)
 	}
+	value = d.normalizeLoadedSettingValue(key, value, found)
 	if key == "Storages" && value == nil && d.Storage != nil {
-		writeSuccess(w, map[string]any{"value": defaultStoragesSettingValue()})
-		return
+		value = defaultStoragesSettingValue()
 	}
-	writeSuccess(w, value)
+	writeSuccess(w, map[string]any{"value": value})
+}
+
+func defaultUnsetSystemSettingValue(key string, hasStorage bool) any {
+	switch key {
+	case "Storages":
+		if hasStorage {
+			return defaultStoragesSettingValue()
+		}
+		return []any{}
+	case "SEARCH_SOURCE":
+		return "themoviedb"
+	case "TorrentsPriority":
+		return []string{"seeder"}
+	case "SearchFilterRuleGroups",
+		"SubscribeFilterRuleGroups",
+		"BestVersionFilterRuleGroups",
+		"UserFilterRuleGroups",
+		"CustomFilterRules",
+		"RssSites",
+		"IndexerSites",
+		"Directories",
+		"CustomIdentifiers",
+		"CustomReleaseGroups",
+		"Customization",
+		"TransferExcludeWords",
+		"EpisodeFormatRuleTable":
+		return []any{}
+	case "NotificationTemplates":
+		return map[string]any{}
+	default:
+		return nil
+	}
+}
+
+func isRawStringSettingFallback(r *http.Request, key string) bool {
+	switch key {
+	case "SEARCH_SOURCE", "UserCustomCSS", "PLUGIN_MARKET", "SetupWizardState",
+		database.TMDBAPIKeySettingKey, database.TMDBAPIDomainSettingKey, database.ProxyHostSettingKey:
+		return true
+	}
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	return strings.HasPrefix(ct, "text/") || strings.HasPrefix(ct, "application/x-www-form-urlencoded")
 }
 
 func (d Dependencies) setSetting(w http.ResponseWriter, r *http.Request) {
-	if chi.URLParam(r, "key") == notificationSettingsKey {
+	key := chi.URLParam(r, "key")
+	if key == notificationSettingsKey {
 		d.setNotificationSettings(w, r)
 		return
 	}
-	if chi.URLParam(r, "key") == database.DownloadersSettingKey {
+	if key == database.DownloadersSettingKey {
 		d.setDownloadersSetting(w, r)
 		return
 	}
-	if chi.URLParam(r, "key") == database.MediaServersSettingKey {
+	if key == database.MediaServersSettingKey {
 		d.setMediaServersSetting(w, r)
 		return
 	}
-	reader := io.LimitReader(r.Body, d.Config.MaxRequestBody)
-	decoder := json.NewDecoder(reader)
-	decoder.UseNumber()
+	maxBytes := d.Config.MaxRequestBody
+	if maxBytes <= 0 {
+		maxBytes = 1 << 20
+	}
+	var rawBody []byte
+	if r.Body != nil {
+		var readErr error
+		rawBody, readErr = io.ReadAll(io.LimitReader(r.Body, maxBytes))
+		if readErr != nil {
+			writeError(w, http.StatusBadRequest, "设置值必须是有效 JSON")
+			return
+		}
+	}
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
 	var value any
-	if err := decoder.Decode(&value); err != nil {
-		writeError(w, http.StatusBadRequest, "设置值必须是有效 JSON")
+	switch {
+	case strings.HasPrefix(ct, "text/plain"):
+		value = string(rawBody)
+	case len(bytes.TrimSpace(rawBody)) == 0:
+		value = nil
+	default:
+		decoder := json.NewDecoder(bytes.NewReader(rawBody))
+		decoder.UseNumber()
+		err := decoder.Decode(&value)
+		if err == nil {
+			var trailing any
+			if trailErr := decoder.Decode(&trailing); !errors.Is(trailErr, io.EOF) {
+				err = trailErr
+			}
+		}
+		if err != nil {
+			if isRawStringSettingFallback(r, key) {
+				value = string(rawBody)
+			} else {
+				writeError(w, http.StatusBadRequest, "设置值必须是有效 JSON")
+				return
+			}
+		} else if key == "SetupWizardState" {
+			if num, ok := value.(json.Number); ok {
+				value = num.String()
+			}
+		}
+	}
+	settingStore := d.userConfigStore()
+	if settingStore == nil {
+		writeError(w, http.StatusInternalServerError, "保存系统设置失败")
 		return
 	}
-	if err := d.Store.SetSetting(r.Context(), chi.URLParam(r, "key"), value, false); err != nil {
+	if err := settingStore.SetSetting(r.Context(), key, value, false); err != nil {
 		writeError(w, http.StatusInternalServerError, "保存系统设置失败")
 		return
 	}
@@ -559,7 +1114,7 @@ func (d Dependencies) recognizeMedia(w http.ResponseWriter, r *http.Request) {
 	if len(customWords) == 1 && customWords[0] == "" {
 		customWords = nil
 	}
-	parsed := media.Parse(title+" "+r.URL.Query().Get("subtitle"), media.Options{CustomWords: customWords})
+	parsed := media.ParseWithSubtitle(title, r.URL.Query().Get("subtitle"), media.Options{CustomWords: customWords})
 	var mediaInfo any
 	matchSource := "unknown"
 	candidateRecognized := parsed.MediaID != ""
@@ -580,7 +1135,7 @@ func (d Dependencies) recognizeMedia(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"meta_info": parsed, "torrent_info": nil, "media_info": mediaInfo,
+		"meta_info": v2MetaInfo(parsed, title, r.URL.Query().Get("subtitle")), "torrent_info": nil, "media_info": mediaInfo,
 		"media_recognize_fail_count": 0, "resource_source": "unknown", "match_source": matchSource,
 		"candidate_recognized": candidateRecognized, "media_info_is_target": false,
 		"allowed_episodes": nil, "confirmed_full_coverage": false,
@@ -618,6 +1173,10 @@ type subscriptionRequest struct {
 	MediaCategory   string   `json:"media_category"`
 	FilterGroups    []string `json:"filter_groups"`
 	EpisodeGroup    string   `json:"episode_group"`
+	Poster          string   `json:"poster"`
+	Backdrop        string   `json:"backdrop"`
+	Description     string   `json:"description"`
+	Vote            float64  `json:"vote"`
 }
 
 type subscriptionUpdateRequest struct {
@@ -652,6 +1211,497 @@ type subscriptionUpdateRequest struct {
 	MediaCategory   *string  `json:"media_category"`
 	FilterGroups    []string `json:"filter_groups"`
 	EpisodeGroup    *string  `json:"episode_group"`
+	presentKeys     map[string]struct{}
+}
+
+func (r subscriptionUpdateRequest) hasKey(key string) bool {
+	if len(r.presentKeys) == 0 {
+		return true
+	}
+	_, ok := r.presentKeys[key]
+	return ok
+}
+
+func (r *subscriptionRequest) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil || fields == nil {
+		return errors.New("订阅请求必须是 JSON 对象")
+	}
+	var err error
+	for key, raw := range fields {
+		switch key {
+		case "name":
+			r.Name, err = parseFlexString(raw)
+		case "year":
+			r.Year, err = parseFlexString(raw)
+		case "type":
+			r.Type, err = parseFlexString(raw)
+		case "tmdbid":
+			r.TMDBID, err = parseFlexInt64(raw)
+		case "doubanid":
+			r.DoubanID, err = parseFlexString(raw)
+		case "bangumiid":
+			r.BangumiID, err = parseFlexInt64(raw)
+		case "anilistid":
+			r.AniListID, err = parseFlexInt64(raw)
+		case "mediaid":
+			r.MediaKey, err = parseFlexString(raw)
+		case "media_source":
+			r.MediaSource, err = parseFlexString(raw)
+		case "media_id":
+			r.MediaID, err = parseFlexString(raw)
+		case "season":
+			r.Season, err = parseFlexOptionalInt(raw)
+		case "total_episode":
+			r.TotalEpisode, err = parseFlexInt(raw)
+		case "start_episode":
+			r.StartEpisode, err = parseFlexInt(raw)
+		case "keyword":
+			r.Keyword, err = parseFlexString(raw)
+		case "filter":
+			r.Filter, err = parseFlexString(raw)
+		case "include":
+			r.Include, err = parseFlexString(raw)
+		case "exclude":
+			r.Exclude, err = parseFlexString(raw)
+		case "quality":
+			r.Quality, err = parseFlexString(raw)
+		case "resolution":
+			r.Resolution, err = parseFlexString(raw)
+		case "effect":
+			r.Effect, err = parseFlexString(raw)
+		case "sites":
+			r.Sites, err = parseFlexIntSlice(raw)
+		case "downloader":
+			r.Downloader, err = parseFlexString(raw)
+		case "save_path":
+			r.SavePath, err = parseFlexString(raw)
+		case "best_version":
+			r.BestVersion, err = parseFlexFlagInt(raw)
+		case "best_version_full":
+			r.BestVersionFull, err = parseFlexFlagInt(raw)
+		case "search_imdbid":
+			r.SearchIMDBID, err = parseFlexFlagInt(raw)
+		case "custom_words":
+			r.CustomWords, err = parseFlexString(raw)
+		case "media_category":
+			r.MediaCategory, err = parseFlexString(raw)
+		case "filter_groups":
+			r.FilterGroups, err = parseFlexStringSlice(raw)
+		case "episode_group":
+			r.EpisodeGroup, err = parseFlexString(raw)
+		case "poster":
+			r.Poster, err = parseFlexString(raw)
+		case "backdrop":
+			r.Backdrop, err = parseFlexString(raw)
+		case "description":
+			r.Description, err = parseFlexString(raw)
+		case "vote":
+			r.Vote, err = parseFlexFloat64(raw)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *subscriptionUpdateRequest) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil || fields == nil {
+		return errors.New("订阅更新请求必须是 JSON 对象")
+	}
+	r.presentKeys = make(map[string]struct{}, len(fields))
+	var err error
+	for key, raw := range fields {
+		r.presentKeys[key] = struct{}{}
+		switch key {
+		case "id":
+			r.ID, err = parseFlexOptionalInt64(raw)
+		case "name":
+			r.Name, err = parseFlexOptionalString(raw)
+		case "year":
+			r.Year, err = parseFlexOptionalString(raw)
+		case "type":
+			r.Type, err = parseFlexOptionalString(raw)
+		case "keyword":
+			r.Keyword, err = parseFlexOptionalString(raw)
+		case "tmdbid":
+			r.TMDBID, err = parseFlexOptionalInt64(raw)
+		case "doubanid":
+			r.DoubanID, err = parseFlexOptionalString(raw)
+		case "bangumiid":
+			r.BangumiID, err = parseFlexOptionalInt64(raw)
+		case "anilistid":
+			r.AniListID, err = parseFlexOptionalInt64(raw)
+		case "mediaid":
+			r.MediaKey, err = parseFlexOptionalString(raw)
+		case "media_source":
+			r.MediaSource, err = parseFlexOptionalString(raw)
+		case "media_id":
+			r.MediaID, err = parseFlexOptionalString(raw)
+		case "season":
+			r.Season, err = parseFlexOptionalInt(raw)
+		case "filter":
+			r.Filter, err = parseFlexOptionalString(raw)
+		case "include":
+			r.Include, err = parseFlexOptionalString(raw)
+		case "exclude":
+			r.Exclude, err = parseFlexOptionalString(raw)
+		case "quality":
+			r.Quality, err = parseFlexOptionalString(raw)
+		case "resolution":
+			r.Resolution, err = parseFlexOptionalString(raw)
+		case "effect":
+			r.Effect, err = parseFlexOptionalString(raw)
+		case "total_episode":
+			r.TotalEpisode, err = parseFlexOptionalInt(raw)
+		case "start_episode":
+			r.StartEpisode, err = parseFlexOptionalInt(raw)
+		case "sites":
+			r.Sites, err = parseFlexIntSlice(raw)
+		case "downloader":
+			r.Downloader, err = parseFlexOptionalString(raw)
+		case "best_version":
+			r.BestVersion, err = parseFlexOptionalFlagInt(raw)
+		case "best_version_full":
+			r.BestVersionFull, err = parseFlexOptionalFlagInt(raw)
+		case "save_path":
+			r.SavePath, err = parseFlexOptionalString(raw)
+		case "search_imdbid":
+			r.SearchIMDBID, err = parseFlexOptionalFlagInt(raw)
+		case "custom_words":
+			r.CustomWords, err = parseFlexOptionalString(raw)
+		case "media_category":
+			r.MediaCategory, err = parseFlexOptionalString(raw)
+		case "filter_groups":
+			r.FilterGroups, err = parseFlexStringSlice(raw)
+		case "episode_group":
+			r.EpisodeGroup, err = parseFlexOptionalString(raw)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func parseFlexOptionalString(raw json.RawMessage) (*string, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return nil, err
+		}
+		return &s, nil
+	}
+	var num json.Number
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&num); err == nil {
+		var extra any
+		if errors.Is(dec.Decode(&extra), io.EOF) {
+			s := num.String()
+			return &s, nil
+		}
+	}
+	return nil, errors.New("字段必须是字符串")
+}
+
+func parseFlexString(raw json.RawMessage) (string, error) {
+	s, err := parseFlexOptionalString(raw)
+	if err != nil || s == nil {
+		return "", err
+	}
+	return *s, nil
+}
+
+func parseFlexOptionalInt64(raw json.RawMessage) (*int64, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return nil, err
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return nil, nil
+		}
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			if f, ferr := strconv.ParseFloat(s, 64); ferr == nil && f == math.Trunc(f) && !math.IsInf(f, 0) && !math.IsNaN(f) {
+				v := int64(f)
+				return &v, nil
+			}
+			return nil, errors.New("字段必须是整数")
+		}
+		return &n, nil
+	}
+	var n int64
+	if err := json.Unmarshal(trimmed, &n); err == nil {
+		return &n, nil
+	}
+	var f float64
+	if err := json.Unmarshal(trimmed, &f); err == nil && f == math.Trunc(f) && !math.IsInf(f, 0) && !math.IsNaN(f) {
+		v := int64(f)
+		return &v, nil
+	}
+	return nil, errors.New("字段必须是整数")
+}
+
+func parseFlexInt64(raw json.RawMessage) (int64, error) {
+	n, err := parseFlexOptionalInt64(raw)
+	if err != nil || n == nil {
+		return 0, err
+	}
+	return *n, nil
+}
+
+func parseFlexOptionalInt(raw json.RawMessage) (*int, error) {
+	n, err := parseFlexOptionalInt64(raw)
+	if err != nil || n == nil {
+		return nil, err
+	}
+	v := int(*n)
+	return &v, nil
+}
+
+func parseFlexInt(raw json.RawMessage) (int, error) {
+	n, err := parseFlexOptionalInt(raw)
+	if err != nil || n == nil {
+		return 0, err
+	}
+	return *n, nil
+}
+
+func parseFlexOptionalFlagInt(raw json.RawMessage) (*int, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	switch strings.ToLower(string(trimmed)) {
+	case "true":
+		one := 1
+		return &one, nil
+	case "false":
+		zero := 0
+		return &zero, nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return nil, err
+		}
+		switch strings.ToLower(strings.TrimSpace(s)) {
+		case "":
+			zero := 0
+			return &zero, nil
+		case "true", "yes", "y", "on":
+			one := 1
+			return &one, nil
+		case "false", "no", "n", "off":
+			zero := 0
+			return &zero, nil
+		}
+	}
+	return parseFlexOptionalInt(trimmed)
+}
+
+func parseFlexFlagInt(raw json.RawMessage) (int, error) {
+	n, err := parseFlexOptionalFlagInt(raw)
+	if err != nil || n == nil {
+		return 0, err
+	}
+	return *n, nil
+}
+
+func parseFlexOptionalBool(raw json.RawMessage) (*bool, error) {
+	flag, err := parseFlexOptionalFlagInt(raw)
+	if err != nil || flag == nil {
+		return nil, err
+	}
+	b := *flag != 0
+	return &b, nil
+}
+
+func parseFlexFloat64(raw json.RawMessage) (float64, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0, nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return 0, err
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return 0, nil
+		}
+		return strconv.ParseFloat(s, 64)
+	}
+	var f float64
+	if err := json.Unmarshal(trimmed, &f); err != nil {
+		return 0, err
+	}
+	return f, nil
+}
+
+func parseFlexIntSlice(raw json.RawMessage) ([]int, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return []int{}, nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(s) == "" {
+			return []int{}, nil
+		}
+		parts := strings.Split(s, ",")
+		out := make([]int, 0, len(parts))
+		for _, p := range parts {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			n, err := strconv.Atoi(p)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, n)
+		}
+		return out, nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(trimmed, &items); err != nil {
+		return nil, err
+	}
+	out := make([]int, 0, len(items))
+	for _, item := range items {
+		n, err := parseFlexOptionalInt(item)
+		if err != nil {
+			return nil, err
+		}
+		if n != nil {
+			out = append(out, *n)
+		}
+	}
+	return out, nil
+}
+
+func parseFlexStringSlice(raw json.RawMessage) ([]string, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return []string{}, nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(s) == "" {
+			return []string{}, nil
+		}
+		return []string{strings.TrimSpace(s)}, nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(trimmed, &items); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		s, err := parseFlexOptionalString(item)
+		if err != nil {
+			return nil, err
+		}
+		if s != nil {
+			out = append(out, *s)
+		}
+	}
+	return out, nil
+}
+
+func parseFlexObjectMap(raw json.RawMessage) (map[string]any, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return nil, err
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return map[string]any{}, nil
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(s), &m); err != nil {
+			return nil, err
+		}
+		return m, nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(trimmed, &m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func flexAnyToBool(v any) (bool, bool) {
+	switch val := v.(type) {
+	case bool:
+		return val, true
+	case int:
+		return val != 0, true
+	case int64:
+		return val != 0, true
+	case float64:
+		return val != 0, true
+	case json.Number:
+		if n, err := val.Int64(); err == nil {
+			return n != 0, true
+		}
+	case string:
+		switch strings.ToLower(strings.TrimSpace(val)) {
+		case "true", "1", "yes", "on":
+			return true, true
+		case "false", "0", "no", "off":
+			return false, true
+		}
+	}
+	return false, false
+}
+
+func flexAnyToInt(v any) (int, bool) {
+	switch val := v.(type) {
+	case int:
+		return val, true
+	case int64:
+		return int(val), true
+	case float64:
+		if val == math.Trunc(val) {
+			return int(val), true
+		}
+	case json.Number:
+		if n, err := val.Int64(); err == nil {
+			return int(n), true
+		}
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(val)); err == nil {
+			return n, true
+		}
+	}
+	return 0, false
 }
 
 func newSubscriptionUpdateRequest() subscriptionUpdateRequest {
@@ -695,13 +1745,62 @@ func (d Dependencies) updateSubscription(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "更新订阅失败")
 		return
 	}
-	// 局部更新（只带 id + 少数字段）时，title 是 NOT NULL 列，必须回落到原值，
-	// 否则整条更新会因 NULL 违反约束而 500。
+	// 局部更新（只带 id + 少数字段）时，未在请求 JSON 中显式出现的列与配置回落到原值，
+	// 既避免 title NOT NULL 报错，也避免局部 PUT 把原有 media_type / media_id / 站点 / 集数清空。
 	if input.Name == nil || strings.TrimSpace(*input.Name) == "" {
 		name := observed.Name
 		input.Name = &name
 	}
+	if !input.hasKey("type") && !observed.MediaTypeNull {
+		mediaType := observed.MediaType
+		input.Type = &mediaType
+	}
+	if !input.hasKey("year") && !observed.YearNull {
+		year := observed.Year
+		input.Year = &year
+	}
+	if !input.hasKey("season") && observed.Season != nil {
+		season := *observed.Season
+		input.Season = &season
+	}
+	if !input.hasKey("media_source") && !observed.MediaSourceNull {
+		source := observed.MediaSource
+		input.MediaSource = &source
+	}
+	if !input.hasKey("media_id") && !observed.MediaIDNull {
+		mediaID := observed.MediaID
+		input.MediaID = &mediaID
+	}
+	if input.MediaID != nil {
+		cleaned := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(*input.MediaID), "movie:"), "tv:")
+		input.MediaID = &cleaned
+	}
+	if !input.hasKey("total_episode") {
+		if existing, exists := observed.Config["total_episode"]; exists {
+			if existing == nil {
+				input.TotalEpisode = nil
+			} else if n, ok := flexAnyToInt(existing); ok {
+				input.TotalEpisode = &n
+			}
+		}
+	}
+	if !input.hasKey("start_episode") {
+		if existing, exists := observed.Config["start_episode"]; exists {
+			if existing == nil {
+				input.StartEpisode = nil
+			} else if n, ok := flexAnyToInt(existing); ok {
+				input.StartEpisode = &n
+			}
+		}
+	}
 	configPatch := subscriptionUpdateConfig(input)
+	for key := range configPatch {
+		if !input.hasKey(key) {
+			if existing, exists := observed.Config[key]; exists {
+				configPatch[key] = existing
+			}
+		}
+	}
 	mutation := database.SubscriptionPublicMutation{
 		Username: observed.Username, SubscriptionID: observed.ID, ExpectedUpdatedAt: observed.UpdatedAt,
 		Name: input.Name, MediaType: input.Type, Year: input.Year, Season: input.Season,
@@ -848,6 +1947,21 @@ func (d Dependencies) createSubscription(w http.ResponseWriter, r *http.Request)
 		"media_category": input.MediaCategory, "filter_groups": input.FilterGroups,
 		"episode_group": input.EpisodeGroup,
 	}
+	if strings.TrimSpace(input.Poster) != "" {
+		configValue["poster"] = strings.TrimSpace(input.Poster)
+	}
+	if strings.TrimSpace(input.Backdrop) != "" {
+		configValue["backdrop"] = strings.TrimSpace(input.Backdrop)
+	}
+	if strings.TrimSpace(input.Description) != "" {
+		configValue["description"] = strings.TrimSpace(input.Description)
+	}
+	if input.Vote > 0 {
+		configValue["vote"] = input.Vote
+	}
+	d.enrichNewSubscriptionConfig(
+		r.Context(), mediaSource, mediaID, input.Type, input.Name, input.Year, input.Season, configValue,
+	)
 	id, err := d.Store.CreateSubscription(r.Context(), database.NewSubscription{
 		Username: claims.Username, Name: input.Name, MediaType: input.Type, Year: input.Year,
 		Season: input.Season, MediaSource: mediaSource, MediaID: mediaID, State: state, Config: configValue,
@@ -900,11 +2014,7 @@ func (d Dependencies) listSubscriptions(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "查询订阅失败")
 		return
 	}
-	result := make([]map[string]any, 0, len(items))
-	for _, item := range items {
-		result = append(result, item.V2())
-	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, d.projectSubscriptionsV2(r.Context(), items, false))
 }
 
 func (d Dependencies) listSubscriptionHistory(w http.ResponseWriter, r *http.Request) {
@@ -938,11 +2048,7 @@ func (d Dependencies) listSubscriptionHistory(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusInternalServerError, "查询订阅历史失败")
 		return
 	}
-	result := make([]map[string]any, 0, len(items))
-	for _, item := range items {
-		result = append(result, item.V2History())
-	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, d.projectSubscriptionsV2(r.Context(), items, true))
 }
 
 func subscriptionHistoryPage(r *http.Request) (int, int, error) {
@@ -1093,7 +2199,7 @@ func (d Dependencies) deleteSubscriptionHistory(w http.ResponseWriter, r *http.R
 
 func normalizeSubscriptionIdentity(input subscriptionRequest) (string, string) {
 	mediaSource := normalizeSubscriptionMediaSource(input.MediaSource)
-	mediaID := strings.TrimSpace(input.MediaID)
+	mediaID := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(input.MediaID), "movie:"), "tv:")
 	if mediaSource != "" && mediaID != "" {
 		return mediaSource, mediaID
 	}
@@ -1117,7 +2223,7 @@ func normalizeSubscriptionIdentity(input subscriptionRequest) (string, string) {
 	default:
 		return "", ""
 	}
-	return source, strings.TrimSpace(parts[1])
+	return source, strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(parts[1]), "movie:"), "tv:")
 }
 
 func normalizeSubscriptionMediaSource(source string) string {

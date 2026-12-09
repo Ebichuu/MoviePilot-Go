@@ -47,7 +47,8 @@ func (a ScrapeSweepArgs) Validate() error {
 type ScrapeSweepHandler interface{ HandleScrapeSweep(context.Context) error }
 type scrapeSweepWorker struct {
 	river.WorkerDefaults[ScrapeSweepArgs]
-	handler ScrapeSweepHandler
+	handler  ScrapeSweepHandler
+	progress *progressTracker
 }
 
 func (w *scrapeSweepWorker) Work(ctx context.Context, job *river.Job[ScrapeSweepArgs]) error {
@@ -66,22 +67,29 @@ func (w *scrapeSweepWorker) Work(ctx context.Context, job *river.Job[ScrapeSweep
 	if err := job.Args.Validate(); err != nil {
 		return river.JobCancel(err)
 	}
-	if err := w.handler.HandleScrapeSweep(ctx); err != nil {
+	w.progress.begin("scrape_sweep", 20, "正在扫描待恢复元数据刮削任务...")
+	workCtx := withTrackerProgress(ctx, w.progress, "scrape_sweep")
+	if err := w.handler.HandleScrapeSweep(workCtx); err != nil {
+		w.progress.finish("scrape_sweep", "元数据刮削恢复执行结束")
 		if contextErr := sanitizedScrapeContextError(ctx, err); contextErr != nil {
 			return contextErr
 		}
 		return ErrScrapeSweepExecution
 	}
+	w.progress.finish("scrape_sweep", "元数据刮削恢复完成")
 	return nil
 }
 func (*scrapeSweepWorker) Timeout(*river.Job[ScrapeSweepArgs]) time.Duration {
 	return scrapeSweepTimeout
 }
 func registerScrapeSweepWorker(workers *river.Workers, handler ScrapeSweepHandler) (bool, error) {
+	return registerScrapeSweepWorkerWithProgress(workers, handler, nil)
+}
+func registerScrapeSweepWorkerWithProgress(workers *river.Workers, handler ScrapeSweepHandler, progress *progressTracker) (bool, error) {
 	if handler == nil {
 		return false, nil
 	}
-	if err := river.AddWorkerSafely(workers, &scrapeSweepWorker{handler: handler}); err != nil {
+	if err := river.AddWorkerSafely(workers, &scrapeSweepWorker{handler: handler, progress: progress}); err != nil {
 		return false, errors.New("注册 NFO 恢复 worker 失败")
 	}
 	return true, nil
@@ -112,6 +120,7 @@ func (m *Manager) EnqueueScrapeSweep(ctx context.Context) error {
 		}
 		return ErrScrapeSweepExecution
 	}
+	m.progress.markTriggered("scrape_sweep", "正在准备执行元数据刮削恢复...")
 	return nil
 }
 

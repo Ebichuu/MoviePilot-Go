@@ -758,7 +758,7 @@ func (d Dependencies) issueLoginTokenResponse(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, map[string]any{
 		"access_token": token, "token_type": "bearer", "super_user": user.SuperUser,
 		"user_id": user.ID, "user_name": user.Username, "avatar": user.Avatar,
-		"level": 1, "permissions": perms, "wizard": false,
+		"level": d.resolveUserAuthLevel(r.Context()), "permissions": perms, "wizard": false,
 	})
 }
 

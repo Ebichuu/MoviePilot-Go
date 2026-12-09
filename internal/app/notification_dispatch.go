@@ -4,20 +4,42 @@ import (
 	"context"
 	"errors"
 
+	"github.com/moviepilot-go/moviepilot-go/internal/httpapi"
 	"github.com/moviepilot-go/moviepilot-go/internal/notification"
 )
 
 var errNotificationChannelUnavailable = errors.New("notification channel unavailable")
 
 type notificationChannelDispatcher struct {
-	registry *notification.Registry
-	webPush  *notification.WebPushSender
+	registry       *notification.Registry
+	webPush        *notification.WebPushSender
+	systemMessages *httpapi.SystemMessageHub
+}
+
+func (d notificationChannelDispatcher) publishRealtime(msg notification.Message) {
+	if d.systemMessages == nil {
+		return
+	}
+	msgType := "notification"
+	if msg.Type == notification.TypePlugin {
+		msgType = "plugin"
+	}
+	d.systemMessages.Publish(httpapi.SystemMessage{
+		Type:   msgType,
+		MType:  string(msg.Type),
+		Title:  msg.Title,
+		Text:   msg.Text,
+		Image:  msg.Image,
+		Link:   msg.Link,
+		Action: 1,
+	})
 }
 
 func (d notificationChannelDispatcher) Send(ctx context.Context, msg notification.Message) error {
 	if ctx == nil || d.registry == nil {
 		return errNotificationChannelUnavailable
 	}
+	d.publishRealtime(msg)
 	if msg.Channel == notification.ChannelWebPush {
 		if d.webPush == nil || !d.hasWebPushTarget(msg) {
 			return errNotificationChannelUnavailable

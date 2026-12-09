@@ -58,10 +58,10 @@ func TestSetSettingReloadHooksIntegration(t *testing.T) {
 		t.Fatalf("普通设置读回 = %d %s", recorder.Code, recorder.Body.String())
 	}
 
-	// 未配置的 key 读回空对象，而不是 404。
+	// 未配置的 key 按 V2 契约读回 {"value":null}，而不是 404。
 	recorder = httptest.NewRecorder()
 	deps.getSetting(recorder, settingRequest(http.MethodGet, "MissingSetting", ""))
-	if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != `{"success":true,"data":{}}` {
+	if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != `{"success":true,"data":{"value":null}}` {
 		t.Fatalf("未配置设置读回 = %d %s", recorder.Code, recorder.Body.String())
 	}
 

@@ -193,13 +193,22 @@ func (d Dependencies) anilistTrending(w http.ResponseWriter, r *http.Request) {
 // anilistDiscover 对应 V2 `GET /anilist/discover`：探索页的 AniList 列表。
 //
 // 之前这里是 GraphQL 透传，返回 `{Page:{media:[...]}}` 对象——探索页拿到的不是数组，
-// 于是 AniList 一行永远是空的。现在按 V2 的 `List[MediaInfo]` 输出。
+// 于是 AniList 一行永远是空的。现在按 V2 的 `List[MediaInfo]` 输出，并支持前端探索页筛选参数。
 func (d Dependencies) anilistDiscover(w http.ResponseWriter, r *http.Request) {
 	if d.Discover == nil {
 		writeJSON(w, http.StatusOK, []any{})
 		return
 	}
-	page, _ := mediaPage(r, 30)
+	page, count := mediaPage(r, 30)
+	if filtered, handled, err := d.anilistFilteredDiscover(r, page, count); handled {
+		if err != nil {
+			d.logRecommendError(r.Context(), "anilist_discover", err)
+			writeJSON(w, http.StatusOK, []any{})
+			return
+		}
+		writeMediaList(w, filtered)
+		return
+	}
 	items, err := d.Discover.AniListDiscover(r.Context(), page)
 	if err != nil {
 		d.logRecommendError(r.Context(), "anilist_discover", err)
@@ -207,6 +216,189 @@ func (d Dependencies) anilistDiscover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeMediaList(w, items)
+}
+
+func (d Dependencies) anilistClient() (*metadata.AniList, bool) {
+	if d.Metadata == nil {
+		return nil, false
+	}
+	provider, ok := d.Metadata.Provider("anilist")
+	if !ok {
+		return nil, false
+	}
+	client, assertOK := provider.(*metadata.AniList)
+	if !assertOK || client == nil {
+		return nil, false
+	}
+	return client, true
+}
+
+func (d Dependencies) anilistFilteredDiscover(r *http.Request, page, count int) ([]metadata.Media, bool, error) {
+	query := r.URL.Query()
+	sort := strings.TrimSpace(query.Get("sort"))
+	format := strings.TrimSpace(query.Get("format"))
+	genre := strings.TrimSpace(query.Get("genre"))
+	season := strings.TrimSpace(query.Get("season"))
+	seasonYearRaw := strings.TrimSpace(query.Get("season_year"))
+	status := strings.TrimSpace(query.Get("status"))
+	country := strings.TrimSpace(query.Get("country"))
+
+	hasFilter := (sort != "" && sort != "POPULARITY_DESC") ||
+		format != "" || genre != "" || season != "" ||
+		seasonYearRaw != "" || status != "" || country != ""
+	if !hasFilter || !d.Discover.AniListAvailable() {
+		return nil, false, nil
+	}
+	client, ok := d.anilistClient()
+	if !ok {
+		return nil, false, nil
+	}
+	if count <= 0 || count > 50 {
+		count = 30
+	}
+	if sort == "" {
+		sort = "POPULARITY_DESC"
+	}
+
+	varDefs := []string{"$page: Int!", "$perPage: Int!", "$sort: [MediaSort]"}
+	mediaArgs := []string{"type: ANIME", "sort: $sort"}
+	vars := map[string]any{
+		"page":    page,
+		"perPage": count,
+		"sort":    []string{sort},
+	}
+	if format != "" {
+		varDefs = append(varDefs, "$format: MediaFormat")
+		mediaArgs = append(mediaArgs, "format: $format")
+		vars["format"] = format
+	}
+	if genre != "" {
+		varDefs = append(varDefs, "$genre: String")
+		mediaArgs = append(mediaArgs, "genre: $genre")
+		vars["genre"] = genre
+	}
+	if season != "" {
+		varDefs = append(varDefs, "$season: MediaSeason")
+		mediaArgs = append(mediaArgs, "season: $season")
+		vars["season"] = season
+	}
+	if seasonYear, err := strconv.Atoi(seasonYearRaw); err == nil && seasonYear > 0 {
+		varDefs = append(varDefs, "$seasonYear: Int")
+		mediaArgs = append(mediaArgs, "seasonYear: $seasonYear")
+		vars["seasonYear"] = seasonYear
+	}
+	if status != "" {
+		varDefs = append(varDefs, "$status: MediaStatus")
+		mediaArgs = append(mediaArgs, "status: $status")
+		vars["status"] = status
+	}
+	if country != "" {
+		varDefs = append(varDefs, "$countryOfOrigin: CountryCode")
+		mediaArgs = append(mediaArgs, "countryOfOrigin: $countryOfOrigin")
+		vars["countryOfOrigin"] = country
+	}
+
+	gql := "query (" + strings.Join(varDefs, ", ") + ") {\n" +
+		"  Page(page: $page, perPage: $perPage) {\n" +
+		"    media(" + strings.Join(mediaArgs, ", ") + ") {\n" +
+		"      id title { romaji english native } seasonYear startDate { year }\n" +
+		"      description(asHtml: false) coverImage { extraLarge large } bannerImage averageScore episodes synonyms\n" +
+		"    }\n" +
+		"  }\n" +
+		"}"
+
+	data, err := client.Raw(r.Context(), gql, vars)
+	if err != nil {
+		return nil, true, err
+	}
+	pageObj, _ := data["Page"].(map[string]any)
+	rawMedia, _ := pageObj["media"].([]any)
+	items := make([]metadata.Media, 0, len(rawMedia))
+	for _, entry := range rawMedia {
+		obj, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		if m, ok := parseRawAniListMedia(obj); ok {
+			items = append(items, m)
+		}
+	}
+	return items, true, nil
+}
+
+func parseRawAniListMedia(obj map[string]any) (metadata.Media, bool) {
+	id, ok := anyToInt(obj["id"])
+	if !ok || id <= 0 {
+		return metadata.Media{}, false
+	}
+	titleMap, _ := obj["title"].(map[string]any)
+	romaji, _ := titleMap["romaji"].(string)
+	english, _ := titleMap["english"].(string)
+	native, _ := titleMap["native"].(string)
+	title := strings.TrimSpace(english)
+	if title == "" {
+		title = strings.TrimSpace(romaji)
+	}
+	if title == "" {
+		title = strings.TrimSpace(native)
+	}
+	origTitle := strings.TrimSpace(romaji)
+	if origTitle == "" {
+		origTitle = strings.TrimSpace(native)
+	}
+	year, _ := anyToInt(obj["seasonYear"])
+	if year == 0 {
+		if startDate, ok := obj["startDate"].(map[string]any); ok {
+			year, _ = anyToInt(startDate["year"])
+		}
+	}
+	desc, _ := obj["description"].(string)
+	coverMap, _ := obj["coverImage"].(map[string]any)
+	poster, _ := coverMap["extraLarge"].(string)
+	if strings.TrimSpace(poster) == "" {
+		poster, _ = coverMap["large"].(string)
+	}
+	backdrop, _ := obj["bannerImage"].(string)
+	score, _ := anyToInt(obj["averageScore"])
+	episodes, _ := anyToInt(obj["episodes"])
+	var aliases []string
+	seen := map[string]struct{}{}
+	addAlias := func(s string) {
+		trimmed := strings.TrimSpace(s)
+		if trimmed == "" || strings.EqualFold(trimmed, title) {
+			return
+		}
+		key := strings.ToLower(trimmed)
+		if _, exists := seen[key]; exists {
+			return
+		}
+		seen[key] = struct{}{}
+		aliases = append(aliases, trimmed)
+	}
+	addAlias(native)
+	addAlias(romaji)
+	addAlias(english)
+	if rawSyn, ok := obj["synonyms"].([]any); ok {
+		for _, s := range rawSyn {
+			if str, ok := s.(string); ok {
+				addAlias(str)
+			}
+		}
+	}
+	return metadata.Media{
+		Source:        "anilist",
+		ID:            strconv.Itoa(id),
+		Type:          "tv",
+		Title:         title,
+		OriginalTitle: origTitle,
+		Year:          year,
+		Overview:      desc,
+		PosterURL:     strings.TrimSpace(poster),
+		BackdropURL:   strings.TrimSpace(backdrop),
+		VoteAverage:   float64(score) / 10,
+		Aliases:       aliases,
+		EpisodeCount:  episodes,
+	}, true
 }
 
 func (d Dependencies) anilistPopularThisSeason(w http.ResponseWriter, r *http.Request) {

@@ -54,11 +54,14 @@ type directoryMonitor struct {
 	eventBus    *events.Bus
 	storage     storage.Provider
 
-	mu        sync.Mutex
-	startedAt time.Time
-	scanning  bool
-	processed map[string]processedFileStamp
-	triggerCh chan struct{}
+	mu             sync.Mutex
+	startedAt      time.Time
+	scanning       bool
+	triggeredUntil time.Time
+	progressValue  float64
+	progressText   string
+	processed      map[string]processedFileStamp
+	triggerCh      chan struct{}
 }
 
 // SetStorage 注入多存储提供方，使目录监控支持本地→云盘（如 115）与云盘同盘整理。
@@ -137,11 +140,52 @@ func (m *directoryMonitor) TriggerScan(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	m.mu.Lock()
+	m.triggeredUntil = time.Now().Add(3 * time.Second)
+	if !m.scanning {
+		m.progressValue = 5
+		m.progressText = "正在准备扫描监控目录..."
+	}
+	m.mu.Unlock()
 	select {
 	case m.triggerCh <- struct{}{}:
 	default:
 	}
 	return nil
+}
+
+func (m *directoryMonitor) setProgress(value float64, text string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	if value >= 0 {
+		m.progressValue = value
+	}
+	if strings.TrimSpace(text) != "" {
+		m.progressText = text
+	}
+	m.mu.Unlock()
+}
+
+// ScanProgress 返回目录监控当前的实时扫描进度快照。
+func (m *directoryMonitor) ScanProgress(now time.Time) (httpapi.ScheduleProgress, bool) {
+	if m == nil {
+		return httpapi.ScheduleProgress{}, false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	m.mu.Lock()
+	running := m.scanning || (!m.triggeredUntil.IsZero() && now.Before(m.triggeredUntil))
+	value := m.progressValue
+	text := m.progressText
+	m.mu.Unlock()
+	return httpapi.ScheduleProgress{
+		Enable: running,
+		Value:  value,
+		Text:   text,
+	}, true
 }
 
 // ScheduleInfo 将目录监控投影为 V2 `/dashboard/schedule` 条目。
@@ -152,7 +196,7 @@ func (m *directoryMonitor) ScheduleInfo(now time.Time, loc *time.Location) (http
 	m.mu.Lock()
 	base := m.startedAt
 	interval := m.interval
-	scanning := m.scanning
+	scanning := m.scanning || (!m.triggeredUntil.IsZero() && now.Before(m.triggeredUntil))
 	m.mu.Unlock()
 
 	if base.IsZero() {
@@ -195,10 +239,15 @@ func (m *directoryMonitor) ScanOnce(ctx context.Context) error {
 		return nil
 	}
 	m.scanning = true
+	m.triggeredUntil = time.Time{}
+	m.progressValue = 10
+	m.progressText = "正在读取监控目录配置..."
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
 		m.scanning = false
+		m.progressValue = 100
+		m.progressText = "目录监控扫描完成"
 		m.mu.Unlock()
 	}()
 
@@ -217,6 +266,17 @@ func (m *directoryMonitor) ScanOnce(ctx context.Context) error {
 		templates = m.templatesFn()
 	}
 
+	totalEnabled := 0
+	for _, dir := range directories {
+		if isDirectoryMonitorEnabled(dir) {
+			totalEnabled++
+		}
+	}
+	if totalEnabled == 0 {
+		return nil
+	}
+
+	scannedIdx := 0
 	for _, dir := range directories {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -224,6 +284,9 @@ func (m *directoryMonitor) ScanOnce(ctx context.Context) error {
 		if !isDirectoryMonitorEnabled(dir) {
 			continue
 		}
+		pct := 15.0 + 75.0*float64(scannedIdx)/float64(totalEnabled)
+		scannedIdx++
+		m.setProgress(pct, fmt.Sprintf("正在扫描监控目录 (%d/%d)...", scannedIdx, totalEnabled))
 		mode, okMode := parseMonitorTransferMode(dir.TransferType)
 		if !okMode {
 			continue
@@ -312,6 +375,7 @@ func (m *directoryMonitor) scanCloudDirectory(
 			if seen && prev == stamp {
 				return nil
 			}
+			m.setProgress(-1, "正在整理文件: "+filepath.Base(filePath))
 			if err := m.organizeCloudFile(ctx, dir, srcStorage, dstStorage, filePath, dstPath, mode, templates); err != nil {
 				m.logger.Warn("云盘目录监控整理失败", "source", filePath, "target_storage", dstStorage, "error", err)
 				return nil
@@ -364,6 +428,7 @@ func (m *directoryMonitor) scanCloudDirectory(
 			if seen && prev == stamp {
 				continue
 			}
+			m.setProgress(-1, "正在整理云端文件: "+item.Name)
 			if err := m.organizeCloudFile(ctx, dir, srcStorage, dstStorage, item.Path, dstPath, mode, templates); err != nil {
 				m.logger.Warn("云盘目录监控整理失败", "source", item.Path, "storage", srcStorage, "error", err)
 				continue
@@ -575,6 +640,7 @@ func (m *directoryMonitor) scanDirectory(
 			return nil
 		}
 
+		m.setProgress(-1, "正在整理文件: "+filepath.Base(filePath))
 		if err := m.organizeMonitoredFile(ctx, dir, absDownload, absLibrary, filePath, mode, templates); err != nil {
 			m.logger.Warn("目录监控整理失败", "source", filePath, "error", err)
 			return nil

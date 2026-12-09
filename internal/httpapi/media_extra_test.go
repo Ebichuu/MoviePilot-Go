@@ -209,6 +209,12 @@ func TestMediaRecognizeFileProjectsParsedName(t *testing.T) {
 	if title, _ := body.MetaInfo["title"].(string); !strings.Contains(title, "某剧") {
 		t.Fatalf("title = %v", body.MetaInfo["title"])
 	}
+	if name, _ := body.MetaInfo["name"].(string); !strings.Contains(name, "某剧") {
+		t.Fatalf("name = %v", body.MetaInfo["name"])
+	}
+	if body.MetaInfo["season_episode"] != "S01E02" {
+		t.Fatalf("season_episode = %v", body.MetaInfo["season_episode"])
+	}
 	if body.MetaInfo["year"] != "2024" {
 		t.Fatalf("year = %v", body.MetaInfo["year"])
 	}

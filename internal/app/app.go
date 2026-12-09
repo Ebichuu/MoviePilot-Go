@@ -40,8 +40,26 @@ func SetDefaultLogBuffer(buf *logbuf.Buffer) {
 	defaultLogBuffer.Store(buf)
 }
 
-// Run 执行迁移、初始化依赖并运行单进程服务，直到上下文取消。
-func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
+// ErrRestartRequested 表示管理端请求了优雅排空重启；调用方（main）收到该信号后重新加载配置并再次调用 Run。
+var ErrRestartRequested = errors.New("restart requested")
+
+// Run 执行迁移、初始化依赖并运行单进程服务，直到上下文取消或收到优雅重启请求。
+func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) error {
+	ctx, cancelRun := context.WithCancel(parentCtx)
+	defer cancelRun()
+
+	var restartRequested atomic.Bool
+	requestRestart := func() error {
+		if parentCtx.Err() != nil {
+			return errors.New("服务正在关闭，无法执行重启")
+		}
+		if restartRequested.CompareAndSwap(false, true) {
+			logger.Info("收到管理端重启指令，即将优雅排空并重启服务")
+			time.AfterFunc(200*time.Millisecond, cancelRun)
+		}
+		return nil
+	}
+
 	if err := Migrate(ctx, cfg); err != nil {
 		return err
 	}
@@ -122,6 +140,8 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	var metadataCache metadata.JSONCache
 	if redisCache != nil {
 		metadataCache = redisCache
+	} else {
+		metadataCache = metadata.NewMemoryCache(1000)
 	}
 	metadataCoordinator, err := newMetadataCoordinator(cfg, metadataHTTP, metadataCache)
 	if err != nil {
@@ -184,7 +204,22 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		}
 		return notificationSchedule.Schedule(fallback)
 	}
-	notificationDispatcher := notificationChannelDispatcher{registry: notificationRegistry, webPush: webPushSender}
+	systemMessages := httpapi.NewSystemMessageHub()
+	systemMessages.SetLocation(cfg.Location)
+	wallpaperCache := httpapi.NewWallpaperCache()
+	if err := wallpaperCache.SetProxy(cfg.ProxyHost); err != nil {
+		logger.Warn("初始化登录壁纸代理失败，沿用直连配置", "error", err)
+	}
+	siteAuthVerifier := httpapi.NewSiteAuthVerifier()
+	if err := siteAuthVerifier.SetProxy(cfg.ProxyHost); err != nil {
+		logger.Warn("初始化站点用户认证代理失败，沿用直连配置", "error", err)
+	}
+
+	notificationDispatcher := notificationChannelDispatcher{
+		registry:       notificationRegistry,
+		webPush:        webPushSender,
+		systemMessages: systemMessages,
+	}
 	notificationSender := notification.NewSendTimeGateWithContext(
 		logger, notificationDispatcher, sendTimeProvider, 0, cfg.Location, ctx,
 	)
@@ -249,6 +284,24 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	eventBus.Subscribe("statistics", func(ctx context.Context, event events.Event) {
 		if err := store.RecordEventStatistic(ctx, event.At, event.Type, event.Username); err != nil {
 			logger.Warn("事件统计写入失败", "type", event.Type, "error", err)
+		}
+	})
+	eventBus.Subscribe("system-messages", func(_ context.Context, event events.Event) {
+		if event.Type == events.TypeOrganizationCompleted {
+			src, _ := event.Payload["source"].(string)
+			if src == "directory_monitor" {
+				target, _ := event.Payload["target_path"].(string)
+				if target != "" {
+					systemMessages.Publish(httpapi.SystemMessage{
+						Type:   "notification",
+						MType:  "整理入库",
+						Title:  "目录监控整理完成",
+						Text:   target,
+						Link:   "#/history",
+						Action: 1,
+					})
+				}
+			}
 		}
 	})
 	downloadHandler, err := downloadflow.NewHandler(
@@ -611,6 +664,8 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			if err := searchHTTP.SetProxy(refreshed.ProxyHost); err != nil {
 				return err
 			}
+			_ = wallpaperCache.SetProxy(refreshed.ProxyHost)
+			_ = siteAuthVerifier.SetProxy(refreshed.ProxyHost)
 			if err := metadataCoordinator.SetProviders(metadataProviders(refreshed, metadataHTTP)); err != nil {
 				return err
 			}
@@ -618,6 +673,8 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			return nil
 		},
 		SubscriptionHistory: store,
+		TransferHistory:     store,
+		Restart:             requestRestart,
 		DownloaderSettings:  store, DownloadRequests: store, DownloadSubmissions: submissionService,
 		DownloadTasks: downloadRuntime, DownloadOwners: store,
 		Dashboard: newDashboardRuntime(store, downloadRuntime, time.Now()),
@@ -668,6 +725,9 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		Storage:                    storageProvider,
 		Subtitle:                   subtitleCoordinator,
 		TransferTracker:            httpapi.NewTransferTracker(),
+		Wallpapers:                 wallpaperCache,
+		SystemMessages:             systemMessages,
+		SiteAuth:                   siteAuthVerifier,
 	})
 	telegramMedia := newTelegramMediaServices(
 		metadataCoordinator,
@@ -706,9 +766,15 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			return fmt.Errorf("关闭 HTTP 服务: %w", err)
 		}
+		if restartRequested.Load() && parentCtx.Err() == nil {
+			return ErrRestartRequested
+		}
 		return nil
 	case err := <-serveErrors:
 		if errors.Is(err, http.ErrServerClosed) {
+			if restartRequested.Load() && parentCtx.Err() == nil {
+				return ErrRestartRequested
+			}
 			return nil
 		}
 		return fmt.Errorf("运行 HTTP 服务: %w", err)

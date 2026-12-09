@@ -61,7 +61,8 @@ type MediaIndexSweepHandler interface {
 
 type mediaIndexSweepWorker struct {
 	river.WorkerDefaults[MediaIndexSweepArgs]
-	handler MediaIndexSweepHandler
+	handler  MediaIndexSweepHandler
+	progress *progressTracker
 }
 
 func (w *mediaIndexSweepWorker) Work(ctx context.Context, job *river.Job[MediaIndexSweepArgs]) error {
@@ -80,12 +81,16 @@ func (w *mediaIndexSweepWorker) Work(ctx context.Context, job *river.Job[MediaIn
 	if err := job.Args.Validate(); err != nil {
 		return river.JobCancel(err)
 	}
-	if err := w.handler.HandleMediaIndexSweep(ctx); err != nil {
+	w.progress.begin("media_index_sweep", 20, "正在核验媒体入库索引状态...")
+	workCtx := withTrackerProgress(ctx, w.progress, "media_index_sweep")
+	if err := w.handler.HandleMediaIndexSweep(workCtx); err != nil {
+		w.progress.finish("media_index_sweep", "媒体入库确认执行结束")
 		if contextErr := sanitizedMediaIndexContextError(ctx, err); contextErr != nil {
 			return contextErr
 		}
 		return ErrMediaIndexSweepExecution
 	}
+	w.progress.finish("media_index_sweep", "媒体入库确认完成")
 	return nil
 }
 
@@ -94,10 +99,14 @@ func (*mediaIndexSweepWorker) Timeout(*river.Job[MediaIndexSweepArgs]) time.Dura
 }
 
 func registerMediaIndexSweepWorker(workers *river.Workers, handler MediaIndexSweepHandler) (bool, error) {
+	return registerMediaIndexSweepWorkerWithProgress(workers, handler, nil)
+}
+
+func registerMediaIndexSweepWorkerWithProgress(workers *river.Workers, handler MediaIndexSweepHandler, progress *progressTracker) (bool, error) {
 	if handler == nil {
 		return false, nil
 	}
-	if err := river.AddWorkerSafely(workers, &mediaIndexSweepWorker{handler: handler}); err != nil {
+	if err := river.AddWorkerSafely(workers, &mediaIndexSweepWorker{handler: handler, progress: progress}); err != nil {
 		return false, errors.New("注册媒体入库确认恢复 worker 失败")
 	}
 	return true, nil
@@ -136,6 +145,7 @@ func (m *Manager) EnqueueMediaIndexSweep(ctx context.Context) error {
 		}
 		return ErrMediaIndexSweepExecution
 	}
+	m.progress.markTriggered("media_index_sweep", "正在准备执行媒体入库确认...")
 	return nil
 }
 

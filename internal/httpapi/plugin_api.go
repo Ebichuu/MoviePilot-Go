@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -223,6 +224,17 @@ func (d Dependencies) resetPlugin(w http.ResponseWriter, r *http.Request) {
 		pluginFailure(w, err)
 		return
 	}
+	if snap, snapErr := registry.Get(id); snapErr == nil {
+		if enabledFlag, hasEnabled := snap.Config["enabled"].(bool); hasEnabled {
+			if enabledFlag {
+				_ = registry.Enable(r.Context(), id)
+			} else {
+				_ = registry.Disable(r.Context(), id)
+			}
+		} else if snap.Installed && !snap.Enabled {
+			_ = registry.Enable(r.Context(), id)
+		}
+	}
 	_ = registry.ClearData(r.Context(), id)
 	writeJSON(w, http.StatusOK, Response{Success: true, Message: "插件配置已重置"})
 }
@@ -239,11 +251,71 @@ func (d Dependencies) savePluginConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "参数错误：" + err.Error()})
 		return
 	}
-	if err := registry.UpdateConfig(r.Context(), pluginID(r), config); err != nil {
+	id := pluginID(r)
+	if resolved, found := registry.ResolveID(id); found {
+		id = resolved
+	}
+	if config == nil {
+		config = map[string]any{}
+	}
+	if snap, snapErr := registry.Get(id); snapErr == nil {
+		if strings.EqualFold(snap.RenderMode, "vue") {
+			rawCopy := make(map[string]any, len(config))
+			for k, v := range config {
+				rawCopy[k] = v
+			}
+			allowed := make(map[string]struct{}, len(snap.Fields))
+			for _, f := range snap.Fields {
+				allowed[f.Key] = struct{}{}
+			}
+			extraCount := 0
+			for k := range config {
+				if _, ok := allowed[k]; !ok {
+					delete(config, k)
+					extraCount++
+				}
+			}
+			if extraCount > 0 && snap.Enabled {
+				_, _ = registry.InvokeAPI(r.Context(), id, http.MethodPost, "config", nil, rawCopy)
+			}
+		}
+		sanitizePluginFormConfig(snap.Fields, config)
+	}
+	if err := registry.UpdateConfig(r.Context(), id, config); err != nil {
 		pluginFailure(w, err)
 		return
 	}
+	if snap, snapErr := registry.Get(id); snapErr == nil {
+		if enabledFlag, hasEnabled := snap.Config["enabled"].(bool); hasEnabled {
+			if enabledFlag {
+				_ = registry.Enable(r.Context(), id)
+			} else {
+				_ = registry.Disable(r.Context(), id)
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, Response{Success: true, Message: "配置已保存"})
+}
+
+func sanitizePluginFormConfig(fields []pluginengine.Field, config map[string]any) {
+	for _, field := range fields {
+		raw, exists := config[field.Key]
+		if !exists || raw == nil {
+			continue
+		}
+		switch field.Type {
+		case pluginengine.FieldInteger, pluginengine.FieldNumber:
+			if str, ok := raw.(string); ok && strings.TrimSpace(str) == "" && !field.Required {
+				delete(config, field.Key)
+			}
+		case pluginengine.FieldBoolean:
+			if str, ok := raw.(string); ok {
+				if parsed, err := strconv.ParseBool(strings.TrimSpace(str)); err == nil {
+					config[field.Key] = parsed
+				}
+			}
+		}
+	}
 }
 
 // pluginForm 对应 V2 `GET /plugin/form/{plugin_id}`。

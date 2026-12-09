@@ -223,3 +223,35 @@ func decodeSSEEvents(t *testing.T, body string) []map[string]any {
 	}
 	return events
 }
+
+func TestSearchContextsProjectV2MetaInfoAndDefaultVolumeFactors(t *testing.T) {
+	resources := []indexer.Resource{{
+		SiteID:      3,
+		Site:        "FixturePT",
+		Title:       "Dune.Part.Two.2024.2160p.WEB-DL.H265-Group",
+		Description: "沙丘2 / 中英字幕",
+		DetailURL:   "https://fixture.example/details.php?id=9",
+		DownloadURL: "https://fixture.example/download.php?id=9",
+	}}
+	contexts := searchContexts(resources, time.UTC)
+	if len(contexts) != 1 {
+		t.Fatalf("contexts len = %d", len(contexts))
+	}
+	metaInfo, ok := contexts[0]["meta_info"].(map[string]any)
+	if !ok {
+		t.Fatalf("meta_info is not map: %#v", contexts[0]["meta_info"])
+	}
+	if name, _ := metaInfo["name"].(string); strings.TrimSpace(name) == "" {
+		t.Fatalf("meta_info.name missing: %#v", metaInfo)
+	}
+	if applyWords, ok := metaInfo["apply_words"].([]string); !ok || applyWords == nil {
+		t.Fatalf("meta_info.apply_words should be non-nil slice: %#v", metaInfo["apply_words"])
+	}
+	torrentInfo, ok := contexts[0]["torrent_info"].(map[string]any)
+	if !ok {
+		t.Fatalf("torrent_info is not map: %#v", contexts[0]["torrent_info"])
+	}
+	if torrentInfo["downloadvolumefactor"] != 1.0 || torrentInfo["uploadvolumefactor"] != 1.0 {
+		t.Fatalf("default volume factors should be 1.0 (not nil): %#v", torrentInfo)
+	}
+}

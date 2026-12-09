@@ -76,8 +76,9 @@ type DownloadReconcileHandler interface {
 
 type downloadReconcileWorker struct {
 	river.WorkerDefaults[DownloadReconcileSweepArgs]
-	handler DownloadReconcileHandler
-	now     func() time.Time
+	handler  DownloadReconcileHandler
+	now      func() time.Time
+	progress *progressTracker
 }
 
 func (w *downloadReconcileWorker) Work(ctx context.Context, job *river.Job[DownloadReconcileSweepArgs]) error {
@@ -100,12 +101,16 @@ func (w *downloadReconcileWorker) Work(ctx context.Context, job *river.Job[Downl
 	if err := job.Args.Validate(now); err != nil {
 		return err
 	}
-	if err := w.handler.HandleDownloadReconciliation(ctx, job.Args.Cutoff.UTC()); err != nil {
+	w.progress.begin("download_reconcile", 20, "正在同步下载器任务状态...")
+	workCtx := withTrackerProgress(ctx, w.progress, "download_reconcile")
+	if err := w.handler.HandleDownloadReconciliation(workCtx, job.Args.Cutoff.UTC()); err != nil {
+		w.progress.finish("download_reconcile", "下载状态对账结束")
 		if contextErr := sanitizedDownloadContextError(ctx, err); contextErr != nil {
 			return contextErr
 		}
 		return ErrDownloadReconcileExecution
 	}
+	w.progress.finish("download_reconcile", "下载状态对账完成")
 	return nil
 }
 
@@ -117,10 +122,18 @@ func registerDownloadReconcileWorker(
 	workers *river.Workers,
 	handler DownloadReconcileHandler,
 ) (bool, error) {
+	return registerDownloadReconcileWorkerWithProgress(workers, handler, nil)
+}
+
+func registerDownloadReconcileWorkerWithProgress(
+	workers *river.Workers,
+	handler DownloadReconcileHandler,
+	progress *progressTracker,
+) (bool, error) {
 	if handler == nil {
 		return false, nil
 	}
-	if err := river.AddWorkerSafely(workers, &downloadReconcileWorker{handler: handler}); err != nil {
+	if err := river.AddWorkerSafely(workers, &downloadReconcileWorker{handler: handler, progress: progress}); err != nil {
 		return false, errors.New("注册下载对账任务 worker 失败")
 	}
 	return true, nil
@@ -159,6 +172,7 @@ func (m *Manager) EnqueueDownloadReconcile(ctx context.Context) error {
 		}
 		return ErrDownloadReconcileExecution
 	}
+	m.progress.markTriggered("download_reconcile", "正在准备执行下载状态对账...")
 	return nil
 }
 

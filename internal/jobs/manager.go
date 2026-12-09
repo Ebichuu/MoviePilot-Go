@@ -99,6 +99,9 @@ type Manager struct {
 	// mediaServerPeriodicGeneration 每次重建计划时递增，用于给周期任务换新 ID：
 	// River v0.24 的 Remove 不释放 ID 唯一性，同名服务器必须换 ID 才能重建。
 	mediaServerPeriodicGeneration uint64
+
+	progress         *progressTracker
+	progressInitOnce sync.Once
 }
 
 // Migrate 使用运行期 pgxpool 创建或升级 River 表。
@@ -123,33 +126,34 @@ func NewManagerWithConfig(pool *pgxpool.Pool, logger *slog.Logger, config Manage
 	if pool == nil {
 		return nil, errors.New("River 需要已初始化的 pgxpool")
 	}
+	progress := newProgressTracker()
 	workers := river.NewWorkers()
 	river.AddWorker(workers, &probeWorker{pool: pool})
 	downloadMaxWorkers, err := registerDownloadWorker(workers, config)
 	if err != nil {
 		return nil, err
 	}
-	downloadReconcileEnabled, err := registerDownloadReconcileWorker(workers, config.DownloadReconcileHandler)
+	downloadReconcileEnabled, err := registerDownloadReconcileWorkerWithProgress(workers, config.DownloadReconcileHandler, progress)
 	if err != nil {
 		return nil, err
 	}
-	subscriptionSearchEnabled, err := registerSubscriptionSearchWorker(workers, config.SubscriptionSearchHandler)
+	subscriptionSearchEnabled, err := registerSubscriptionSearchWorkerWithProgress(workers, config.SubscriptionSearchHandler, progress)
 	if err != nil {
 		return nil, err
 	}
-	rssSweepEnabled, err := registerRSSSweepWorker(workers, config.RSSSweepHandler)
+	rssSweepEnabled, err := registerRSSSweepWorkerWithProgress(workers, config.RSSSweepHandler, progress)
 	if err != nil {
 		return nil, err
 	}
-	rssPollEnabled, err := registerRSSPollWorker(workers, config.RSSPollHandler)
+	rssPollEnabled, err := registerRSSPollWorkerWithProgress(workers, config.RSSPollHandler, progress)
 	if err != nil {
 		return nil, err
 	}
-	rssMatchEnabled, err := registerRSSMatchWorker(workers, config.RSSMatchHandler)
+	rssMatchEnabled, err := registerRSSMatchWorkerWithProgress(workers, config.RSSMatchHandler, progress)
 	if err != nil {
 		return nil, err
 	}
-	mediaServerSyncEnabled, err := registerMediaServerSyncWorker(workers, config.MediaServerSyncHandler)
+	mediaServerSyncEnabled, err := registerMediaServerSyncWorkerWithProgress(workers, config.MediaServerSyncHandler, progress)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +161,7 @@ func NewManagerWithConfig(pool *pgxpool.Pool, logger *slog.Logger, config Manage
 	if err != nil {
 		return nil, err
 	}
-	organizationSweepEnabled, err := registerOrganizationSweepWorker(workers, config.OrganizationSweepHandler)
+	organizationSweepEnabled, err := registerOrganizationSweepWorkerWithProgress(workers, config.OrganizationSweepHandler, progress)
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +169,7 @@ func NewManagerWithConfig(pool *pgxpool.Pool, logger *slog.Logger, config Manage
 	if err != nil {
 		return nil, err
 	}
-	mediaIndexSweepEnabled, err := registerMediaIndexSweepWorker(workers, config.MediaIndexSweepHandler)
+	mediaIndexSweepEnabled, err := registerMediaIndexSweepWorkerWithProgress(workers, config.MediaIndexSweepHandler, progress)
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +177,7 @@ func NewManagerWithConfig(pool *pgxpool.Pool, logger *slog.Logger, config Manage
 	if err != nil {
 		return nil, err
 	}
-	scrapeSweepEnabled, err := registerScrapeSweepWorker(workers, config.ScrapeSweepHandler)
+	scrapeSweepEnabled, err := registerScrapeSweepWorkerWithProgress(workers, config.ScrapeSweepHandler, progress)
 	if err != nil {
 		return nil, err
 	}
@@ -181,23 +185,23 @@ func NewManagerWithConfig(pool *pgxpool.Pool, logger *slog.Logger, config Manage
 	if err != nil {
 		return nil, err
 	}
-	notificationSweepEnabled, err := registerNotificationSweepWorker(workers, config.NotificationSweepHandler)
+	notificationSweepEnabled, err := registerNotificationSweepWorkerWithProgress(workers, config.NotificationSweepHandler, progress)
 	if err != nil {
 		return nil, err
 	}
-	siteUserDataRefreshEnabled, err := registerSiteUserDataRefreshWorker(workers, config.SiteUserDataRefreshHandler)
+	siteUserDataRefreshEnabled, err := registerSiteUserDataRefreshWorkerWithProgress(workers, config.SiteUserDataRefreshHandler, progress)
 	if err != nil {
 		return nil, err
 	}
-	cleanupSweepEnabled, err := registerCleanupSweepWorker(workers, pool, logger)
+	cleanupSweepEnabled, err := registerCleanupSweepWorkerWithProgress(workers, pool, logger, progress)
 	if err != nil {
 		return nil, err
 	}
-	backupSweepEnabled, err := registerBackupSweepWorker(workers, pool, logger)
+	backupSweepEnabled, err := registerBackupSweepWorkerWithProgress(workers, pool, logger, progress)
 	if err != nil {
 		return nil, err
 	}
-	siteSigninSweepEnabled, err := registerSiteSigninSweepWorker(workers, config.SiteSigninHandler, logger)
+	siteSigninSweepEnabled, err := registerSiteSigninSweepWorkerWithProgress(workers, config.SiteSigninHandler, logger, progress)
 	if err != nil {
 		return nil, err
 	}
@@ -297,6 +301,7 @@ func NewManagerWithConfig(pool *pgxpool.Pool, logger *slog.Logger, config Manage
 	manager := &Manager{
 		client:                     client,
 		startedAt:                  time.Now().UTC(),
+		progress:                   progress,
 		downloadEnabled:            downloadMaxWorkers > 0,
 		downloadReconcileEnabled:   downloadReconcileEnabled,
 		organizationEnabled:        organizationMaxWorkers > 0,
@@ -447,6 +452,7 @@ func (m *Manager) EnqueueOrganizationSweep(ctx context.Context) error {
 		}
 		return ErrOrganizationSweepExecution
 	}
+	m.progress.markTriggered("transfer_sweep", "正在准备执行下载整理恢复...")
 	return nil
 }
 
@@ -525,6 +531,7 @@ func (m *Manager) EnqueueRSSSweep(ctx context.Context, cutoff time.Time) error {
 		}
 		return ErrRSSSweepExecution
 	}
+	m.progress.markTriggered("subscribe_refresh", "正在准备刷新订阅 RSS...")
 	return nil
 }
 

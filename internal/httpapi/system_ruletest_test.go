@@ -227,3 +227,158 @@ func TestSystemRuleTestBuiltinBestVersionPreset(t *testing.T) {
 		t.Fatalf("unexpected builtin wash ruletest response: %+v", resp)
 	}
 }
+
+func TestSystemRuleTestEmptyGroupAndTypedCategorizedEvaluation(t *testing.T) {
+	// 1. 空规则组名应给出明确提示而非 "过滤规则组  不存在！"
+	recEmptyGroup := httptest.NewRecorder()
+	Dependencies{}.systemRuleTest(recEmptyGroup, httptest.NewRequest(
+		http.MethodGet,
+		"/system/ruletest?title=Dune.2021.2160p&rulegroup_name=",
+		nil,
+	))
+	emptyBody := decodeResponseBody(t, recEmptyGroup.Body.Bytes())
+	if emptyBody.Success || emptyBody.Message != "请选择过滤规则组" {
+		t.Fatalf("empty rulegroup_name = %+v", emptyBody)
+	}
+
+	// 2. 带 media_type/category 的规则组在未命中正则时绝不能误判 matched:true，在命中时返回正确 priority
+	kv := &memorySettingsKV{}
+	_ = kv.SetSetting(context.Background(), ruleTestGroupsSetting, []map[string]any{
+		{"name": "电影4K", "rule_string": "4K > 1080P", "media_type": "电影", "category": "动画电影"},
+		{"name": "空规则组", "rule_string": "", "media_type": "", "category": ""},
+	}, false)
+	deps := Dependencies{UserConfigs: kv}
+
+	// 720p 电影未命中 "4K > 1080P" -> matched=false, priority=nil
+	recMiss := httptest.NewRecorder()
+	deps.systemRuleTest(recMiss, httptest.NewRequest(
+		http.MethodGet,
+		"/system/ruletest?title=Spirited.Away.2001.720p.WEB-DL&rulegroup_name=%E7%94%B5%E5%BD%B14K",
+		nil,
+	))
+	var missResp struct {
+		Success bool           `json:"success"`
+		Message string         `json:"message"`
+		Data    map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(recMiss.Body.Bytes(), &missResp); err != nil {
+		t.Fatalf("unmarshal miss: %v", err)
+	}
+	if !missResp.Success || missResp.Data["matched"] != false || missResp.Data["priority"] != nil || missResp.Message == "" {
+		t.Fatalf("expected non-match for 720p against 4K>1080P group, got %+v", missResp)
+	}
+
+	// 电视剧标题测电影规则组 -> 类型不匹配 matched=false
+	recTypeMismatch := httptest.NewRecorder()
+	deps.systemRuleTest(recTypeMismatch, httptest.NewRequest(
+		http.MethodGet,
+		"/system/ruletest?title=Show.S01E01.2160p.WEB-DL&rulegroup_name=%E7%94%B5%E5%BD%B14K",
+		nil,
+	))
+	if err := json.Unmarshal(recTypeMismatch.Body.Bytes(), &missResp); err != nil {
+		t.Fatalf("unmarshal type mismatch: %v", err)
+	}
+	if !missResp.Success || missResp.Data["matched"] != false || !strings.Contains(missResp.Message, "媒体类型") {
+		t.Fatalf("expected media_type mismatch, got %+v", missResp)
+	}
+
+	// 2160p 电影命中第 1 档 -> matched=true, priority=1
+	recHit := httptest.NewRecorder()
+	deps.systemRuleTest(recHit, httptest.NewRequest(
+		http.MethodGet,
+		"/system/ruletest?title=Spirited.Away.2001.2160p.WEB-DL&rulegroup_name=%E7%94%B5%E5%BD%B14K",
+		nil,
+	))
+	var hitResp struct {
+		Success bool           `json:"success"`
+		Data    map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(recHit.Body.Bytes(), &hitResp); err != nil {
+		t.Fatalf("unmarshal hit: %v", err)
+	}
+	if !hitResp.Success || hitResp.Data["matched"] != true || hitResp.Data["priority"] != float64(1) {
+		t.Fatalf("expected priority 1 match, got %+v", hitResp)
+	}
+
+	// 空 rule_string 规则组 -> matched=false
+	recEmptyRule := httptest.NewRecorder()
+	deps.systemRuleTest(recEmptyRule, httptest.NewRequest(
+		http.MethodGet,
+		"/system/ruletest?title=Spirited.Away.2001.2160p&rulegroup_name=%E7%A9%BA%E8%A7%84%E5%88%99%E7%BB%84",
+		nil,
+	))
+	if err := json.Unmarshal(recEmptyRule.Body.Bytes(), &missResp); err != nil {
+		t.Fatalf("unmarshal empty rule: %v", err)
+	}
+	if !missResp.Success || missResp.Data["matched"] != false || missResp.Data["priority"] != nil {
+		t.Fatalf("expected matched=false on empty rule_string, got %+v", missResp)
+	}
+}
+
+func TestSystemModuleHealthAndSettingDefaultsAndMediaServerSanitize(t *testing.T) {
+	deps := Dependencies{Storage: &storageFake{}}
+
+	recList := httptest.NewRecorder()
+	deps.systemModuleList(recList, httptest.NewRequest(http.MethodGet, "/api/v1/system/modulelist", nil))
+	var listResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Modules []map[string]any `json:"modules"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(recList.Body.Bytes(), &listResp); err != nil || !listResp.Success || len(listResp.Data.Modules) != 9 {
+		t.Fatalf("systemModuleList = %s (err=%v)", recList.Body.String(), err)
+	}
+
+	modReq := func(id string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/system/moduletest/"+id, nil)
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("moduleid", id)
+		return r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
+	}
+
+	// StorageModule 已注入 Storage -> success=true
+	recStorageMod := httptest.NewRecorder()
+	deps.systemModuleTest(recStorageMod, modReq("StorageModule"))
+	if body := decodeResponseBody(t, recStorageMod.Body.Bytes()); !body.Success {
+		t.Fatalf("StorageModule = %+v", body)
+	}
+
+	// DownloaderModule 未配置 -> success=false 且 message=""（前端显示灰色「未启用」而非红错）
+	recDlMod := httptest.NewRecorder()
+	deps.systemModuleTest(recDlMod, modReq("DownloaderModule"))
+	if body := decodeResponseBody(t, recDlMod.Body.Bytes()); body.Success || body.Message != "" {
+		t.Fatalf("DownloaderModule unconfigured = %+v", body)
+	}
+
+	// SetupWizard 具体模块 ID -> success=true；WechatClawBotModule -> success=false + 明确拒绝
+	recWiz := httptest.NewRecorder()
+	deps.systemModuleTest(recWiz, modReq("QbittorrentModule"))
+	if body := decodeResponseBody(t, recWiz.Body.Bytes()); !body.Success {
+		t.Fatalf("QbittorrentModule = %+v", body)
+	}
+	recClaw := httptest.NewRecorder()
+	deps.systemModuleTest(recClaw, modReq("WechatClawBotModule"))
+	if body := decodeResponseBody(t, recClaw.Body.Bytes()); body.Success || body.Message == "" {
+		t.Fatalf("WechatClawBotModule = %+v", body)
+	}
+
+	// normalizeLoadedSettingValue 默认值与未知键 null 契约
+	if got := deps.normalizeLoadedSettingValue("SEARCH_SOURCE", nil, false); got != "themoviedb" {
+		t.Fatalf("SEARCH_SOURCE default = %#v", got)
+	}
+	if got, ok := deps.normalizeLoadedSettingValue("TorrentsPriority", "torrent, seeder", true).([]string); !ok || len(got) != 2 || got[1] != "seeder" {
+		t.Fatalf("TorrentsPriority csv = %#v", got)
+	}
+	if got := deps.normalizeLoadedSettingValue("MissingUnknownKey", nil, false); got != nil {
+		t.Fatalf("unknown key = %#v, want nil", got)
+	}
+
+	// sanitizeMediaServersRawJSON 兼容空串 sync_interval 与 V2 switchs 字段
+	sanitized := sanitizeMediaServersRawJSON([]byte(`[{"name":"Emby","type":"emby","enabled":true,"sync_interval":"","switchs":[],"config":{"host":"http://127.0.0.1:8096","apikey":"k","scan_type":""}}]`))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/system/setting/MediaServers", strings.NewReader(string(sanitized)))
+	servers, err := readMediaServersRequest(req, 1<<20)
+	if err != nil || len(servers) != 1 || servers[0].SyncInterval != 0 {
+		t.Fatalf("readMediaServersRequest after sanitize: servers=%+v err=%v", servers, err)
+	}
+}

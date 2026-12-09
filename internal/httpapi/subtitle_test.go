@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
+	"github.com/moviepilot-go/moviepilot-go/internal/storage"
 	"github.com/moviepilot-go/moviepilot-go/internal/subtitle"
 )
 
@@ -127,5 +128,91 @@ func TestSubtitleSearchAndDownloadHandlers(t *testing.T) {
 	_ = json.Unmarshal(escapeRec.Body.Bytes(), &escapeResp)
 	if escapeResp.Success {
 		t.Fatalf("expected escape save_path to be rejected")
+	}
+}
+
+func TestSubtitleDownloadRemoteStorageDirectUpload(t *testing.T) {
+	fileServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("1\n00:00:01,000 --> 00:00:03,000\n远端直传字幕\n"))
+	}))
+	defer fileServer.Close()
+
+	provider := &stubSubtitleProvider{
+		name:   "OpenSubtitles",
+		siteID: 9001,
+		dlURL:  fileServer.URL + "/sub.srt",
+	}
+
+	remoteStore := &fakeRemoteScrapeStorage{uploaded: make(map[string][]byte)}
+	reg := storage.NewProviderRegistry()
+	reg.Register("u115", remoteStore)
+	reg.Register("alipan", remoteStore)
+	reg.Register("smb", remoteStore)
+
+	kv := &memorySettingsKV{}
+	_ = kv.SetSetting(context.Background(), "Directories", []map[string]any{
+		{"storage": "smb", "download_path": "/Share/Movies", "priority": 1},
+	}, false)
+
+	deps := Dependencies{
+		Config:      config.Config{StorageLocalPath: t.TempDir()},
+		Subtitle:    subtitle.NewCoordinator(fileServer.Client(), []string{"zh-cn"}, provider),
+		Storage:     reg,
+		UserConfigs: kv,
+	}
+
+	subItem := subtitle.Subtitle{
+		Site:       9001,
+		SiteName:   "OpenSubtitles",
+		Title:      "Inception.2010.zh",
+		Enclosure:  "opensubtitles://42",
+		FileName:   "Inception.2010.zh.srt",
+		SubtitleID: "42",
+	}
+
+	// 1. 前端 AddSubtitleDownloadDialog 格式：`save_path: "u115:/Media/Movies/Inception"`
+	body1, _ := json.Marshal(map[string]any{
+		"subtitle_in": subItem,
+		"save_path":   "u115:/Media/Movies/Inception",
+	})
+	rec1 := httptest.NewRecorder()
+	deps.downloadSubtitle(rec1, httptest.NewRequest(http.MethodPost, "/download/subtitle", strings.NewReader(string(body1))))
+	var resp1 Response
+	if err := json.Unmarshal(rec1.Body.Bytes(), &resp1); err != nil || !resp1.Success {
+		t.Fatalf("u115 subtitle upload failed: %s", rec1.Body.String())
+	}
+	if got := string(remoteStore.uploaded["u115:/Media/Movies/Inception/Inception.2010.zh.srt"]); !strings.Contains(got, "远端直传字幕") {
+		t.Fatalf("unexpected uploaded u115 subtitle = %q (keys=%v)", got, uploadedKeys(remoteStore.uploaded))
+	}
+
+	// 2. 传入远端视频文件路径时自动取视频所在父目录
+	body2, _ := json.Marshal(map[string]any{
+		"subtitle_in": subItem,
+		"storage":     "alipan",
+		"save_path":   "/Cloud/Inception/Inception.2010.mkv",
+	})
+	rec2 := httptest.NewRecorder()
+	deps.downloadSubtitle(rec2, httptest.NewRequest(http.MethodPost, "/download/subtitle", strings.NewReader(string(body2))))
+	var resp2 Response
+	if err := json.Unmarshal(rec2.Body.Bytes(), &resp2); err != nil || !resp2.Success {
+		t.Fatalf("alipan subtitle upload failed: %s", rec2.Body.String())
+	}
+	if _, ok := remoteStore.uploaded["alipan:/Cloud/Inception/Inception.2010.zh.srt"]; !ok {
+		t.Fatalf("expected alipan subtitle beside video file, keys=%v", uploadedKeys(remoteStore.uploaded))
+	}
+
+	// 3. save_path 留空时自动匹配 Directories 中配置的远端默认目录（smb:/Share/Movies）
+	body3, _ := json.Marshal(map[string]any{
+		"subtitle_in": subItem,
+		"save_path":   "",
+	})
+	rec3 := httptest.NewRecorder()
+	deps.downloadSubtitle(rec3, httptest.NewRequest(http.MethodPost, "/download/subtitle", strings.NewReader(string(body3))))
+	var resp3 Response
+	if err := json.Unmarshal(rec3.Body.Bytes(), &resp3); err != nil || !resp3.Success {
+		t.Fatalf("auto default remote directory subtitle upload failed: %s", rec3.Body.String())
+	}
+	if _, ok := remoteStore.uploaded["smb:/Share/Movies/Inception.2010.zh.srt"]; !ok {
+		t.Fatalf("expected smb auto-matched subtitle upload, keys=%v", uploadedKeys(remoteStore.uploaded))
 	}
 }

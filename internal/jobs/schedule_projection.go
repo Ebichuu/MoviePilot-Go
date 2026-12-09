@@ -42,11 +42,15 @@ func (m *Manager) ScheduledJobs(now time.Time) []ScheduledJob {
 
 	result := make([]ScheduledJob, 0, 12)
 	add := func(id, name, provider string, interval time.Duration) {
+		status := "等待"
+		if m.IsJobRunning(id, now) {
+			status = "正在运行"
+		}
 		result = append(result, ScheduledJob{
 			ID:       id,
 			Name:     name,
 			Provider: provider,
-			Status:   "等待",
+			Status:   status,
 			Interval: interval,
 			NextRun:  nextRun(interval),
 		})

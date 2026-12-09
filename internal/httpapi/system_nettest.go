@@ -55,9 +55,14 @@ func systemNettestTargets(w http.ResponseWriter, _ *http.Request) {
 	writeSuccess(w, items)
 }
 
-// systemNettest 对应 V2 `GET /system/nettest?target_id=...`：只测内置目标，
-// 通过则按 V2 的口径返回「连接成功，耗时 N ms」。
+// systemNettest 保留无依赖降级入口（供单测直接调用），生产路由走 `d.systemNettest`。
 func systemNettest(w http.ResponseWriter, r *http.Request) {
+	(Dependencies{}).systemNettest(w, r)
+}
+
+// systemNettest 对应 V2 `GET /system/nettest?target_id=...`：只测内置目标，
+// 当目标标记 `Proxy: true` 且系统配置了 `PROXY_HOST` 时自动经由代理探测。
+func (d Dependencies) systemNettest(w http.ResponseWriter, r *http.Request) {
 	targetID := strings.TrimSpace(r.URL.Query().Get("target_id"))
 	var target nettestTarget
 	found := false
@@ -71,8 +76,16 @@ func systemNettest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "测试目标不存在"})
 		return
 	}
-	if parsed, err := url.Parse(target.URL); err != nil || parsed.Scheme != "https" {
+	if parsed, err := url.Parse(target.URL); err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "测试目标地址不安全"})
+		return
+	}
+
+	client, clientErr := d.nettestHTTPClient(r.Context(), target.Proxy)
+	if clientErr != nil {
+		writeJSON(w, http.StatusOK, Response{
+			Success: false, Message: "连接失败：" + clientErr.Error(),
+		})
 		return
 	}
 
@@ -85,7 +98,7 @@ func systemNettest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request.Header.Set("User-Agent", "MoviePilot-Go-NetTest/1.0")
-	response, err := http.DefaultClient.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		writeJSON(w, http.StatusOK, Response{
 			Success: false, Message: "连接失败：" + nettestErrorMessage(err),
@@ -101,9 +114,54 @@ func systemNettest(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	ms := float64(elapsed.Microseconds()) / 1000
 	writeJSON(w, http.StatusOK, Response{
-		Success: true, Message: fmt.Sprintf("连接成功，耗时 %.0f ms", float64(elapsed.Microseconds())/1000),
+		Success: true,
+		Message: fmt.Sprintf("连接成功，耗时 %.0f ms", ms),
+		Data:    map[string]any{"time": fmt.Sprintf("%.0f", ms)},
 	})
+}
+
+func (d Dependencies) nettestHTTPClient(ctx context.Context, useProxy bool) (*http.Client, error) {
+	if !useProxy {
+		return http.DefaultClient, nil
+	}
+	rawProxy := d.effectiveProxyHost(ctx)
+	if rawProxy == "" {
+		return http.DefaultClient, nil
+	}
+	parsed, err := url.Parse(rawProxy)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return nil, fmt.Errorf("代理地址配置无效")
+	}
+	var transport *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		transport = base.Clone()
+	} else {
+		transport = &http.Transport{}
+	}
+	transport.Proxy = http.ProxyURL(parsed)
+	return &http.Client{
+		Transport: transport,
+		Timeout:   10 * time.Second,
+	}, nil
+}
+
+func (d Dependencies) effectiveProxyHost(ctx context.Context) string {
+	if d.EnvironmentSettings != nil {
+		if raw, ok := d.EnvironmentSettings.Snapshot()["PROXY_HOST"]; ok && raw != nil {
+			if s := strings.TrimSpace(fmt.Sprint(raw)); s != "" {
+				return s
+			}
+		}
+	}
+	if store := d.userConfigStore(); store != nil {
+		var saved string
+		if found, err := store.GetSetting(ctx, "PROXY_HOST", &saved); err == nil && found && strings.TrimSpace(saved) != "" {
+			return strings.TrimSpace(saved)
+		}
+	}
+	return strings.TrimSpace(d.Config.ProxyHost)
 }
 
 // nettestErrorMessage 把底层网络错误压缩成一句可读提示，避免把内部地址细节透出。

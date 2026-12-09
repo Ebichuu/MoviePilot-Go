@@ -43,7 +43,8 @@ func (a NotificationSweepArgs) Validate() error {
 type NotificationSweepHandler interface{ HandleNotificationSweep(context.Context) error }
 type notificationSweepWorker struct {
 	river.WorkerDefaults[NotificationSweepArgs]
-	handler NotificationSweepHandler
+	handler  NotificationSweepHandler
+	progress *progressTracker
 }
 
 func (w *notificationSweepWorker) Work(ctx context.Context, job *river.Job[NotificationSweepArgs]) error {
@@ -62,22 +63,29 @@ func (w *notificationSweepWorker) Work(ctx context.Context, job *river.Job[Notif
 	if err := job.Args.Validate(); err != nil {
 		return river.JobCancel(err)
 	}
-	if err := w.handler.HandleNotificationSweep(ctx); err != nil {
+	w.progress.begin("notification_sweep", 20, "正在投递待发通知队列...")
+	workCtx := withTrackerProgress(ctx, w.progress, "notification_sweep")
+	if err := w.handler.HandleNotificationSweep(workCtx); err != nil {
+		w.progress.finish("notification_sweep", "通知漏投恢复执行结束")
 		if contextErr := sanitizedNotificationContextError(ctx, err); contextErr != nil {
 			return contextErr
 		}
 		return ErrNotificationSweepExecution
 	}
+	w.progress.finish("notification_sweep", "通知漏投恢复完成")
 	return nil
 }
 func (*notificationSweepWorker) Timeout(*river.Job[NotificationSweepArgs]) time.Duration {
 	return notificationSweepTimeout
 }
 func registerNotificationSweepWorker(workers *river.Workers, handler NotificationSweepHandler) (bool, error) {
+	return registerNotificationSweepWorkerWithProgress(workers, handler, nil)
+}
+func registerNotificationSweepWorkerWithProgress(workers *river.Workers, handler NotificationSweepHandler, progress *progressTracker) (bool, error) {
 	if handler == nil {
 		return false, nil
 	}
-	if err := river.AddWorkerSafely(workers, &notificationSweepWorker{handler: handler}); err != nil {
+	if err := river.AddWorkerSafely(workers, &notificationSweepWorker{handler: handler, progress: progress}); err != nil {
 		return false, errors.New("注册通知恢复 worker 失败")
 	}
 	return true, nil
@@ -108,6 +116,7 @@ func (m *Manager) EnqueueNotificationSweep(ctx context.Context) error {
 		}
 		return ErrNotificationSweepExecution
 	}
+	m.progress.markTriggered("notification_sweep", "正在准备执行通知漏投恢复...")
 	return nil
 }
 

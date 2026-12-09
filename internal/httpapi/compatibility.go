@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,7 @@ type UserConfigStore interface {
 func (d Dependencies) registerPublicCompatibility(router chi.Router) {
 	router.Post("/mfa/passkey/authenticate/start", d.passkeyAuthenticateStart)
 	router.Post("/mfa/passkey/authenticate/finish", d.passkeyAuthenticateFinish)
+	router.With(d.requireFrontendOrBearerToken).Get("/system/global", d.systemGlobal)
 	router.With(authenticateResource(d.Auth)).Get("/system/message", d.systemMessage)
 	// V2 的 `*2` 系列是同一批只读接口的 API_TOKEN 版本，供外部脚本免登录调用，
 	// 因此必须注册在鉴权分组之外，只由 requireAPIToken 校验 ?token=。
@@ -40,20 +42,24 @@ func (d Dependencies) registerPublicCompatibility(router chi.Router) {
 	router.With(d.requireAPIToken).Get("/dashboard/storage2", d.dashboardStorage)
 	router.With(d.requireAPIToken).Get("/dashboard/network2", d.dashboardNetwork)
 	router.With(d.requireAPIToken).Get("/dashboard/schedule2", d.dashboardSchedule)
-	router.With(d.requireAPIToken).Get("/dashboard/schedule2/{job_id}/progress", dashboardScheduleProgress)
+	router.With(d.requireAPIToken).Get("/dashboard/schedule2/{job_id}/progress", d.dashboardScheduleProgress)
 	router.With(d.requireAPIToken).Get("/system/runscheduler2", d.systemRunScheduler)
 	router.With(d.requireAPIToken).Get("/subscribe/list", d.listAllSubscriptions)
 	// 识别接口的 API_TOKEN 版本与登录版本共用同一处理逻辑。
 	router.With(d.requireAPIToken).Get("/media/recognize2", d.recognizeMedia)
 	router.With(d.requireAPIToken).Get("/media/recognize_file2", d.mediaRecognizeFile)
-	// 图片代理与实时日志用资源令牌或 Bearer 鉴权：<img> 与 EventSource 无法带 Authorization 头。
+	// 图片代理与实时日志用资源令牌或 Bearer 鉴权：<img>、<a> 与 EventSource 无法带 Authorization 头。
 	router.With(authenticateResource(d.Auth)).Get("/system/img/*", d.systemImageProxy)
 	router.With(authenticateResource(d.Auth)).Get("/system/cache/image", d.systemCacheImage)
 	router.With(d.authenticateLoggingSuperuser).Get("/system/logging", d.systemLogging)
-	// Webhook 与 Seerr 联动入口支持 API_TOKEN 免登录回调（同时兼容 Bearer JWT）。
+	router.With(d.authenticateLoggingSuperuser).Get("/system/logging/download/{name}", d.systemLoggingDownload)
+	// Webhook 与 Seerr 联动入口支持 API_TOKEN 免登录回调（同时兼容 Bearer JWT），同时注册带/不带尾斜杠路径。
+	router.With(d.requireAPITokenOrBearer).Get("/webhook", webhookProbe)
 	router.With(d.requireAPITokenOrBearer).Get("/webhook/", webhookProbe)
+	router.With(d.requireAPITokenOrBearer).Post("/webhook", d.handleWebhook)
 	router.With(d.requireAPITokenOrBearer).Post("/webhook/", d.handleWebhook)
 	router.Post("/subscribe/seerr", d.seerrSubscribe)
+	router.Post("/subscribe/seerr/", d.seerrSubscribe)
 	// Vue3 联邦插件远程清单与静态模块资源：前端启动与 ESM import() / <link> 加载不带 Bearer 头。
 	router.Get("/plugin/remotes", d.pluginRemotesHandler)
 	router.Get("/plugin/file/{plugin_id}/*", d.pluginStaticFile)
@@ -61,7 +67,9 @@ func (d Dependencies) registerPublicCompatibility(router chi.Router) {
 
 func (d Dependencies) registerProtectedCompatibility(router chi.Router) {
 	router.Get("/message/notification", d.listNotificationHistory)
+	router.Get("/message/notification/", d.listNotificationHistory)
 	router.Delete("/message/notification", d.clearNotificationHistory)
+	router.Delete("/message/notification/", d.clearNotificationHistory)
 	router.Post("/message/webpush/subscribe", d.subscribeWebPush)
 	router.Post("/message/webpush/send", d.sendWebPush)
 	router.With(d.requireManage).Post("/storage/list", d.storageList)
@@ -98,11 +106,13 @@ func (d Dependencies) registerProtectedCompatibility(router chi.Router) {
 	router.With(d.requireAdmin).Get("/dashboard/processes", d.dashboardProcesses)
 	router.With(d.requireAdmin).Get("/dashboard/network", d.dashboardNetwork)
 	router.With(d.requireAdmin).Get("/dashboard/transfer", d.dashboardTransfer)
-	router.With(d.requireAdmin).Get("/dashboard/schedule/{job_id}/progress", dashboardScheduleProgress)
+	router.With(d.requireAdmin).Get("/dashboard/schedule/{job_id}/progress", d.dashboardScheduleProgress)
 
 	router.Get("/transfer/queue", d.transferQueueList)
 	router.Get("/history/transfer", d.transferHistory)
+	router.Get("/history/transfer/", d.transferHistory)
 	router.Get("/history/download", d.downloadHistory)
+	router.Get("/history/download/", d.downloadHistory)
 	router.Get("/transfer/now", d.transferNowList)
 	router.Delete("/transfer/queue", d.removeTransferQueueItem)
 	// 插件：清单/安装/启停/配置/仪表板/详情页/数据/自定义接口走 Go 原生注册表；
@@ -132,13 +142,19 @@ func (d Dependencies) registerProtectedCompatibility(router chi.Router) {
 	router.Post("/plugin/clone/{plugin_id}", refusal("插件克隆需要插件包仓库：本项目不跟踪插件包"))
 	router.With(d.requireAdmin).Post("/plugin/{plugin_id}/action", d.runPluginAction)
 	router.Post("/subscribe/share", d.createSubscribeShare)
+	router.Post("/subscribe/share/", d.createSubscribeShare)
 	router.Get("/subscribe/shares", d.listSubscribeShares)
+	router.Get("/subscribe/shares/", d.listSubscribeShares)
 	router.Delete("/subscribe/share/{share_id}", d.deleteSubscribeShare)
 	router.Get("/subscribe/share/statistics", d.subscribeShareStatistics)
 	router.Post("/subscribe/follow", d.followSubscribeShare)
+	router.Post("/subscribe/follow/", d.followSubscribeShare)
 	router.Get("/subscribe/follow", d.listSubscribeFollows)
+	router.Get("/subscribe/follow/", d.listSubscribeFollows)
 	router.Delete("/subscribe/follow", d.unfollowSubscribeShare)
+	router.Delete("/subscribe/follow/", d.unfollowSubscribeShare)
 	router.Post("/subscribe/fork", d.forkSubscribeShare)
+	router.Post("/subscribe/fork/", d.forkSubscribeShare)
 	router.Get("/subscribe/check", d.checkSubscribeShare)
 	router.Get("/subscribe/refresh", d.refreshSubscribeShare)
 	router.Get("/subscribe/files/{subscribe_id}", d.subscribeFileList)
@@ -155,7 +171,9 @@ func (d Dependencies) registerProtectedCompatibility(router chi.Router) {
 	router.Get("/transfer/name", d.transferName)
 	router.Post("/transfer/episode-format/recommend", d.recommendEpisodeFormat)
 	router.Post("/media/scrape/{storage}", d.scrapeMedia)
+	router.Get("/message", refusal("未启用 AI Agent，无法提供该接口"))
 	router.Get("/message/", refusal("未启用 AI Agent，无法提供该接口"))
+	router.Post("/message", refusal("未启用 AI Agent，无法提供该接口"))
 	router.Post("/message/", refusal("未启用 AI Agent，无法提供该接口"))
 	router.Get("/message/web", refusal("未启用 AI Agent，无法提供该接口"))
 	router.Post("/message/web", refusal("未启用 AI Agent，无法提供该接口"))
@@ -206,7 +224,9 @@ func (d Dependencies) registerProtectedCompatibility(router chi.Router) {
 	router.With(d.requireAdmin).Get("/mcp/tools/{tool_name}/schema", refusal(messageNoMCP))
 	router.With(d.requireAdmin).Post("/mcp/tools/call", refusal(messageNoMCP))
 	router.With(d.requireAdmin).Get("/torrent/cache", d.listTorrentCache)
+	router.With(d.requireAdmin).Get("/torrent/cache/", d.listTorrentCache)
 	router.With(d.requireAdmin).Delete("/torrent/cache", d.clearTorrentCache)
+	router.With(d.requireAdmin).Delete("/torrent/cache/", d.clearTorrentCache)
 	router.With(d.requireAdmin).Delete("/torrent/cache/{domain}/{torrent_hash}", d.deleteTorrentCacheItem)
 	router.With(d.requireAdmin).Post("/torrent/cache/refresh", d.refreshTorrentCache)
 	router.With(d.requireAdmin).Post("/torrent/cache/reidentify/{domain}/{torrent_hash}", d.reidentifyTorrentCacheItem)
@@ -226,19 +246,22 @@ func (d Dependencies) registerProtectedCompatibility(router chi.Router) {
 	router.Post("/mfa/otp/verify", d.mfaOTPVerify)
 	router.Post("/mfa/otp/disable", d.mfaOTPDisable)
 	router.Get("/mfa/status/{username}", d.mfaStatus)
-	router.With(d.requireAdmin).Get("/tmdb/cache", tmdbCache)
-	router.With(d.requireAdmin).Delete("/tmdb/cache", tmdbCacheClear)
-	router.With(d.requireAdmin).Delete("/tmdb/cache/*", tmdbCacheDelete)
+	router.With(d.requireAdmin).Get("/tmdb/cache", d.tmdbCache)
+	router.With(d.requireAdmin).Get("/tmdb/cache/", d.tmdbCache)
+	router.With(d.requireAdmin).Delete("/tmdb/cache", d.tmdbCacheClear)
+	router.With(d.requireAdmin).Delete("/tmdb/cache/", d.tmdbCacheClear)
+	router.With(d.requireAdmin).Delete("/tmdb/cache/*", d.tmdbCacheDelete)
 	router.Get("/tmdb/seasons/{tmdbid}", d.tmdbSeasons)
 	router.Get("/tmdb/{tmdbid}/{season}", d.tmdbSeasonDetail)
 	router.Post("/download/subtitle", d.downloadSubtitle)
-	router.Post("/auth/exchange", authExchange)
-	router.With(d.requireAdmin).Get("/system/logging/download/{name}", d.systemLoggingDownload)
 	router.With(d.requireAdmin).Post("/history/transfer/ai-redo", transferAIRedo)
 	router.With(d.requireAdmin).Post("/history/transfer/{history_id}/ai-redo", transferAIHistoryRedo)
-	router.With(d.requireAdmin).Get("/history/empty/transfer", emptyTransferHistory)
+	router.With(d.requireAdmin).Get("/history/empty/transfer", d.emptyTransferHistory)
 	router.With(d.requireAdmin).Delete("/history/transfer", d.deleteTransferHistory)
-	router.Delete("/history/download", deleteDownloadHistory)
+	router.With(d.requireAdmin).Delete("/history/transfer/", d.deleteTransferHistory)
+	router.Delete("/history/download", d.deleteDownloadHistory)
+	router.Delete("/history/download/", d.deleteDownloadHistory)
+	router.Get("/system/setting/public/PLUGIN_MARKET", d.publicPluginMarketSetting)
 	router.Get("/system/setting/public/{key}", d.publicSetting)
 	router.Get("/system/global/user", d.systemGlobalUser)
 	router.With(d.requireAdmin).Get("/system/versions", d.systemVersionsHandler)
@@ -247,12 +270,12 @@ func (d Dependencies) registerProtectedCompatibility(router chi.Router) {
 	router.With(d.requireAdmin).Get("/system/backup", d.systemBackup)
 	router.With(d.requireAdmin).Post("/system/restore", d.systemRestore)
 	router.With(d.requireAdmin).Get("/system/progress/{process_type}", d.systemProgress)
-	router.With(d.requireAdmin).Get("/system/modulelist", systemModuleList)
-	router.With(d.requireAdmin).Get("/system/moduletest/{moduleid}", systemModuleTest)
-	router.With(d.requireAdmin).Get("/system/restart", systemRestart)
+	router.With(d.requireAdmin).Get("/system/modulelist", d.systemModuleList)
+	router.With(d.requireAdmin).Get("/system/moduletest/{moduleid}", d.systemModuleTest)
+	router.With(d.requireAdmin).Get("/system/restart", d.systemRestart)
 	// 网络诊断与版本统计：目标是服务端内置的固定地址，前端只拿到 id/name/icon。
 	router.Get("/system/nettest/targets", systemNettestTargets)
-	router.Get("/system/nettest", systemNettest)
+	router.Get("/system/nettest", d.systemNettest)
 	router.Get("/system/usage/statistic", systemUsageStatistic)
 	router.With(d.requireAdmin).Get("/system/runscheduler", d.systemRunScheduler)
 	router.Get("/system/ruletest", d.systemRuleTest)
@@ -280,41 +303,6 @@ func emptyList(w http.ResponseWriter, _ *http.Request) {
 
 func emptySuccess(w http.ResponseWriter, _ *http.Request) {
 	writeSuccess(w, nil)
-}
-
-func (d Dependencies) systemMessage(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		return
-	}
-	writeEmptyEvent := func() bool {
-		if _, err := io.WriteString(w, "data: \n\n"); err != nil {
-			return false
-		}
-		flusher.Flush()
-		return true
-	}
-	if !writeEmptyEvent() {
-		return
-	}
-
-	ticker := time.NewTicker(systemMessagePeriod)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case <-ticker.C:
-			if !writeEmptyEvent() {
-				return
-			}
-		}
-	}
 }
 
 func (d Dependencies) getUserConfig(w http.ResponseWriter, r *http.Request) {
@@ -396,6 +384,47 @@ func (d Dependencies) userConfigStore() UserConfigStore {
 		return nil
 	}
 	return d.Store
+}
+
+func (d Dependencies) requireFrontendOrBearerToken(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		header := strings.TrimSpace(r.Header.Get("Authorization"))
+		parts := strings.Fields(header)
+		if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") && d.Auth != nil {
+			claims, err := d.Auth.VerifyAccessToken(parts[1])
+			if err != nil {
+				writeError(w, http.StatusForbidden, "token校验不通过")
+				return
+			}
+			refreshResourceCookie(d.Auth, w, r, claims)
+			ctx := context.WithValue(r.Context(), claimsContextKey, claims)
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+		provided := strings.TrimSpace(r.URL.Query().Get("token"))
+		if provided == "moviepilot" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if expected := strings.TrimSpace(d.Config.APIToken); expected != "" && provided != "" &&
+			subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) == 1 {
+			next.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		writeError(w, http.StatusUnauthorized, "Not authenticated")
+	})
+}
+
+func (d Dependencies) publicPluginMarketSetting(w http.ResponseWriter, r *http.Request) {
+	var value any = ""
+	if store := d.userConfigStore(); store != nil {
+		var saved any
+		if found, err := store.GetSetting(r.Context(), "PLUGIN_MARKET", &saved); err == nil && found && saved != nil {
+			value = saved
+		}
+	}
+	writeSuccess(w, map[string]any{"value": value})
 }
 
 func userConfigStorageKey(r *http.Request, key string) (string, bool) {

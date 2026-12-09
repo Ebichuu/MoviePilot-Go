@@ -66,11 +66,219 @@ type DownloadIntentOwnerStore interface {
 	ListDownloadIntentOwners(context.Context, []string) (map[string]database.DownloadIntentOwner, error)
 }
 
+type dtFlexString string
+
+func (s *dtFlexString) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*s = ""
+		return nil
+	}
+	var str string
+	if err := json.Unmarshal(data, &str); err == nil {
+		*s = dtFlexString(str)
+		return nil
+	}
+	var num json.Number
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&num); err == nil {
+		*s = dtFlexString(num.String())
+		return nil
+	}
+	var flag bool
+	if err := json.Unmarshal(data, &flag); err == nil {
+		if flag {
+			*s = "true"
+		} else {
+			*s = "false"
+		}
+		return nil
+	}
+	return errors.New("invalid string value")
+}
+
+type dtFlexInt int
+
+func (n *dtFlexInt) UnmarshalJSON(data []byte) error {
+	v, ok, err := parseDTFlexInt64(data)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		*n = 0
+		return nil
+	}
+	*n = dtFlexInt(v)
+	return nil
+}
+
+type dtFlexInt64 int64
+
+func (n *dtFlexInt64) UnmarshalJSON(data []byte) error {
+	v, ok, err := parseDTFlexInt64(data)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		*n = 0
+		return nil
+	}
+	*n = dtFlexInt64(v)
+	return nil
+}
+
+type dtFlexOptInt struct {
+	Val *int
+}
+
+func (n *dtFlexOptInt) UnmarshalJSON(data []byte) error {
+	v, ok, err := parseDTFlexInt64(data)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		n.Val = nil
+		return nil
+	}
+	iv := int(v)
+	n.Val = &iv
+	return nil
+}
+
+type dtFlexFloat64 float64
+
+func (n *dtFlexFloat64) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*n = 0
+		return nil
+	}
+	var fv float64
+	if err := json.Unmarshal(data, &fv); err == nil {
+		*n = dtFlexFloat64(fv)
+		return nil
+	}
+	var str string
+	if err := json.Unmarshal(data, &str); err == nil {
+		str = strings.TrimSpace(str)
+		if str == "" {
+			*n = 0
+			return nil
+		}
+		parsed, err := strconv.ParseFloat(str, 64)
+		if err != nil {
+			return err
+		}
+		*n = dtFlexFloat64(parsed)
+		return nil
+	}
+	return errors.New("invalid float value")
+}
+
+type dtFlexBool bool
+
+func (b *dtFlexBool) UnmarshalJSON(data []byte) error {
+	v, ok, err := parseDTFlexBool(data)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		*b = false
+		return nil
+	}
+	*b = dtFlexBool(v)
+	return nil
+}
+
+type dtFlexOptBool struct {
+	Val *bool
+}
+
+func (b *dtFlexOptBool) UnmarshalJSON(data []byte) error {
+	v, ok, err := parseDTFlexBool(data)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		b.Val = nil
+		return nil
+	}
+	b.Val = &v
+	return nil
+}
+
+func parseDTFlexInt64(data []byte) (int64, bool, error) {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		return 0, false, nil
+	}
+	var iv int64
+	if err := json.Unmarshal(data, &iv); err == nil {
+		return iv, true, nil
+	}
+	var fv float64
+	if err := json.Unmarshal(data, &fv); err == nil {
+		return int64(fv), true, nil
+	}
+	var str string
+	if err := json.Unmarshal(data, &str); err == nil {
+		str = strings.TrimSpace(str)
+		if str == "" {
+			return 0, false, nil
+		}
+		if strings.HasPrefix(strings.ToUpper(str), "S") && len(str) > 1 {
+			if sv, sErr := strconv.ParseInt(strings.TrimSpace(str[1:]), 10, 64); sErr == nil {
+				return sv, true, nil
+			}
+		}
+		if iv, err := strconv.ParseInt(str, 10, 64); err == nil {
+			return iv, true, nil
+		}
+		if fv, err := strconv.ParseFloat(str, 64); err == nil {
+			return int64(fv), true, nil
+		}
+		return 0, false, errors.New("invalid int string")
+	}
+	return 0, false, errors.New("invalid int value")
+}
+
+func parseDTFlexBool(data []byte) (bool, bool, error) {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		return false, false, nil
+	}
+	var flag bool
+	if err := json.Unmarshal(data, &flag); err == nil {
+		return flag, true, nil
+	}
+	var iv int64
+	if err := json.Unmarshal(data, &iv); err == nil {
+		return iv != 0, true, nil
+	}
+	var str string
+	if err := json.Unmarshal(data, &str); err == nil {
+		str = strings.TrimSpace(str)
+		if str == "" {
+			return false, false, nil
+		}
+		parsed, err := strconv.ParseBool(str)
+		if err != nil {
+			return false, false, err
+		}
+		return parsed, true, nil
+	}
+	return false, false, errors.New("invalid bool value")
+}
+
 type downloadRequest struct {
-	TorrentIn  downloadTorrentInput `json:"torrent_in"`
-	MediaIn    downloadMediaInput   `json:"media_in,omitempty"`
-	Downloader string               `json:"downloader"`
-	SavePath   string               `json:"save_path"`
+	TorrentIn   downloadTorrentInput `json:"torrent_in"`
+	MediaIn     downloadMediaInput   `json:"media_in,omitempty"`
+	Downloader  string               `json:"downloader"`
+	SavePath    string               `json:"save_path"`
+	MediaSource dtFlexString         `json:"media_source"`
+	MediaID     dtFlexString         `json:"media_id"`
+	TMDBID      dtFlexInt64          `json:"tmdbid"`
 }
 
 // downloadTorrentInput 故意不声明 Cookie、UA、代理及连接字段。
@@ -86,21 +294,23 @@ type downloadTorrentInput struct {
 // downloadMediaInput 只接收 V2 下载入口构建整理成功通知所需的媒体字段。
 // MediaInfo 的其余字段和浏览器附带的未知字段由 encoding/json 兼容性忽略。
 type downloadMediaInput struct {
-	Source       string  `json:"source"`
-	MediaID      string  `json:"media_id"`
-	MediaType    string  `json:"type"`
-	Title        string  `json:"title"`
-	Year         string  `json:"year"`
-	TitleYear    string  `json:"title_year"`
-	Season       *int    `json:"season"`
-	TMDBID       int64   `json:"tmdb_id"`
-	DoubanID     string  `json:"douban_id"`
-	BangumiID    int64   `json:"bangumi_id"`
-	AniListID    int64   `json:"anilist_id"`
-	PosterPath   string  `json:"poster_path"`
-	BackdropPath string  `json:"backdrop_path"`
-	VoteAverage  float64 `json:"vote_average"`
-	Category     string  `json:"category"`
+	Source        string  `json:"source"`
+	MediaIDPrefix string  `json:"mediaid_prefix"`
+	MediaID       string  `json:"media_id"`
+	MediaType     string  `json:"type"`
+	Title         string  `json:"title"`
+	Year          string  `json:"year"`
+	TitleYear     string  `json:"title_year"`
+	Season        *int    `json:"season"`
+	TMDBID        int64   `json:"tmdb_id"`
+	TMDBIDAlt     int64   `json:"tmdbid"`
+	DoubanID      string  `json:"douban_id"`
+	BangumiID     int64   `json:"bangumi_id"`
+	AniListID     int64   `json:"anilist_id"`
+	PosterPath    string  `json:"poster_path"`
+	BackdropPath  string  `json:"backdrop_path"`
+	VoteAverage   float64 `json:"vote_average"`
+	Category      string  `json:"category"`
 }
 
 type downloadDirectorySetting = downloadconfig.Directory
@@ -175,20 +385,21 @@ func (d Dependencies) listDownloads(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	tmdbDomain := d.effectiveTMDBImageDomain(r.Context())
 	items := make([]downloadTorrentView, 0, len(tasks))
 	for _, named := range tasks {
 		if strings.TrimSpace(named.Task.Label) == "" {
 			if !user.SuperUser || !hasV2MoviePilotTag(named.Task.Tags) {
 				continue
 			}
-			items = append(items, projectDownloadTorrent(named, database.DownloadIntentOwner{}))
+			items = append(items, projectDownloadTorrentWithDomain(named, database.DownloadIntentOwner{}, tmdbDomain))
 			continue
 		}
 		owner, found := owners[named.Task.Label]
 		if !found || (!user.SuperUser && owner.UserID != user.ID) {
 			continue
 		}
-		items = append(items, projectDownloadTorrent(named, owner))
+		items = append(items, projectDownloadTorrentWithDomain(named, owner, tmdbDomain))
 	}
 	writeJSON(w, http.StatusOK, items)
 }
@@ -221,6 +432,10 @@ func downloadTaskLabels(tasks []NamedDownloadTask) []string {
 }
 
 func projectDownloadTorrent(named NamedDownloadTask, owner database.DownloadIntentOwner) downloadTorrentView {
+	return projectDownloadTorrentWithDomain(named, owner, "")
+}
+
+func projectDownloadTorrentWithDomain(named NamedDownloadTask, owner database.DownloadIntentOwner, tmdbDomain string) downloadTorrentView {
 	task := named.Task
 	parsed := media.Parse(task.Title, media.Options{})
 	progress := task.ProgressPercent
@@ -241,8 +456,13 @@ func projectDownloadTorrent(named NamedDownloadTask, owner database.DownloadInte
 	if strings.TrimSpace(year) == "" {
 		year = strings.TrimSpace(owner.MediaYear)
 	}
+	imgDomain := strings.TrimSpace(tmdbDomain)
+	if imgDomain == "" {
+		imgDomain = "image.tmdb.org"
+	}
 	mediaMap := map[string]any{}
-	if strings.TrimSpace(owner.MediaTitle) != "" || strings.TrimSpace(owner.MediaType) != "" || strings.TrimSpace(owner.MediaID) != "" {
+	if strings.TrimSpace(owner.MediaTitle) != "" || strings.TrimSpace(owner.MediaType) != "" || strings.TrimSpace(owner.MediaID) != "" ||
+		strings.TrimSpace(owner.Poster) != "" || strings.TrimSpace(owner.Backdrop) != "" {
 		if t := strings.TrimSpace(owner.MediaTitle); t != "" {
 			mediaMap["title"] = t
 		}
@@ -257,12 +477,14 @@ func projectDownloadTorrent(named NamedDownloadTask, owner database.DownloadInte
 				mediaMap["tmdbid"] = tmdbID
 			}
 		}
-		poster := strings.TrimSpace(owner.Poster)
-		backdrop := strings.TrimSpace(owner.Backdrop)
+		poster := resolveTMDBArtworkURL(owner.Poster, imgDomain)
+		backdrop := resolveTMDBArtworkURL(owner.Backdrop, imgDomain)
 		if poster != "" {
+			mediaMap["poster"] = poster
 			mediaMap["poster_path"] = poster
 			mediaMap["image"] = poster
 		} else if backdrop != "" {
+			mediaMap["poster"] = backdrop
 			mediaMap["image"] = backdrop
 		}
 		if backdrop != "" {
@@ -270,6 +492,9 @@ func projectDownloadTorrent(named NamedDownloadTask, owner database.DownloadInte
 		}
 		if owner.Season > 0 {
 			mediaMap["season"] = fmt.Sprintf("S%02d", owner.Season)
+			if ep := strings.TrimSpace(parsed.Episode()); ep != "" {
+				mediaMap["episode"] = ep
+			}
 		}
 	}
 	return downloadTorrentView{
@@ -496,7 +721,8 @@ func (d Dependencies) submitDownload(w http.ResponseWriter, r *http.Request) {
 		writeDownloadFailure(w, "下载服务暂不可用")
 		return
 	}
-	successInput, err := buildDownloadSuccessInput(intent.ID, username, request.TorrentIn, request.MediaIn)
+	mediaIn := mergeTopLevelDownloadMedia(r.Context(), d, request)
+	successInput, err := buildDownloadSuccessInput(intent.ID, username, request.TorrentIn, mediaIn)
 	if err != nil {
 		writeDownloadFailure(w, "下载请求无效")
 		return
@@ -507,6 +733,77 @@ func (d Dependencies) submitDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeSuccess(w, map[string]any{"download_id": downloadID.String()})
+}
+
+func mergeTopLevelDownloadMedia(ctx context.Context, d Dependencies, req downloadRequest) downloadMediaInput {
+	out := req.MediaIn
+	if out.TMDBID <= 0 && out.TMDBIDAlt > 0 {
+		out.TMDBID = out.TMDBIDAlt
+	}
+	if strings.TrimSpace(out.Source) == "" && strings.TrimSpace(out.MediaIDPrefix) != "" {
+		out.Source = out.MediaIDPrefix
+	}
+	topID := strings.TrimSpace(string(req.MediaID))
+	topSrc := strings.TrimSpace(string(req.MediaSource))
+	if topID == "" && req.TMDBID > 0 {
+		topID = strconv.FormatInt(int64(req.TMDBID), 10)
+		if topSrc == "" {
+			topSrc = "themoviedb"
+		}
+	}
+	if topID != "" {
+		if topSrc == "" {
+			topSrc = strings.TrimSpace(out.Source)
+			if topSrc == "" {
+				topSrc = "themoviedb"
+			}
+		}
+		out.Source = topSrc
+		out.MediaID = topID
+		if strings.TrimSpace(out.Title) == "" && d.Metadata != nil {
+			normSrc := strings.ToLower(topSrc)
+			if normSrc == "tmdb" {
+				normSrc = "themoviedb"
+			}
+			if meta, ok := d.lookupManualMetadata(ctx, normSrc, topID, out.MediaType); ok {
+				out.Title = meta.Title
+				if meta.Year > 0 && strings.TrimSpace(out.Year) == "" {
+					out.Year = strconv.Itoa(meta.Year)
+				}
+				if strings.TrimSpace(out.MediaType) == "" && meta.Type != "" {
+					out.MediaType = normalizeV2MediaTypeLabel(meta.Type)
+				}
+				if strings.TrimSpace(out.PosterPath) == "" && meta.PosterURL != "" {
+					out.PosterPath = meta.PosterURL
+				}
+				if strings.TrimSpace(out.BackdropPath) == "" && meta.BackdropURL != "" {
+					out.BackdropPath = meta.BackdropURL
+				}
+				if out.VoteAverage <= 0 && meta.VoteAverage > 0 {
+					out.VoteAverage = meta.VoteAverage
+				}
+			}
+		}
+	}
+	return out
+}
+
+func resolveTMDBArtworkURL(rawURL, imageDomain string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	domain := strings.TrimSpace(imageDomain)
+	if domain == "" {
+		domain = "image.tmdb.org"
+	}
+	if strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "//") {
+		if strings.Contains(domain, "://") {
+			return strings.TrimRight(domain, "/") + "/t/p/w500" + trimmed
+		}
+		return "https://" + strings.TrimRight(domain, "/") + "/t/p/w500" + trimmed
+	}
+	return rewriteTMDBImageHost(trimmed, domain)
 }
 
 func buildDownloadSuccessInput(
@@ -563,6 +860,9 @@ func buildDownloadSuccessInput(
 
 func downloadMediaIdentity(input downloadMediaInput) (string, string) {
 	source := strings.ToLower(strings.TrimSpace(input.Source))
+	if source == "" {
+		source = strings.ToLower(strings.TrimSpace(input.MediaIDPrefix))
+	}
 	if source == "tmdb" {
 		source = "themoviedb"
 	}
@@ -570,11 +870,15 @@ func downloadMediaIdentity(input downloadMediaInput) (string, string) {
 		return source, mediaID
 	}
 
+	tmdbID := input.TMDBID
+	if tmdbID <= 0 {
+		tmdbID = input.TMDBIDAlt
+	}
 	identities := []struct {
 		source string
 		id     string
 	}{
-		{source: "themoviedb", id: positiveDownloadMediaID(input.TMDBID)},
+		{source: "themoviedb", id: positiveDownloadMediaID(tmdbID)},
 		{source: "douban", id: strings.TrimSpace(input.DoubanID)},
 		{source: "bangumi", id: positiveDownloadMediaID(input.BangumiID)},
 		{source: "anilist", id: positiveDownloadMediaID(input.AniListID)},
@@ -733,6 +1037,9 @@ func usableQBittorrent(configured downloadconfig.Downloader) bool {
 
 func (d Dependencies) allowedDownloadSavePath(ctx context.Context, requested string) (string, error) {
 	requested = strings.TrimSpace(requested)
+	if strings.HasPrefix(strings.ToLower(requested), "local:") {
+		requested = strings.TrimSpace(requested[len("local:"):])
+	}
 	if requested == "" {
 		return "", nil
 	}
