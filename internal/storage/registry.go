@@ -200,7 +200,34 @@ func (r *ProviderRegistry) ResetConfig(ctx context.Context, storageName string) 
 	return nil
 }
 
+// Move 转发到支持同存储跨目录移动的实现。
+func (r *ProviderRegistry) Move(ctx context.Context, storageName, srcPath, dstPath string) (bool, error) {
+	provider, err := r.lookup(storageName)
+	if err != nil {
+		return false, err
+	}
+	transferer, ok := provider.(FileTransferer)
+	if !ok {
+		return false, ErrUnsupportedStorage
+	}
+	return transferer.Move(ctx, storageName, srcPath, dstPath)
+}
+
+// Copy 转发到支持同存储跨目录复制的实现。
+func (r *ProviderRegistry) Copy(ctx context.Context, storageName, srcPath, dstPath string) (bool, error) {
+	provider, err := r.lookup(storageName)
+	if err != nil {
+		return false, err
+	}
+	transferer, ok := provider.(FileTransferer)
+	if !ok {
+		return false, ErrUnsupportedStorage
+	}
+	return transferer.Copy(ctx, storageName, srcPath, dstPath)
+}
+
 var _ Provider = (*ProviderRegistry)(nil)
 var _ FileOpener = (*ProviderRegistry)(nil)
 var _ FileWriter = (*ProviderRegistry)(nil)
+var _ FileTransferer = (*ProviderRegistry)(nil)
 var _ AuthManager = (*ProviderRegistry)(nil)

@@ -46,6 +46,7 @@ type localRule struct {
 	downloadRoot          string
 	libraryRoot           string
 	mode                  organizer.Mode
+	overwriteMode         string
 	priority              int
 	needNotify            bool
 	renaming              bool
@@ -210,10 +211,15 @@ func selectLocalRule(contentPath string, directories []downloadconfig.Directory)
 		renaming := directory.Renaming != nil && *directory.Renaming
 		libraryTypeFolder := directory.LibraryTypeFolder != nil && *directory.LibraryTypeFolder
 		libraryCategoryFolder := directory.LibraryCategoryFolder != nil && *directory.LibraryCategoryFolder
+		overwriteMode := ""
+		if directory.OverwriteMode != nil {
+			overwriteMode = strings.ToLower(strings.TrimSpace(*directory.OverwriteMode))
+		}
 		rules = append(rules, localRule{
 			downloadRoot:          downloadRoot,
 			libraryRoot:           libraryRoot,
 			mode:                  mode,
+			overwriteMode:         overwriteMode,
 			priority:              priority,
 			needNotify:            needNotify,
 			renaming:              renaming,
@@ -335,6 +341,7 @@ func buildOperations(
 			Source:         source,
 			Target:         target,
 			Mode:           rule.mode,
+			OverwriteMode:  rule.overwriteMode,
 			ExpectedSize:   expectedSize,
 			ExpectedSHA256: expectedSHA256,
 		})

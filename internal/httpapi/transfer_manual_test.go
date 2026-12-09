@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -177,5 +179,107 @@ func TestManualTransferHistoryAndTargetPath(t *testing.T) {
 	}
 	if got := targetResp.Data["target_path"]; got != "/media/movies/沙丘 (2021)/沙丘 (2021) - 2160p.mkv" {
 		t.Fatalf("target_path = %v", got)
+	}
+}
+
+func TestManualTransferV2DialogPreviewAndModes(t *testing.T) {
+	tmp := t.TempDir()
+	srcDir := filepath.Join(tmp, "downloads")
+	dstDir := filepath.Join(tmp, "media")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srcFile := filepath.Join(srcDir, "Dune.2021.1080p.mkv")
+	if err := os.WriteFile(srcFile, []byte("small-payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deps := Dependencies{TransferTracker: NewTransferTracker()}
+
+	// 1. V2 manual/history returns {success:true, data:{history_count, reorganize}}
+	histPayload, _ := json.Marshal(map[string]any{
+		"fileitem": map[string]any{"storage": "local", "type": "file", "path": srcFile, "name": "Dune.2021.1080p.mkv"},
+	})
+	rec := httptest.NewRecorder()
+	deps.manualTransferHistory(rec, httptest.NewRequest(http.MethodPost, "/transfer/manual/history", strings.NewReader(string(histPayload))))
+	var histResp struct {
+		Success bool           `json:"success"`
+		Data    map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &histResp); err != nil || !histResp.Success {
+		t.Fatalf("v2 manual history = %s err=%v", rec.Body.String(), err)
+	}
+	if _, ok := histResp.Data["history_count"]; !ok {
+		t.Fatalf("missing history_count: %+v", histResp.Data)
+	}
+
+	// 2. V2 preview mode returns planned target without creating file
+	previewPayload, _ := json.Marshal(map[string]any{
+		"fileitem":            map[string]any{"storage": "local", "type": "file", "path": srcFile, "name": "Dune.2021.1080p.mkv"},
+		"target_storage":      "local",
+		"target_path":         dstDir,
+		"transfer_type":       "link",
+		"type_name":           "电影",
+		"library_type_folder": true,
+		"preview":             true,
+	})
+	rec = httptest.NewRecorder()
+	deps.manualTransfer(rec, manualTransferRequest(string(previewPayload)))
+	var prevResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Summary map[string]int  `json:"summary"`
+			Items   []v2PreviewItem `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &prevResp); err != nil || !prevResp.Success {
+		t.Fatalf("v2 preview = %s err=%v", rec.Body.String(), err)
+	}
+	if prevResp.Data.Summary["success"] != 1 || len(prevResp.Data.Items) != 1 || !strings.Contains(prevResp.Data.Items[0].Target, "Dune (2021)") {
+		t.Fatalf("unexpected preview result: %+v", prevResp.Data)
+	}
+
+	// 3. Execute hardlink and then test overwrite_mode=size with a larger file
+	execPayload, _ := json.Marshal(map[string]any{
+		"fileitem":            map[string]any{"storage": "local", "type": "file", "path": srcFile, "name": "Dune.2021.1080p.mkv"},
+		"target_storage":      "local",
+		"target_path":         dstDir,
+		"transfer_type":       "link",
+		"type_name":           "电影",
+		"library_type_folder": true,
+		"overwrite_mode":      "size",
+	})
+	rec = httptest.NewRecorder()
+	deps.manualTransfer(rec, manualTransferRequest(string(execPayload)))
+	if body := decodeResponseBody(t, rec.Body.Bytes()); !body.Success {
+		t.Fatalf("v2 hardlink exec failed: %s", rec.Body.String())
+	}
+	targetFile := prevResp.Data.Items[0].Target
+	srcInfo, err1 := os.Stat(srcFile)
+	dstInfo, err2 := os.Stat(targetFile)
+	if err1 != nil || err2 != nil || !os.SameFile(srcInfo, dstInfo) {
+		t.Fatalf("expected hardlink SameFile=true, err1=%v err2=%v", err1, err2)
+	}
+
+	// Larger replacement source with overwrite_mode=size replaces existing target
+	largerSrc := filepath.Join(srcDir, "sub", "Dune.2021.1080p.mkv")
+	_ = os.MkdirAll(filepath.Dir(largerSrc), 0o755)
+	_ = os.WriteFile(largerSrc, []byte("much-larger-remux-video-payload"), 0o644)
+	overwritePayload, _ := json.Marshal(map[string]any{
+		"fileitem":            map[string]any{"storage": "local", "type": "file", "path": largerSrc, "name": "Dune.2021.1080p.mkv"},
+		"target_storage":      "local",
+		"target_path":         dstDir,
+		"transfer_type":       "copy",
+		"type_name":           "电影",
+		"library_type_folder": true,
+		"overwrite_mode":      "size",
+	})
+	rec = httptest.NewRecorder()
+	deps.manualTransfer(rec, manualTransferRequest(string(overwritePayload)))
+	if body := decodeResponseBody(t, rec.Body.Bytes()); !body.Success {
+		t.Fatalf("v2 overwrite_mode=size failed: %s", rec.Body.String())
+	}
+	gotBytes, _ := os.ReadFile(targetFile)
+	if string(gotBytes) != "much-larger-remux-video-payload" {
+		t.Fatalf("overwrite_mode=size content = %q", string(gotBytes))
 	}
 }

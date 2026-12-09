@@ -122,6 +122,33 @@ func (s *Store) ListTransferHistoryFiltered(ctx context.Context, filter Transfer
 			SELECT
 				f.id AS file_id,
 				f.batch_id,
+				'manual:' || f.id::text AS group_key,
+				''::text AS username,
+				TRUE AS manual,
+				''::text AS media_source,
+				''::text AS media_id,
+				f.target_path AS title_year,
+				''::text AS media_type,
+				''::text AS category,
+				''::text AS poster_url,
+				''::text AS backdrop_url,
+				'[]'::jsonb AS file_facts,
+				f.source_path,
+				f.target_path,
+				f.mode,
+				FALSE AS failed,
+				''::text AS err_msg,
+				COALESCE(f.completed_at, f.updated_at) AS created_at
+			FROM organization_files AS f
+			WHERE $1::bool
+			  AND f.state = 'completed'
+			  AND NOT EXISTS (SELECT 1 FROM organization_success_snapshots AS s WHERE s.batch_id = f.batch_id)
+			  AND ($3 = '')
+			  AND ($4 = '%%' OR f.source_path ILIKE $4 OR f.target_path ILIKE $4)
+			UNION ALL
+			SELECT
+				f.id AS file_id,
+				f.batch_id,
 				'failed:' || f.id::text AS group_key,
 				''::text AS username,
 				FALSE AS manual,
@@ -209,6 +236,14 @@ func (s *Store) CountTransferHistoryFiltered(ctx context.Context, filter Transfe
 				  AND ($4 = '%%' OR s.title_year ILIKE $4 OR COALESCE(f.source_path, '') ILIKE $4)
 			) ELSE 0 END)
 			+
+			(CASE WHEN $1::bool AND $3 = '' THEN (
+				SELECT count(*)
+				FROM organization_files AS f
+				WHERE f.state = 'completed'
+				  AND NOT EXISTS (SELECT 1 FROM organization_success_snapshots AS s WHERE s.batch_id = f.batch_id)
+				  AND ($4 = '%%' OR f.source_path ILIKE $4 OR f.target_path ILIKE $4)
+			) ELSE 0 END)
+			+
 			(CASE WHEN $2::bool AND $3 = '' THEN (
 				SELECT count(*)
 				FROM organization_files AS f
@@ -229,7 +264,11 @@ func (s *Store) DeleteFailedTransferHistory(ctx context.Context, fileID int64) (
 	}
 	tag, err := s.db.Pool.Exec(ctx, `
 		DELETE FROM organization_files
-		WHERE id = $1 AND state IN ('failed', 'terminal_failed')`, fileID)
+		WHERE id = $1
+		  AND (
+			state IN ('failed', 'terminal_failed')
+			OR (state = 'completed' AND NOT EXISTS (SELECT 1 FROM organization_success_snapshots AS s WHERE s.batch_id = organization_files.batch_id))
+		  )`, fileID)
 	if err != nil {
 		return false, fmt.Errorf("删除失败整理记录: %w", err)
 	}

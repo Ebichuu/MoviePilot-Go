@@ -48,3 +48,9 @@ type Provider interface {
 	Usage(ctx context.Context, storageName string) (Usage, error)
 	TransType(ctx context.Context, storageName string) (map[string]any, error)
 }
+
+// FileTransferer 是可选能力：支持同存储内的跨目录移动与复制（对齐 V2 StorageBase.move / copy）。
+type FileTransferer interface {
+	Move(ctx context.Context, storageName, srcPath, dstPath string) (bool, error)
+	Copy(ctx context.Context, storageName, srcPath, dstPath string) (bool, error)
+}

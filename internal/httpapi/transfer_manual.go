@@ -17,8 +17,21 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/storage"
 )
 
-// manualTransferHistory 对应 V2 `POST /transfer/manual/history`，读整理链里真实落库的记录（含失败原因）。
+// manualTransferHistory 对应 V2 `POST /transfer/manual/history`：
+// 1. 当请求体携带 V2 `fileitem` / `fileitems` 时，返回 `{success:true, data:{history_count, reorganize}}`；
+// 2. 无请求体时兼容直接读取整理历史列表。
 func (d Dependencies) manualTransferHistory(w http.ResponseWriter, r *http.Request) {
+	if r.Body != nil {
+		rawBody, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if trimmed := strings.TrimSpace(string(rawBody)); trimmed != "" {
+			var v2Req v2ManualHistoryRequest
+			if err := json.Unmarshal([]byte(trimmed), &v2Req); err == nil &&
+				(v2Req.FileItem != nil || len(v2Req.FileItems) > 0) {
+				d.handleV2ManualTransferHistory(w, r, v2Req)
+				return
+			}
+		}
+	}
 	limit := 50
 	if raw := strings.TrimSpace(r.URL.Query().Get("count")); raw != "" {
 		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
@@ -52,44 +65,48 @@ func (d Dependencies) manualTransferHistory(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, items)
 }
 
-// manualTransfer 对应 V2 `POST /transfer/manual`：把指定的一个文件按目标路径整理，
-// 本地存储支持 copy/move/hardlink/symlink（不可变计划 + SHA-256 校验）、可选刮削与刷新媒体库；
-// 支持跨存储（local/smb/alipan/u115/alist）流式搬运与实时进度上报；
-// 同远端存储沿用 storage.Provider.Rename，成功与失败均写入整理历史。
+// manualTransfer 对应 V2 `POST /transfer/manual`：
+// 1. 支持 V2 前端 ReorganizeDialog 完整协议（fileitem/fileitems/logid/preview/background/自动目录与模板命名）；
+// 2. 兼容直接传入 source_path + target_path 的单文件整理请求；
+// 本地存储支持 copy/move/hardlink/symlink（不可变计划 + SHA-256 校验 + overwrite_mode）、刮削与刷新媒体库；
+// 同远端存储优先调用 storage.FileTransferer（如 115 Move/Copy），跨存储走流式读写。
 func (d Dependencies) manualTransfer(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		SourcePath         string `json:"source_path"`
-		TargetPath         string `json:"target_path"`
-		Storage            string `json:"storage"`
-		TargetStorage      string `json:"target_storage"`
-		TransferType       string `json:"transfer_type"`
-		Scrape             bool   `json:"scrape"`
-		RefreshMediaServer bool   `json:"refresh_mediaserver"`
-		TMDBID             int    `json:"tmdbid"`
-		MediaType          string `json:"media_type"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	rawBody, readErr := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if readErr != nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "请求体不是合法 JSON"})
 		return
 	}
-	source := strings.TrimSpace(body.SourcePath)
-	target := strings.TrimSpace(body.TargetPath)
+	var v2Req v2ManualTransferRequest
+	dec := json.NewDecoder(strings.NewReader(string(rawBody)))
+	dec.UseNumber()
+	if err := dec.Decode(&v2Req); err != nil {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "请求体不是合法 JSON"})
+		return
+	}
+	if v2Req.isV2DialogRequest() {
+		d.handleV2ManualTransfer(w, r, v2Req)
+		return
+	}
+
+	source := strings.TrimSpace(v2Req.SourcePath)
+	target := strings.TrimSpace(v2Req.TargetPath)
 	if source == "" || target == "" {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "source_path 与 target_path 不能为空"})
 		return
 	}
-	storageName := strings.TrimSpace(body.Storage)
+	storageName := strings.TrimSpace(v2Req.Storage)
 	if storageName == "" {
 		storageName = "local"
 	}
-	targetStorage := strings.TrimSpace(body.TargetStorage)
+	targetStorage := strings.TrimSpace(v2Req.TargetStorage)
 	if targetStorage == "" {
 		targetStorage = storageName
 	}
-	modeStr := strings.ToLower(strings.TrimSpace(body.TransferType))
+	modeStr := strings.ToLower(strings.TrimSpace(v2Req.TransferType))
 	if modeStr == "" {
 		modeStr = "move"
 	}
+	overwriteMode := strings.ToLower(strings.TrimSpace(v2Req.OverwriteMode))
 
 	if !strings.EqualFold(storageName, targetStorage) {
 		if err := d.executeCrossStorageTransfer(r.Context(), storageName, targetStorage, source, target, modeStr); err != nil {
@@ -123,6 +140,7 @@ func (d Dependencies) manualTransfer(w http.ResponseWriter, r *http.Request) {
 				Source:         source,
 				Target:         target,
 				Mode:           orgMode,
+				OverwriteMode:  overwriteMode,
 				ExpectedSize:   size,
 				ExpectedSHA256: sum,
 			}})
@@ -150,7 +168,19 @@ func (d Dependencies) manualTransfer(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusOK, Response{Success: false, Message: "未配置存储，无法手动整理"})
 				return
 			}
-			done, err := provider.Rename(r.Context(), storageName, source, target, false)
+			var (
+				done bool
+				err  error
+			)
+			if transferer, ok := provider.(storage.FileTransferer); ok && !strings.EqualFold(storageName, "local") {
+				if strings.EqualFold(modeStr, "copy") {
+					done, err = transferer.Copy(r.Context(), storageName, source, target)
+				} else {
+					done, err = transferer.Move(r.Context(), storageName, source, target)
+				}
+			} else {
+				done, err = provider.Rename(r.Context(), storageName, source, target, false)
+			}
 			if err != nil {
 				d.recordManualTransferFailure(r, source, target, modeStr, err.Error())
 				writeJSON(w, http.StatusOK, Response{Success: false, Message: "整理失败：" + err.Error()})
@@ -171,8 +201,10 @@ func (d Dependencies) manualTransfer(w http.ResponseWriter, r *http.Request) {
 	}
 
 	scraped := false
-	if body.Scrape && d.Scraper != nil && strings.EqualFold(targetStorage, "local") {
-		if _, _, err := d.scrapeLocalPath(r.Context(), target, false, body.MediaType, body.TMDBID); err != nil {
+	scrapeEnabled := v2Req.Scrape != nil && *v2Req.Scrape
+	tmdbIDVal, _ := strconv.Atoi(anyToTrimmedString(v2Req.TMDBID))
+	if scrapeEnabled && d.Scraper != nil && strings.EqualFold(targetStorage, "local") {
+		if _, _, err := d.scrapeLocalPath(r.Context(), target, false, v2Req.MediaType, tmdbIDVal); err != nil {
 			if d.Logger != nil {
 				d.Logger.Warn("手动整理后刮削失败", "target", target, "error", err)
 			}
@@ -182,7 +214,8 @@ func (d Dependencies) manualTransfer(w http.ResponseWriter, r *http.Request) {
 	}
 
 	refreshed := false
-	if body.RefreshMediaServer && d.MediaServerRefresher != nil {
+	refreshEnabled := v2Req.RefreshMediaServer != nil && *v2Req.RefreshMediaServer
+	if refreshEnabled && d.MediaServerRefresher != nil {
 		if err := d.MediaServerRefresher.RefreshAllMediaServers(r.Context()); err != nil {
 			if d.Logger != nil {
 				d.Logger.Warn("手动整理后刷新媒体库失败", "error", err)

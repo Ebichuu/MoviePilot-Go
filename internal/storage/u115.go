@@ -578,6 +578,162 @@ func (p *U115Provider) Rename(ctx context.Context, storageName, requested, newNa
 	return true, nil
 }
 
+// Move 复刻 V2 115 同盘跨目录移动（`/open/ufile/move` + 按需 `/open/ufile/update` 重命名）。
+func (p *U115Provider) Move(ctx context.Context, storageName, srcPath, dstPath string) (bool, error) {
+	if err := p.require(ctx, storageName); err != nil {
+		return false, err
+	}
+	accessToken, err := p.ensureAccessToken(ctx)
+	if err != nil {
+		return false, ErrOperationFailed
+	}
+	cleanSrc, err := normalizeVirtualPath(srcPath)
+	if err != nil || cleanSrc == "/" {
+		return false, ErrInvalidRequest
+	}
+	cleanDst, err := normalizeVirtualPath(dstPath)
+	if err != nil || cleanDst == "/" {
+		return false, ErrInvalidRequest
+	}
+	if cleanSrc == cleanDst {
+		return true, nil
+	}
+	srcItem, err := p.resolveByPath(ctx, accessToken, cleanSrc)
+	if err != nil {
+		return false, err
+	}
+	fid := jsonRawToString(srcItem.FileID)
+	if fid == "" {
+		return false, ErrOperationFailed
+	}
+	srcDir := path.Dir(cleanSrc)
+	dstDir := path.Dir(cleanDst)
+	srcBase := path.Base(cleanSrc)
+	dstBase := path.Base(cleanDst)
+
+	p.mu.Lock()
+	baseURL := p.config.BaseURL
+	p.mu.Unlock()
+
+	if srcDir != dstDir {
+		toCID, err := p.ensureFolder(ctx, accessToken, dstDir)
+		if err != nil {
+			return false, err
+		}
+		form := url.Values{}
+		form.Set("file_ids", fid)
+		form.Set("to_cid", toCID)
+		var resp struct {
+			State bool `json:"state"`
+			Code  int  `json:"code"`
+		}
+		if err := p.doForm(ctx, http.MethodPost, baseURL+"/open/ufile/move", accessToken, form, &resp); err != nil {
+			return false, err
+		}
+		if !resp.State && resp.Code != 0 {
+			return false, ErrOperationFailed
+		}
+	}
+	if srcBase != dstBase {
+		validName, err := validateSMBSegment(dstBase)
+		if err != nil {
+			return false, err
+		}
+		form := url.Values{}
+		form.Set("file_id", fid)
+		form.Set("file_name", validName)
+		var resp struct {
+			State bool `json:"state"`
+			Code  int  `json:"code"`
+		}
+		if err := p.doForm(ctx, http.MethodPost, baseURL+"/open/ufile/update", accessToken, form, &resp); err != nil {
+			return false, err
+		}
+		if !resp.State && resp.Code != 0 {
+			return false, ErrOperationFailed
+		}
+	}
+	return true, nil
+}
+
+// Copy 复刻 V2 115 同盘跨目录复制（`/open/ufile/copy` + 按需 `/open/ufile/update` 重命名）。
+func (p *U115Provider) Copy(ctx context.Context, storageName, srcPath, dstPath string) (bool, error) {
+	if err := p.require(ctx, storageName); err != nil {
+		return false, err
+	}
+	accessToken, err := p.ensureAccessToken(ctx)
+	if err != nil {
+		return false, ErrOperationFailed
+	}
+	cleanSrc, err := normalizeVirtualPath(srcPath)
+	if err != nil || cleanSrc == "/" {
+		return false, ErrInvalidRequest
+	}
+	cleanDst, err := normalizeVirtualPath(dstPath)
+	if err != nil || cleanDst == "/" {
+		return false, ErrInvalidRequest
+	}
+	srcItem, err := p.resolveByPath(ctx, accessToken, cleanSrc)
+	if err != nil {
+		return false, err
+	}
+	fid := jsonRawToString(srcItem.FileID)
+	if fid == "" {
+		return false, ErrOperationFailed
+	}
+	dstDir := path.Dir(cleanDst)
+	srcBase := path.Base(cleanSrc)
+	dstBase := path.Base(cleanDst)
+
+	pid, err := p.ensureFolder(ctx, accessToken, dstDir)
+	if err != nil {
+		return false, err
+	}
+	p.mu.Lock()
+	baseURL := p.config.BaseURL
+	p.mu.Unlock()
+
+	form := url.Values{}
+	form.Set("file_id", fid)
+	form.Set("pid", pid)
+	form.Set("nodupli", "1")
+	var resp struct {
+		State bool `json:"state"`
+		Code  int  `json:"code"`
+	}
+	if err := p.doForm(ctx, http.MethodPost, baseURL+"/open/ufile/copy", accessToken, form, &resp); err != nil {
+		return false, err
+	}
+	if !resp.State && resp.Code != 0 {
+		return false, ErrOperationFailed
+	}
+	if srcBase != dstBase {
+		copiedPath := path.Join(dstDir, srcBase)
+		if copied, rerr := p.resolveByPath(ctx, accessToken, copiedPath); rerr == nil {
+			if newFID := jsonRawToString(copied.FileID); newFID != "" {
+				validName, verr := validateSMBSegment(dstBase)
+				if verr != nil {
+					return false, verr
+				}
+				renameForm := url.Values{}
+				renameForm.Set("file_id", newFID)
+				renameForm.Set("file_name", validName)
+				var rresp struct {
+					State bool `json:"state"`
+					Code  int  `json:"code"`
+				}
+				if err := p.doForm(ctx, http.MethodPost, baseURL+"/open/ufile/update", accessToken, renameForm, &rresp); err != nil {
+					return false, err
+				}
+				if !rresp.State && rresp.Code != 0 {
+					return false, ErrOperationFailed
+				}
+			}
+		}
+	}
+	return true, nil
+}
+
 // Usage 查询 115 网盘空间使用情况。
 func (p *U115Provider) Usage(ctx context.Context, storageName string) (Usage, error) {
 	if err := p.require(ctx, storageName); err != nil {
@@ -951,4 +1107,5 @@ func (p *U115Provider) exportConfigLocked() map[string]any {
 
 var _ Provider = (*U115Provider)(nil)
 var _ FileOpener = (*U115Provider)(nil)
+var _ FileTransferer = (*U115Provider)(nil)
 var _ AuthManager = (*U115Provider)(nil)

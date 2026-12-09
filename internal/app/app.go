@@ -560,6 +560,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	dirMonitor := newDirectoryMonitor(store, namingTemplatesFn, logger)
 	if dirMonitor != nil {
 		dirMonitor.SetPostHooks(metadataCoordinator, manualScraper, mediaServerRuntime, eventBus)
+		dirMonitor.SetStorage(storageProvider)
 		dirMonitor.Start(ctx)
 	}
 	var logReader httpapi.LogReader

@@ -226,12 +226,17 @@ func (p *LocalProvider) Usage(ctx context.Context, storageName string) (Usage, e
 	return Usage{Total: float64(total), Available: float64(available)}, nil
 }
 
-// TransType 返回支持的整理方式；本地实现暂未声明，返回空对象。
+// TransType 返回 V2 本地存储支持的整理方式（对齐 app/modules/filemanager/storages/local.py）。
 func (p *LocalProvider) TransType(ctx context.Context, storageName string) (map[string]any, error) {
 	if _, err := p.root(storageName); err != nil {
 		return nil, err
 	}
-	return map[string]any{}, nil
+	return map[string]any{
+		"move":     "移动",
+		"copy":     "复制",
+		"link":     "硬链接",
+		"softlink": "软链接",
+	}, nil
 }
 
 func itemModifyTime(item Item) float64 {

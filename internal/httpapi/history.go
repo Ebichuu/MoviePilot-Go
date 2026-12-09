@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"net/http"
 	"path"
 	"sort"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
+	"github.com/moviepilot-go/moviepilot-go/internal/media"
 )
 
 // transferHistoryItem 对应 V2 `schemas.TransferHistory`，覆盖成功与失败整理记录。
@@ -77,7 +79,7 @@ func (d Dependencies) transferHistory(w http.ResponseWriter, r *http.Request) {
 	items := make([]transferHistoryItem, 0, len(entries))
 	for index, entry := range entries {
 		id := (page-1)*count + index + 1
-		if entry.Failed && entry.FileID > 0 {
+		if entry.FileID > 0 {
 			id = int(entry.FileID)
 		}
 		items = append(items, newTransferHistoryItem(entry, id))
@@ -87,8 +89,23 @@ func (d Dependencies) transferHistory(w http.ResponseWriter, r *http.Request) {
 
 func newTransferHistoryItem(entry database.TransferHistoryEntry, id int) transferHistoryItem {
 	rawTitle := entry.TitleYear
+	mediaType := entry.MediaType
 	if entry.Failed && rawTitle == entry.SourcePath && entry.SourcePath != "" {
 		rawTitle = path.Base(strings.ReplaceAll(entry.SourcePath, `\`, "/"))
+	} else if entry.Manual && rawTitle == entry.TargetPath && entry.TargetPath != "" {
+		parsed := media.Parse(path.Base(strings.ReplaceAll(entry.TargetPath, `\`, "/")), media.Options{})
+		if parsed.Name() != "" {
+			if parsed.Year != "" {
+				rawTitle = parsed.Name() + " (" + parsed.Year + ")"
+			} else {
+				rawTitle = parsed.Name()
+			}
+		} else {
+			rawTitle = path.Base(strings.ReplaceAll(entry.TargetPath, `\`, "/"))
+		}
+		if mediaType == "" && parsed.Type != "" && parsed.Type != media.TypeUnknown {
+			mediaType = string(parsed.Type)
+		}
 	}
 	title, year := splitTitleYear(rawTitle)
 	item := transferHistoryItem{
@@ -96,7 +113,7 @@ func newTransferHistoryItem(entry database.TransferHistoryEntry, id int) transfe
 		Src:         nullableNonEmptyString(entry.SourcePath),
 		Dest:        nullableNonEmptyString(entry.TargetPath),
 		Mode:        nullableNonEmptyString(entry.Mode),
-		Type:        entry.MediaType,
+		Type:        mediaType,
 		Category:    entry.Category,
 		Title:       title,
 		Year:        year,
@@ -226,20 +243,33 @@ func deleteTransferHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteTransferHistory 对应 V2 `DELETE /history/transfer`：
-// 允许删除失败的整理文件记录（?id=<file_id>），同时继续保护不可删除的成功幂等快照。
+// 允许删除失败或手动整理记录（支持 ?id=<file_id> 与 V2 JSON body {"id": <file_id>}），
+// 同时继续保护不可删除的下载器自动整理成功幂等快照。
 func (d Dependencies) deleteTransferHistory(w http.ResponseWriter, r *http.Request) {
 	if d.Store != nil {
+		var fileID int64
 		if rawID := strings.TrimSpace(r.URL.Query().Get("id")); rawID != "" {
-			if fileID, err := strconv.ParseInt(rawID, 10, 64); err == nil && fileID > 0 {
-				deleted, delErr := d.Store.DeleteFailedTransferHistory(r.Context(), fileID)
-				if delErr != nil {
-					writeError(w, http.StatusInternalServerError, "删除整理失败记录失败")
-					return
-				}
-				if deleted {
-					writeSuccess(w, map[string]any{"deleted": fileID})
-					return
-				}
+			if parsed, err := strconv.ParseInt(rawID, 10, 64); err == nil && parsed > 0 {
+				fileID = parsed
+			}
+		}
+		if fileID <= 0 && r.Body != nil {
+			var payload struct {
+				ID int64 `json:"id"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&payload); err == nil && payload.ID > 0 {
+				fileID = payload.ID
+			}
+		}
+		if fileID > 0 {
+			deleted, delErr := d.Store.DeleteFailedTransferHistory(r.Context(), fileID)
+			if delErr != nil {
+				writeError(w, http.StatusInternalServerError, "删除整理失败记录失败")
+				return
+			}
+			if deleted {
+				writeSuccess(w, map[string]any{"deleted": fileID})
+				return
 			}
 		}
 	}

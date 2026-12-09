@@ -3,9 +3,12 @@ package storage
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha1"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -13,13 +16,15 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
 	alipanUploadChunkSize = 10 << 20 // 10 MiB per part
-	u115PreHashSize       = 128 << 20
+	u115PreHashSize       = 128 << 10 // 115 Open API preid 为前 128 KiB 的 SHA1（对齐 V2 u115.py）
 )
 
 // FileWriter 是可选能力：将文件内容流式写入/上传到指定存储路径（用于跨存储整理）。
@@ -421,7 +426,25 @@ func (p *U115Provider) ensureFolder(ctx context.Context, accessToken, dirPath st
 	return parentID, nil
 }
 
-// Write 通过 115 Open API `/open/upload/init` 发起秒传或直传上传。
+type u115UploadInitData struct {
+	Status    int    `json:"status"`
+	PickCode  string `json:"pick_code"`
+	SignKey   string `json:"sign_key"`
+	SignCheck string `json:"sign_check"`
+	Bucket    string `json:"bucket"`
+	Object    string `json:"object"`
+	UploadURL string `json:"upload_url"`
+	Callback  struct {
+		Callback    string `json:"callback"`
+		CallbackVar string `json:"callback_var"`
+	} `json:"callback"`
+}
+
+// Write 复刻 V2 115 Open API 上传全流程：
+// 1. `/open/upload/init`（前 128KiB + 全量大写 SHA1）
+// 2. status==7 二次区间校验（sign_check -> sign_val 重试 init）
+// 3. status==2 秒传直接成功
+// 4. status==1 走直传 URL 或 `/open/upload/get_token` 阿里云 OSS STS 签名 PUT（含 callback）。
 func (p *U115Provider) Write(ctx context.Context, storageName, requested string, reader io.Reader, _ int64) error {
 	if reader == nil {
 		return ErrInvalidRequest
@@ -458,36 +481,56 @@ func (p *U115Provider) Write(ctx context.Context, storageName, requested string,
 	baseURL := p.config.BaseURL
 	p.mu.Unlock()
 
-	form := url.Values{}
-	form.Set("file_name", path.Base(cleanPath))
-	form.Set("file_size", strconv.FormatInt(totalSize, 10))
-	form.Set("target", "U_1_"+targetCID)
-	form.Set("fileid", fullSHA1)
-	form.Set("preid", preSHA1)
+	callInit := func(signKey, signVal string) (u115UploadInitData, error) {
+		form := url.Values{}
+		form.Set("file_name", path.Base(cleanPath))
+		form.Set("file_size", strconv.FormatInt(totalSize, 10))
+		form.Set("target", "U_1_"+targetCID)
+		form.Set("fileid", strings.ToUpper(fullSHA1))
+		form.Set("preid", strings.ToUpper(preSHA1))
+		if signKey != "" && signVal != "" {
+			form.Set("sign_key", signKey)
+			form.Set("sign_val", strings.ToUpper(signVal))
+		}
+		var resp struct {
+			State bool               `json:"state"`
+			Code  int                `json:"code"`
+			Data  u115UploadInitData `json:"data"`
+		}
+		if err := p.doForm(ctx, http.MethodPost, baseURL+"/open/upload/init", accessToken, form, &resp); err != nil {
+			return u115UploadInitData{}, ErrOperationFailed
+		}
+		if !resp.State && resp.Code != 0 {
+			return u115UploadInitData{}, ErrOperationFailed
+		}
+		return resp.Data, nil
+	}
 
-	var initResp struct {
-		State bool `json:"state"`
-		Code  int  `json:"code"`
-		Data  struct {
-			Status    int    `json:"status"`
-			UploadURL string `json:"upload_url"`
-		} `json:"data"`
+	initData, err := callInit("", "")
+	if err != nil {
+		return err
 	}
-	if err := p.doForm(ctx, http.MethodPost, baseURL+"/open/upload/init", accessToken, form, &initResp); err != nil {
-		return ErrOperationFailed
-	}
-	if !initResp.State {
-		return ErrOperationFailed
+	// status == 7 表示 115 要求对指定字节区间 [start, end] 做二次 SHA1 校验。
+	if initData.Status == 7 && strings.TrimSpace(initData.SignKey) != "" && strings.TrimSpace(initData.SignCheck) != "" {
+		signVal, rangeErr := computeFileRangeSHA1(tmpFile, initData.SignCheck)
+		if rangeErr != nil {
+			return ErrOperationFailed
+		}
+		initData, err = callInit(initData.SignKey, signVal)
+		if err != nil {
+			return err
+		}
 	}
 	// status == 2 表示 115 秒传直接命中完成。
-	if initResp.Data.Status == 2 {
+	if initData.Status == 2 {
 		return nil
 	}
-	if strings.TrimSpace(initResp.Data.UploadURL) != "" {
+	// 兼容直接返回 upload_url 的网关/mock。
+	if strings.TrimSpace(initData.UploadURL) != "" {
 		if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
 			return ErrOperationFailed
 		}
-		putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, strings.TrimSpace(initResp.Data.UploadURL), tmpFile)
+		putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, strings.TrimSpace(initData.UploadURL), tmpFile)
 		if err != nil {
 			return ErrOperationFailed
 		}
@@ -503,7 +546,130 @@ func (p *U115Provider) Write(ctx context.Context, storageName, requested string,
 		}
 		return nil
 	}
+	// 真实 115 Open API 非秒传流程：获取 OSS STS 凭证并执行带 callback 的签名 PUT。
+	if strings.TrimSpace(initData.Bucket) != "" && strings.TrimSpace(initData.Object) != "" {
+		return p.uploadToOSS(ctx, baseURL, accessToken, tmpFile, totalSize, initData)
+	}
 	return ErrOperationFailed
+}
+
+func computeFileRangeSHA1(f *os.File, signCheck string) (string, error) {
+	parts := strings.Split(strings.TrimSpace(signCheck), "-")
+	if len(parts) != 2 {
+		return "", ErrOperationFailed
+	}
+	start, err1 := strconv.ParseInt(strings.TrimSpace(parts[0]), 10, 64)
+	end, err2 := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
+	if err1 != nil || err2 != nil || start < 0 || end < start {
+		return "", ErrOperationFailed
+	}
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return "", err
+	}
+	h := sha1.New()
+	if _, err := io.CopyN(h, f, end-start+1); err != nil && err != io.EOF {
+		return "", err
+	}
+	return strings.ToUpper(hex.EncodeToString(h.Sum(nil))), nil
+}
+
+func (p *U115Provider) uploadToOSS(
+	ctx context.Context,
+	baseURL, accessToken string,
+	tmpFile *os.File,
+	totalSize int64,
+	initData u115UploadInitData,
+) error {
+	var tokenResp struct {
+		State bool `json:"state"`
+		Code  int  `json:"code"`
+		Data  struct {
+			Endpoint        string `json:"endpoint"`
+			AccessKeyID     string `json:"AccessKeyId"`
+			AccessKeySecret string `json:"AccessKeySecret"`
+			SecurityToken   string `json:"SecurityToken"`
+		} `json:"data"`
+	}
+	if err := p.doForm(ctx, http.MethodGet, baseURL+"/open/upload/get_token", accessToken, nil, &tokenResp); err != nil {
+		return ErrOperationFailed
+	}
+	if (!tokenResp.State && tokenResp.Code != 0) ||
+		strings.TrimSpace(tokenResp.Data.Endpoint) == "" ||
+		strings.TrimSpace(tokenResp.Data.AccessKeyID) == "" ||
+		strings.TrimSpace(tokenResp.Data.AccessKeySecret) == "" {
+		return ErrOperationFailed
+	}
+
+	rawEndpoint := strings.TrimSpace(tokenResp.Data.Endpoint)
+	bucket := strings.TrimSpace(initData.Bucket)
+	object := strings.TrimLeft(strings.TrimSpace(initData.Object), "/")
+	var targetURL string
+	if strings.HasPrefix(strings.ToLower(rawEndpoint), "http://") {
+		targetURL = fmt.Sprintf("%s/%s", strings.TrimRight(rawEndpoint, "/"), object)
+	} else {
+		host := strings.TrimRight(strings.TrimPrefix(rawEndpoint, "https://"), "/")
+		targetURL = fmt.Sprintf("https://%s.%s/%s", bucket, host, object)
+	}
+
+	if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
+		return ErrOperationFailed
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, targetURL, tmpFile)
+	if err != nil {
+		return ErrOperationFailed
+	}
+	req.ContentLength = totalSize
+	contentType := "application/octet-stream"
+	dateStr := time.Now().UTC().Format(http.TimeFormat)
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("Date", dateStr)
+
+	ossHeaders := map[string]string{}
+	if st := strings.TrimSpace(tokenResp.Data.SecurityToken); st != "" {
+		req.Header.Set("x-oss-security-token", st)
+		ossHeaders["x-oss-security-token"] = st
+	}
+	if cb := strings.TrimSpace(initData.Callback.Callback); cb != "" {
+		encodedCB := base64.StdEncoding.EncodeToString([]byte(cb))
+		req.Header.Set("x-oss-callback", encodedCB)
+		ossHeaders["x-oss-callback"] = encodedCB
+	}
+	if cbVar := strings.TrimSpace(initData.Callback.CallbackVar); cbVar != "" {
+		encodedVar := base64.StdEncoding.EncodeToString([]byte(cbVar))
+		req.Header.Set("x-oss-callback-var", encodedVar)
+		ossHeaders["x-oss-callback-var"] = encodedVar
+	}
+
+	// 阿里云 OSS V1 HMAC-SHA1 签名。
+	keys := make([]string, 0, len(ossHeaders))
+	for k := range ossHeaders {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var canonHeaders strings.Builder
+	for _, k := range keys {
+		canonHeaders.WriteString(k)
+		canonHeaders.WriteByte(':')
+		canonHeaders.WriteString(ossHeaders[k])
+		canonHeaders.WriteByte('\n')
+	}
+	stringToSign := fmt.Sprintf("PUT\n\n%s\n%s\n%s/%s/%s",
+		contentType, dateStr, canonHeaders.String(), bucket, object)
+	mac := hmac.New(sha1.New, []byte(strings.TrimSpace(tokenResp.Data.AccessKeySecret)))
+	_, _ = mac.Write([]byte(stringToSign))
+	signature := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+	req.Header.Set("Authorization", fmt.Sprintf("OSS %s:%s", strings.TrimSpace(tokenResp.Data.AccessKeyID), signature))
+
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return ErrOperationFailed
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ErrOperationFailed
+	}
+	return nil
 }
 
 func spoolForUpload(reader io.Reader, preBytes int64) (*os.File, int64, string, error) {

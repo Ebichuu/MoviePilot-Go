@@ -33,6 +33,7 @@ type Operation struct {
 	Source         string `json:"source"`
 	Target         string `json:"target"`
 	Mode           Mode   `json:"mode"`
+	OverwriteMode  string `json:"overwrite_mode,omitempty"`
 	ExpectedSize   int64  `json:"expected_size"`
 	ExpectedSHA256 string `json:"expected_sha256"`
 }
@@ -174,6 +175,7 @@ func normalizeOperation(root string, operation Operation) (Operation, error) {
 		Source:         source,
 		Target:         target,
 		Mode:           operation.Mode,
+		OverwriteMode:  strings.ToLower(strings.TrimSpace(operation.OverwriteMode)),
 		ExpectedSize:   operation.ExpectedSize,
 		ExpectedSHA256: operation.ExpectedSHA256,
 	}, nil
@@ -273,14 +275,40 @@ func executeOperation(
 		return err
 	}
 
-	if _, targetErr := os.Lstat(operation.Target); targetErr == nil {
+	if existingInfo, targetErr := os.Lstat(operation.Target); targetErr == nil {
 		if err := verifyPlannedTarget(ctx, operation); err != nil {
-			return fmt.Errorf("目标已存在且指纹不匹配: %w", err)
+			switch strings.ToLower(strings.TrimSpace(operation.OverwriteMode)) {
+			case "never":
+				// V2 never：目标已存在时跳过，不覆盖也不删除源文件。
+				return nil
+			case "size":
+				// V2 size：仅在源文件体积更大时覆盖，否则保留现有目标。
+				existingSize := existingInfo.Size()
+				if existingInfo.Mode()&os.ModeSymlink != 0 {
+					if statInfo, statErr := os.Stat(operation.Target); statErr == nil {
+						existingSize = statInfo.Size()
+					}
+				}
+				if sourceInfo.Size() <= existingSize {
+					return nil
+				}
+				if rmErr := os.Remove(operation.Target); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+					return fmt.Errorf("移除旧目标文件失败: %w", rmErr)
+				}
+			case "always", "latest":
+				// V2 always / latest：直接移除旧目标后重新提交新文件。
+				if rmErr := os.Remove(operation.Target); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+					return fmt.Errorf("移除旧目标文件失败: %w", rmErr)
+				}
+			default:
+				return fmt.Errorf("目标已存在且指纹不匹配: %w", err)
+			}
+		} else {
+			if operation.Mode == Move {
+				return removeVerifiedMoveSource(ctx, boundary, operation)
+			}
+			return nil
 		}
-		if operation.Mode == Move {
-			return removeVerifiedMoveSource(ctx, boundary, operation)
-		}
-		return nil
 	} else if !errors.Is(targetErr, os.ErrNotExist) {
 		return fmt.Errorf("检查目标文件: %w", targetErr)
 	}

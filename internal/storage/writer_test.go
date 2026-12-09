@@ -138,3 +138,120 @@ func TestFileWritersAcrossProviders(t *testing.T) {
 		t.Fatalf("registry write mismatch")
 	}
 }
+
+func TestU115MoveCopyAndOSSUpload(t *testing.T) {
+	ctx := context.Background()
+
+	var (
+		movedToCID   string
+		copiedToPID  string
+		renamedTo    string
+		initCalls    int
+		gotSignVal   string
+		gotOSSAuth   string
+		gotOSSCB     string
+		gotOSSBody   []byte
+	)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/open/folder/get_info":
+			p := r.URL.Query().Get("path")
+			if p == "/downloads/demo.mkv" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"state": true, "code": 0,
+					"data": map[string]any{"file_id": "501", "file_name": "demo.mkv", "file_category": "1"},
+				})
+				return
+			}
+			if p == "/media/电影/demo.mkv" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"state": true, "code": 0,
+					"data": map[string]any{"file_id": "602", "file_name": "demo.mkv", "file_category": "1"},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"state": true, "code": 0,
+				"data": map[string]any{"file_id": "200", "file_name": "电影", "file_category": "0"},
+			})
+		case "/open/ufile/move":
+			_ = r.ParseForm()
+			movedToCID = r.FormValue("to_cid")
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "code": 0})
+		case "/open/ufile/copy":
+			_ = r.ParseForm()
+			copiedToPID = r.FormValue("pid")
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "code": 0})
+		case "/open/ufile/update":
+			_ = r.ParseForm()
+			renamedTo = r.FormValue("file_name")
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": true, "code": 0})
+		case "/open/upload/init":
+			_ = r.ParseForm()
+			initCalls++
+			if initCalls == 1 {
+				// 模拟 115 status==7 二次区间校验
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"state": true, "code": 0,
+					"data": map[string]any{"status": 7, "sign_key": "sk-1", "sign_check": "0-4"},
+				})
+				return
+			}
+			gotSignVal = r.FormValue("sign_val")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"state": true, "code": 0,
+				"data": map[string]any{
+					"status": 1,
+					"bucket": "u115-bucket",
+					"object": "oss/new.mkv",
+					"callback": map[string]any{
+						"callback":     `{"callbackUrl":"https://cb.115.com"}`,
+						"callback_var": `{"x:fid":"1"}`,
+					},
+				},
+			})
+		case "/open/upload/get_token":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"state": true, "code": 0,
+				"data": map[string]any{
+					"endpoint":        srv.URL,
+					"AccessKeyId":     "ak-test",
+					"AccessKeySecret": "sk-secret",
+					"SecurityToken":   "sts-token",
+				},
+			})
+		case "/oss/new.mkv":
+			gotOSSAuth = r.Header.Get("Authorization")
+			gotOSSCB = r.Header.Get("x-oss-callback")
+			gotOSSBody, _ = io.ReadAll(r.Body)
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	u115, err := NewU115Provider(U115Config{BaseURL: srv.URL, AccessToken: "tok"})
+	if err != nil {
+		t.Fatalf("NewU115Provider: %v", err)
+	}
+	if ok, err := u115.Move(ctx, "u115", "/downloads/demo.mkv", "/media/电影/renamed.mkv"); err != nil || !ok {
+		t.Fatalf("u115 Move = (%v, %v)", ok, err)
+	}
+	if movedToCID != "200" || renamedTo != "renamed.mkv" {
+		t.Fatalf("u115 Move params = cid:%q rename:%q", movedToCID, renamedTo)
+	}
+	if ok, err := u115.Copy(ctx, "u115", "/downloads/demo.mkv", "/media/电影/copied.mkv"); err != nil || !ok {
+		t.Fatalf("u115 Copy = (%v, %v)", ok, err)
+	}
+	if copiedToPID != "200" || renamedTo != "copied.mkv" {
+		t.Fatalf("u115 Copy params = pid:%q rename:%q", copiedToPID, renamedTo)
+	}
+	if err := u115.Write(ctx, "u115", "/media/电影/new.mkv", strings.NewReader("hello-oss-115"), 13); err != nil {
+		t.Fatalf("u115 OSS Write: %v", err)
+	}
+	if initCalls != 2 || len(gotSignVal) != 40 || !strings.HasPrefix(gotOSSAuth, "OSS ak-test:") || gotOSSCB == "" || string(gotOSSBody) != "hello-oss-115" {
+		t.Fatalf("u115 OSS upload mismatch: initCalls=%d signVal=%q auth=%q cb=%q body=%q", initCalls, gotSignVal, gotOSSAuth, gotOSSCB, string(gotOSSBody))
+	}
+}

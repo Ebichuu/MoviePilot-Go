@@ -20,6 +20,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	"github.com/moviepilot-go/moviepilot-go/internal/organizer"
+	"github.com/moviepilot-go/moviepilot-go/internal/storage"
 )
 
 const (
@@ -51,12 +52,21 @@ type directoryMonitor struct {
 	scraper     httpapi.ManualScraper
 	refresher   httpapi.MediaServerRefresher
 	eventBus    *events.Bus
+	storage     storage.Provider
 
 	mu        sync.Mutex
 	startedAt time.Time
 	scanning  bool
 	processed map[string]processedFileStamp
 	triggerCh chan struct{}
+}
+
+// SetStorage 注入多存储提供方，使目录监控支持本地→云盘（如 115）与云盘同盘整理。
+func (m *directoryMonitor) SetStorage(provider storage.Provider) {
+	if m == nil {
+		return
+	}
+	m.storage = provider
 }
 
 // SetPostHooks 注入目录监控整理完成后的可选闭环钩子（刮削、媒体库刷新、事件发布）。
@@ -214,13 +224,298 @@ func (m *directoryMonitor) ScanOnce(ctx context.Context) error {
 		if !isDirectoryMonitorEnabled(dir) {
 			continue
 		}
-		downloadRoot, okDown := dir.LocalDownloadPath()
-		libraryRoot, okLib := dir.LocalLibraryPath()
 		mode, okMode := parseMonitorTransferMode(dir.TransferType)
-		if !okDown || !okLib || !okMode {
+		if !okMode {
 			continue
 		}
-		m.scanDirectory(ctx, dir, downloadRoot, libraryRoot, mode, templates)
+		downloadRoot, okDown := dir.LocalDownloadPath()
+		libraryRoot, okLib := dir.LocalLibraryPath()
+		if okDown && okLib {
+			m.scanDirectory(ctx, dir, downloadRoot, libraryRoot, mode, templates)
+			continue
+		}
+		// 非纯本地目录（如 local→u115 或 u115→u115）使用多存储提供方整理。
+		if m.storage != nil {
+			m.scanCloudDirectory(ctx, dir, mode, templates)
+		}
+	}
+	return nil
+}
+
+func (m *directoryMonitor) scanCloudDirectory(
+	ctx context.Context,
+	dir downloadconfig.Directory,
+	mode organizer.Mode,
+	templates organization.NamingTemplates,
+) {
+	srcStorage := ""
+	if dir.Storage != nil {
+		srcStorage = strings.TrimSpace(*dir.Storage)
+	}
+	if srcStorage == "" {
+		srcStorage = "local"
+	}
+	dstStorage := ""
+	if dir.LibraryStorage != nil {
+		dstStorage = strings.TrimSpace(*dir.LibraryStorage)
+	}
+	if dstStorage == "" {
+		dstStorage = srcStorage
+	}
+	srcPath := ""
+	if dir.DownloadPath != nil {
+		srcPath = strings.TrimSpace(*dir.DownloadPath)
+	}
+	dstPath := ""
+	if dir.LibraryPath != nil {
+		dstPath = strings.TrimSpace(*dir.LibraryPath)
+	}
+	if srcPath == "" || dstPath == "" {
+		return
+	}
+	if strings.EqualFold(srcStorage, "local") {
+		absDownload, err := filepath.Abs(srcPath)
+		if err != nil {
+			return
+		}
+		info, err := os.Stat(absDownload)
+		if err != nil || !info.IsDir() {
+			return
+		}
+		now := time.Now()
+		_ = filepath.WalkDir(absDownload, func(filePath string, entry fs.DirEntry, walkErr error) error {
+			if walkErr != nil || ctx.Err() != nil {
+				return nil
+			}
+			if entry.IsDir() {
+				if strings.HasPrefix(entry.Name(), ".") && filePath != absDownload {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			name := entry.Name()
+			if strings.HasPrefix(name, ".") || isTempDownloadFile(name) || !organization.IsVideoFilename(name) {
+				return nil
+			}
+			fileInfo, statErr := entry.Info()
+			if statErr != nil || !fileInfo.Mode().IsRegular() {
+				return nil
+			}
+			if m.stability > 0 && now.Sub(fileInfo.ModTime()) < m.stability {
+				return nil
+			}
+			stamp := processedFileStamp{size: fileInfo.Size(), modTime: fileInfo.ModTime().UnixNano()}
+			key := srcStorage + ":" + filePath + "->" + dstStorage
+			m.mu.Lock()
+			prev, seen := m.processed[key]
+			m.mu.Unlock()
+			if seen && prev == stamp {
+				return nil
+			}
+			if err := m.organizeCloudFile(ctx, dir, srcStorage, dstStorage, filePath, dstPath, mode, templates); err != nil {
+				m.logger.Warn("云盘目录监控整理失败", "source", filePath, "target_storage", dstStorage, "error", err)
+				return nil
+			}
+			m.mu.Lock()
+			m.processed[key] = stamp
+			m.mu.Unlock()
+			return nil
+		})
+		return
+	}
+
+	// 远端存储（如 115）递归扫描目录并执行同盘/跨盘整理。
+	var walkRemote func(dirPath string, depth int)
+	walkRemote = func(dirPath string, depth int) {
+		if depth > 8 || ctx.Err() != nil {
+			return
+		}
+		items, err := m.storage.List(ctx, srcStorage, dirPath, "name", "")
+		if err != nil {
+			return
+		}
+		for _, item := range items {
+			if ctx.Err() != nil {
+				return
+			}
+			if item.Type == "dir" {
+				if strings.HasPrefix(item.Name, ".") {
+					continue
+				}
+				walkRemote(item.Path, depth+1)
+				continue
+			}
+			if strings.HasPrefix(item.Name, ".") || isTempDownloadFile(item.Name) || !organization.IsVideoFilename(item.Name) {
+				continue
+			}
+			var sz int64
+			if item.Size != nil {
+				sz = *item.Size
+			}
+			var mt int64
+			if item.ModifyTime != nil {
+				mt = int64(*item.ModifyTime)
+			}
+			stamp := processedFileStamp{size: sz, modTime: mt}
+			key := srcStorage + ":" + item.Path + "->" + dstStorage
+			m.mu.Lock()
+			prev, seen := m.processed[key]
+			m.mu.Unlock()
+			if seen && prev == stamp {
+				continue
+			}
+			if err := m.organizeCloudFile(ctx, dir, srcStorage, dstStorage, item.Path, dstPath, mode, templates); err != nil {
+				m.logger.Warn("云盘目录监控整理失败", "source", item.Path, "storage", srcStorage, "error", err)
+				continue
+			}
+			m.mu.Lock()
+			m.processed[key] = stamp
+			m.mu.Unlock()
+		}
+	}
+	walkRemote(srcPath, 0)
+}
+
+func (m *directoryMonitor) organizeCloudFile(
+	ctx context.Context,
+	dir downloadconfig.Directory,
+	srcStorage, dstStorage, sourcePath, libraryRoot string,
+	mode organizer.Mode,
+	templates organization.NamingTemplates,
+) error {
+	parsed := media.Parse(path.Base(strings.ReplaceAll(sourcePath, `\`, "/")), media.Options{})
+	mediaType := string(parsed.Type)
+	if dir.MediaType != nil && strings.TrimSpace(*dir.MediaType) != "" {
+		mediaType = strings.TrimSpace(*dir.MediaType)
+	}
+	category := ""
+	if dir.MediaCategory != nil {
+		category = strings.TrimSpace(*dir.MediaCategory)
+	}
+	renaming := dir.Renaming == nil || *dir.Renaming
+	var relTarget string
+	if renaming {
+		rendered, err := organization.RenderRelativeTarget(organization.NamingInput{
+			SourcePath: sourcePath,
+			MediaType:  mediaType,
+			Category:   category,
+		}, templates)
+		if err != nil {
+			_ = m.store.RecordFailedOrganization(ctx, sourcePath, libraryRoot, string(mode), err.Error())
+			return err
+		}
+		relTarget = rendered
+	} else {
+		relTarget = path.Base(strings.ReplaceAll(sourcePath, `\`, "/"))
+	}
+	prefix := make([]string, 0, 2)
+	if dir.LibraryTypeFolder != nil && *dir.LibraryTypeFolder && mediaType != "" && mediaType != string(media.TypeUnknown) {
+		prefix = append(prefix, mediaType)
+	}
+	if dir.LibraryCategoryFolder != nil && *dir.LibraryCategoryFolder && category != "" {
+		prefix = append(prefix, category)
+	}
+	if len(prefix) > 0 {
+		relTarget = path.Join(append(prefix, relTarget)...)
+	}
+	targetPath := path.Join(strings.TrimRight(strings.ReplaceAll(libraryRoot, `\`, "/"), "/"), relTarget)
+
+	if strings.EqualFold(srcStorage, dstStorage) {
+		transferer, ok := m.storage.(storage.FileTransferer)
+		if !ok {
+			err := fmt.Errorf("存储 %s 不支持同盘移动/复制", srcStorage)
+			_ = m.store.RecordFailedOrganization(ctx, sourcePath, targetPath, string(mode), err.Error())
+			return err
+		}
+		var (
+			done bool
+			err  error
+		)
+		if mode == organizer.Copy {
+			done, err = transferer.Copy(ctx, srcStorage, sourcePath, targetPath)
+		} else {
+			done, err = transferer.Move(ctx, srcStorage, sourcePath, targetPath)
+		}
+		if err != nil || !done {
+			if err == nil {
+				err = fmt.Errorf("云盘整理未执行")
+			}
+			_ = m.store.RecordFailedOrganization(ctx, sourcePath, targetPath, string(mode), err.Error())
+			return err
+		}
+	} else {
+		writer, okWriter := m.storage.(storage.FileWriter)
+		if !okWriter {
+			err := fmt.Errorf("存储 %s 不支持上传写入", dstStorage)
+			_ = m.store.RecordFailedOrganization(ctx, sourcePath, targetPath, string(mode), err.Error())
+			return err
+		}
+		var (
+			f    *os.File
+			size int64 = -1
+		)
+		if strings.EqualFold(srcStorage, "local") {
+			var openErr error
+			f, openErr = os.Open(sourcePath)
+			if openErr != nil {
+				_ = m.store.RecordFailedOrganization(ctx, sourcePath, targetPath, string(mode), openErr.Error())
+				return openErr
+			}
+			defer func() { _ = f.Close() }()
+			if info, statErr := f.Stat(); statErr == nil {
+				size = info.Size()
+			}
+			if err := writer.Write(ctx, dstStorage, targetPath, f, size); err != nil {
+				_ = m.store.RecordFailedOrganization(ctx, sourcePath, targetPath, string(mode), err.Error())
+				return err
+			}
+			if mode == organizer.Move {
+				_ = f.Close()
+				_ = os.Remove(sourcePath)
+			}
+		} else {
+			opener, okOpener := m.storage.(storage.FileOpener)
+			if !okOpener {
+				err := fmt.Errorf("存储 %s 不支持读取", srcStorage)
+				_ = m.store.RecordFailedOrganization(ctx, sourcePath, targetPath, string(mode), err.Error())
+				return err
+			}
+			rc, _, openErr := opener.Open(ctx, srcStorage, sourcePath)
+			if openErr != nil {
+				_ = m.store.RecordFailedOrganization(ctx, sourcePath, targetPath, string(mode), openErr.Error())
+				return openErr
+			}
+			defer func() { _ = rc.Close() }()
+			if err := writer.Write(ctx, dstStorage, targetPath, rc, -1); err != nil {
+				_ = m.store.RecordFailedOrganization(ctx, sourcePath, targetPath, string(mode), err.Error())
+				return err
+			}
+			if mode == organizer.Move {
+				_ = rc.Close()
+				_, _ = m.storage.Delete(ctx, srcStorage, sourcePath)
+			}
+		}
+	}
+
+	if err := m.store.RecordManualOrganizationWithMode(ctx, sourcePath, targetPath, string(mode)); err != nil {
+		m.logger.Warn("云盘目录监控记录整理历史失败", "source", sourcePath, "target", targetPath, "error", err)
+	}
+	if m.refresher != nil {
+		_ = m.refresher.RefreshAllMediaServers(ctx)
+	}
+	if m.eventBus != nil {
+		m.eventBus.Publish(events.Event{
+			Type: events.TypeOrganizationCompleted,
+			Payload: map[string]any{
+				"source":         "directory_monitor",
+				"source_path":    sourcePath,
+				"target_path":    targetPath,
+				"storage":        srcStorage,
+				"target_storage": dstStorage,
+				"mode":           string(mode),
+				"media_type":     mediaType,
+			},
+		})
 	}
 	return nil
 }
@@ -351,10 +646,15 @@ func (m *directoryMonitor) organizeMonitoredFile(
 		_ = m.store.RecordFailedOrganization(ctx, sourcePath, targetPath, string(mode), fmt.Sprintf("计算文件指纹失败: %v", err))
 		return err
 	}
+	overwriteMode := ""
+	if dir.OverwriteMode != nil {
+		overwriteMode = strings.ToLower(strings.TrimSpace(*dir.OverwriteMode))
+	}
 	plan, err := organizer.BuildPlan(libraryRoot, []organizer.Operation{{
 		Source:         sourcePath,
 		Target:         targetPath,
 		Mode:           mode,
+		OverwriteMode:  overwriteMode,
 		ExpectedSize:   expectedSize,
 		ExpectedSHA256: expectedSHA256,
 	}})
