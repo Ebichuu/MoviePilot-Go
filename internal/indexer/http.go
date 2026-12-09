@@ -12,6 +12,7 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -40,9 +41,44 @@ func requiresImmediateHTTPAdmission(ctx context.Context) bool {
 	return value
 }
 
+type siteProxyContextKey struct{}
+
+// WithSiteProxy 标记本次站点请求是否通过系统代理（PROXY_HOST / HTTP_PROXY）发出。
+func WithSiteProxy(ctx context.Context, enabled bool) context.Context {
+	if ctx == nil || !enabled {
+		return ctx
+	}
+	return context.WithValue(ctx, siteProxyContextKey{}, true)
+}
+
+func siteUseProxy(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	value, _ := ctx.Value(siteProxyContextKey{}).(bool)
+	return value
+}
+
+type siteRoutingTransport struct {
+	direct *http.Transport
+	proxy  atomic.Pointer[http.Transport]
+}
+
+func (t *siteRoutingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if siteUseProxy(request.Context()) {
+		if proxyTransport := t.proxy.Load(); proxyTransport != nil {
+			return proxyTransport.RoundTrip(request)
+		}
+	}
+	return t.direct.RoundTrip(request)
+}
+
 // HTTPClient 为站点适配器共享受控的 HTTP 传输层。
 type HTTPClient struct {
 	client          *http.Client
+	transport       *siteRoutingTransport
+	workers         int
+	timeout         time.Duration
 	semaphore       chan struct{}
 	maxBodyBytes    int64
 	maxRequestBytes int64
@@ -70,15 +106,18 @@ func NewHTTPClient(workers int, timeout time.Duration, maxBodyBytes int64) (*HTT
 		return nil, errors.New("站点 HTTP 客户端参数无效")
 	}
 	siteClient := &HTTPClient{
+		workers: workers, timeout: timeout,
 		semaphore: make(chan struct{}, workers), maxBodyBytes: maxBodyBytes,
 	}
-	transport := &http.Transport{
+	directTransport := &http.Transport{
 		DialContext: siteClient.dialContext, MaxIdleConns: workers * 2,
 		MaxIdleConnsPerHost: workers, MaxConnsPerHost: workers,
 		IdleConnTimeout: 60 * time.Second, TLSHandshakeTimeout: 10 * time.Second,
 		ResponseHeaderTimeout: timeout, MaxResponseHeaderBytes: maxSiteResponseHeaderBytes,
 	}
-	client := &http.Client{Transport: transport, Timeout: timeout}
+	routing := &siteRoutingTransport{direct: directTransport}
+	siteClient.transport = routing
+	client := &http.Client{Transport: routing, Timeout: timeout}
 	client.CheckRedirect = sameHostRedirect
 	requestLimit := maxBodyBytes
 	if requestLimit > 1<<20 {
@@ -86,6 +125,64 @@ func NewHTTPClient(workers int, timeout time.Duration, maxBodyBytes int64) (*HTT
 	}
 	siteClient.client, siteClient.maxRequestBytes = client, requestLimit
 	return siteClient, nil
+}
+
+// SetProxy 配置站点出口代理（支持 PROXY_HOST 或环境变量 HTTP_PROXY/HTTPS_PROXY）。
+// 仅在站点启用代理或显式传入 WithSiteProxy(ctx, true) 时生效，未开启代理的站点仍走直连与 SSRF 校验。
+func (c *HTTPClient) SetProxy(proxyURL string) error {
+	if c == nil || c.transport == nil {
+		return errors.New("站点 HTTP 客户端未初始化")
+	}
+	proxyFn, enabled, err := siteProxyFunc(proxyURL)
+	if err != nil {
+		return err
+	}
+	var next *http.Transport
+	if enabled {
+		dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+		next = &http.Transport{
+			Proxy: proxyFn, DialContext: dialer.DialContext, MaxIdleConns: c.workers * 2,
+			MaxIdleConnsPerHost: c.workers, MaxConnsPerHost: c.workers,
+			IdleConnTimeout: 60 * time.Second, TLSHandshakeTimeout: 10 * time.Second,
+			ResponseHeaderTimeout: c.timeout, MaxResponseHeaderBytes: maxSiteResponseHeaderBytes,
+		}
+	}
+	previous := c.transport.proxy.Swap(next)
+	if previous != nil {
+		previous.CloseIdleConnections()
+	}
+	return nil
+}
+
+// HasProxy 返回站点客户端当前是否配置了可用的代理通道。
+func (c *HTTPClient) HasProxy() bool {
+	return c != nil && c.transport != nil && c.transport.proxy.Load() != nil
+}
+
+func siteProxyFunc(proxyURL string) (func(*http.Request) (*url.URL, error), bool, error) {
+	trimmed := strings.TrimSpace(proxyURL)
+	if trimmed == "" {
+		probeReq, err := http.NewRequest(http.MethodGet, "https://example.com/", nil)
+		if err == nil {
+			if resolved, perr := http.ProxyFromEnvironment(probeReq); perr == nil && resolved != nil {
+				return http.ProxyFromEnvironment, true, nil
+			}
+		}
+		return nil, false, nil
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return nil, false, fmt.Errorf("站点代理地址无效: %w", err)
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, false, fmt.Errorf("站点代理协议不受支持: %s", parsed.Scheme)
+	}
+	if parsed.Host == "" {
+		return nil, false, errors.New("站点代理地址缺少主机与端口")
+	}
+	return http.ProxyURL(parsed), true, nil
 }
 
 // SetAllowPrivateHosts 放开站点地址的内网限制；默认关闭，仅本地自建站点需要。
@@ -98,7 +195,18 @@ func (c *HTTPClient) SetAllowPrivateHosts(allow bool) {
 
 // CloseIdleConnections 释放共享传输层的空闲连接。
 func (c *HTTPClient) CloseIdleConnections() {
-	if c != nil && c.client != nil {
+	if c == nil {
+		return
+	}
+	if c.transport != nil {
+		if c.transport.direct != nil {
+			c.transport.direct.CloseIdleConnections()
+		}
+		if proxyTransport := c.transport.proxy.Load(); proxyTransport != nil {
+			proxyTransport.CloseIdleConnections()
+		}
+	}
+	if c.client != nil {
 		c.client.CloseIdleConnections()
 	}
 }

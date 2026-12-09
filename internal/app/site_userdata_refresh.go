@@ -57,6 +57,9 @@ func (r *siteUserDataRefresher) RefreshSiteUserData(
 	}
 	adapter, err := r.buildAdapter(runtimeSite)
 	if err != nil || adapter == nil {
+		if r.logger != nil && err != nil {
+			r.logger.Warn("构造站点适配器失败，跳过用户数据刷新", "site_id", runtimeSite.ID, "domain", runtimeSite.Domain, "error", err)
+		}
 		return indexer.SiteUserData{}, false, nil
 	}
 	if _, ok := adapter.(indexer.SiteUserDataFetcher); !ok {
@@ -66,6 +69,9 @@ func (r *siteUserDataRefresher) RefreshSiteUserData(
 		FetchMessages: r.fetchMessages,
 	})
 	if err != nil {
+		if r.logger != nil {
+			r.logger.Warn("刷新站点用户数据失败", "site_id", runtimeSite.ID, "domain", runtimeSite.Domain, "error", err)
+		}
 		return indexer.SiteUserData{}, false, err
 	}
 	if err := r.store.SaveSiteUserData(ctx, runtimeSite.Domain, runtimeSite.Name, databaseSiteUserData(userData)); err != nil {

@@ -48,6 +48,7 @@ type NexusPHPAdapter struct {
 	searchParam string
 	rssPath     string
 	passkey     string
+	useProxy    bool
 	extraParams map[string]string
 }
 
@@ -119,8 +120,38 @@ func NewNexusPHPAdapter(client *HTTPClient, id int, name, baseURL string, config
 		searchParam: searchParam,
 		rssPath:     rssPath,
 		passkey:     configString(config, "passkey"),
+		useProxy:    nexusPHPConfigBool(config, "proxy"),
 		extraParams: extraParams,
 	}, nil
+}
+
+func (a *NexusPHPAdapter) requestContext(ctx context.Context) context.Context {
+	if a != nil && a.useProxy {
+		return WithSiteProxy(ctx, true)
+	}
+	return ctx
+}
+
+func nexusPHPConfigBool(config map[string]any, key string) bool {
+	for existing, value := range config {
+		if !strings.EqualFold(strings.TrimSpace(existing), key) {
+			continue
+		}
+		switch typed := value.(type) {
+		case bool:
+			return typed
+		case int:
+			return typed != 0
+		case int64:
+			return typed != 0
+		case float64:
+			return typed != 0
+		case string:
+			trimmed := strings.TrimSpace(typed)
+			return trimmed == "1" || strings.EqualFold(trimmed, "true")
+		}
+	}
+	return false
 }
 
 func (a *NexusPHPAdapter) Name() string           { return a.name }
@@ -161,7 +192,7 @@ func (a *NexusPHPAdapter) Search(ctx context.Context, query Query) ([]Resource, 
 	}
 	parsed.RawQuery = values.Encode()
 
-	body, err := a.client.get(ctx, parsed.String(), a.headers.Clone())
+	body, err := a.client.get(a.requestContext(ctx), parsed.String(), a.headers.Clone())
 	if err != nil {
 		return nil, err
 	}
@@ -287,7 +318,7 @@ func (a *NexusPHPAdapter) ResolveDownload(ctx context.Context, resourceID string
 			}
 		}
 	}
-	body, err := a.client.get(ctx, endpoint, a.headers.Clone())
+	body, err := a.client.get(a.requestContext(ctx), endpoint, a.headers.Clone())
 	if err != nil {
 		return ResolvedDownload{}, err
 	}
@@ -304,6 +335,7 @@ func (a *NexusPHPAdapter) ResolveDownload(ctx context.Context, resourceID string
 
 // TestSite 探测 NexusPHP 站点连通性与 Cookie 有效性。
 func (a *NexusPHPAdapter) TestSite(ctx context.Context) error {
+	ctx = a.requestContext(ctx)
 	endpoint, err := resolveSiteURL(a.base, "/index.php")
 	if err != nil {
 		return err
@@ -324,6 +356,7 @@ func (a *NexusPHPAdapter) TestSite(ctx context.Context) error {
 // FetchSiteUserData 按 V2 SiteSchema 解析 NexusPHP（及变种）首页、用户详情页与做种页，
 // 同时保留顶部 #info_block 兜底，确保等级、注册时间、魔力值、做种数/做种体积与未读消息完整。
 func (a *NexusPHPAdapter) FetchSiteUserData(ctx context.Context) (SiteUserData, error) {
+	ctx = a.requestContext(ctx)
 	endpoint, err := resolveSiteURL(a.base, "/index.php")
 	if err != nil {
 		return SiteUserData{}, err
@@ -503,6 +536,7 @@ func (a *NexusPHPAdapter) RSSCursorKey() string {
 
 // FetchRSS 拉取 NexusPHP 站点的 RSS 订阅流。
 func (a *NexusPHPAdapter) FetchRSS(ctx context.Context, request RSSRequest) (RSSResponse, error) {
+	ctx = a.requestContext(ctx)
 	if strings.TrimSpace(a.rssPath) == "" {
 		return RSSResponse{}, errors.New("NexusPHP 未配置 RSS 地址")
 	}

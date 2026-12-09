@@ -142,6 +142,11 @@ func (d Dependencies) createSite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if d.SiteIcons != nil {
+		if refresher, ok := d.SiteIcons.(interface {
+			InvalidateSiteIconMiss(domain string)
+		}); ok {
+			refresher.InvalidateSiteIconMiss(site.Domain)
+		}
 		if discoverer, ok := d.SiteIcons.(siteIconDiscoverer); ok {
 			siteCopy := site
 			siteCopy.ID = id
@@ -225,6 +230,11 @@ func (d Dependencies) updateSite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if d.SiteIcons != nil {
+		if refresher, ok := d.SiteIcons.(interface {
+			InvalidateSiteIconMiss(domain string)
+		}); ok {
+			refresher.InvalidateSiteIconMiss(site.Domain)
+		}
 		if discoverer, ok := d.SiteIcons.(siteIconDiscoverer); ok {
 			siteCopy := site
 			siteCopy.ID = id

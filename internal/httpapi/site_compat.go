@@ -84,6 +84,9 @@ func (d Dependencies) cookieCloudSync(w http.ResponseWriter, r *http.Request) {
 	if message == "" {
 		message = "CookieCloud同步任务已启动！"
 	}
+	if d.Scheduler != nil {
+		_, _ = d.Scheduler.RunScheduler(r.Context(), "site_userdata")
+	}
 	writeJSON(w, http.StatusOK, Response{Success: true, Message: message})
 }
 
@@ -413,7 +416,7 @@ func (d Dependencies) testSite(w http.ResponseWriter, r *http.Request) {
 		writeUnsupportedSite(w, "仿真渲染站点连接测试尚未支持")
 		return
 	}
-	if configInt(site.Config, "proxy", 0) != 0 {
+	if configInt(site.Config, "proxy", 0) != 0 && (d.SiteProxyAvailable == nil || !d.SiteProxyAvailable()) {
 		writeUnsupportedSite(w, "代理站点连接测试尚未支持")
 		return
 	}

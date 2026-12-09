@@ -92,6 +92,7 @@ type Dependencies struct {
 	EnvironmentSettings         EnvironmentSettings
 	SiteCatalog                 SiteCategoryCatalog
 	SiteIcons                   SiteIconStore
+	SiteProxyAvailable          func() bool
 	CookieCloud                 CookieCloudSyncer
 	SiteCookieUpdater           SiteCookieUpdater
 	WebPush                     WebPushDispatcher

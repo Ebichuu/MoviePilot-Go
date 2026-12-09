@@ -265,8 +265,18 @@ func (a *cookieCloudSiteStore) AddSite(ctx context.Context, site cookiecloud.Sit
 		config["rss"] = site.RSS
 	}
 	if a.siteHTTP != nil {
-		iconURL, iconBase64, iconErr := a.siteHTTP.DiscoverSiteFavicon(ctx, site.URL, site.Cookie, site.UA)
-		if iconErr == nil && (iconURL != "" || iconBase64 != "") {
+		ua := strings.TrimSpace(site.UA)
+		if ua == "" {
+			ua = siteIconDefaultBrowserU
+		}
+		iconCtx := indexer.WithSiteProxy(ctx, site.Proxy)
+		iconURL, iconBase64, iconErr := a.siteHTTP.DiscoverSiteFavicon(iconCtx, site.URL, site.Cookie, ua)
+		if iconErr != nil || strings.TrimSpace(iconBase64) == "" {
+			if directURL, directB64, derr := a.siteHTTP.FetchSiteFaviconDirect(iconCtx, site.URL, site.Cookie, ua); derr == nil && strings.TrimSpace(directB64) != "" {
+				iconURL, iconBase64 = directURL, directB64
+			}
+		}
+		if iconURL != "" || iconBase64 != "" {
 			config["_site_icon"] = map[string]any{"url": iconURL, "base64": iconBase64}
 		}
 	}
@@ -324,10 +334,19 @@ func (a *cookieCloudSiteStore) cacheSiteIcon(ctx context.Context, site database.
 	if a == nil || a.siteHTTP == nil {
 		return
 	}
-	iconURL, iconBase64, err := a.siteHTTP.DiscoverSiteFavicon(
-		ctx, site.URL, stringConfigValue(site.Config, "cookie"), stringConfigValue(site.Config, "ua"),
-	)
-	if err != nil || iconURL == "" && iconBase64 == "" {
+	cookie := stringConfigValue(site.Config, "cookie")
+	ua := stringConfigValue(site.Config, "ua")
+	if ua == "" {
+		ua = siteIconDefaultBrowserU
+	}
+	iconCtx := indexer.WithSiteProxy(ctx, configBoolValue(site.Config, "proxy"))
+	iconURL, iconBase64, err := a.siteHTTP.DiscoverSiteFavicon(iconCtx, site.URL, cookie, ua)
+	if err != nil || strings.TrimSpace(iconBase64) == "" {
+		if directURL, directB64, derr := a.siteHTTP.FetchSiteFaviconDirect(iconCtx, site.URL, cookie, ua); derr == nil && strings.TrimSpace(directB64) != "" {
+			iconURL, iconBase64 = directURL, directB64
+		}
+	}
+	if iconURL == "" && iconBase64 == "" {
 		return
 	}
 	_ = a.store.UpdateSiteIcon(ctx, site.Domain, iconURL, iconBase64)

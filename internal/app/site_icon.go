@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	siteIconFetchTimeout    = 5 * time.Second
-	siteIconMissTTL         = 10 * time.Minute
+	siteIconFetchTimeout    = 8 * time.Second
+	siteIconMissTTL         = 1 * time.Minute
 	siteIconDefaultBrowserU = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
@@ -39,6 +39,20 @@ func (s *siteIconService) SiteIconByDomain(ctx context.Context, domain string) (
 		return "", "", false, nil
 	}
 	return s.store.SiteIconByDomain(ctx, domain)
+}
+
+// InvalidateSiteIconMiss 清除该域名的负向缓存，确保新增或更新站点 Cookie/代理后立即重新抓取图标。
+func (s *siteIconService) InvalidateSiteIconMiss(domain string) {
+	if s == nil {
+		return
+	}
+	key := strings.ToLower(strings.TrimSpace(domain))
+	if key == "" {
+		return
+	}
+	s.mu.Lock()
+	delete(s.misses, key)
+	s.mu.Unlock()
 }
 
 // DiscoverAndCacheSiteIcon fetches and persists a site's favicon on demand,
@@ -94,16 +108,30 @@ func (s *siteIconService) DiscoverAndCacheSiteIcon(ctx context.Context, site dat
 	if ua == "" {
 		ua = siteIconDefaultBrowserU
 	}
+	useProxy := configBoolValue(site.Config, "proxy")
 
-	fetchCtx, cancel := context.WithTimeout(ctx, siteIconFetchTimeout)
-	defer cancel()
+	discoverCtx, discoverCancel := context.WithTimeout(indexer.WithSiteProxy(ctx, useProxy), siteIconFetchTimeout)
+	iconURL, iconBase64, err := s.siteHTTP.DiscoverSiteFavicon(discoverCtx, site.URL, cookie, ua)
+	discoverCancel()
 
-	iconURL, iconBase64, err := s.siteHTTP.DiscoverSiteFavicon(fetchCtx, site.URL, cookie, ua)
-	if err != nil || (strings.TrimSpace(iconURL) == "" && strings.TrimSpace(iconBase64) == "") || strings.TrimSpace(iconBase64) == "" {
-		if directURL, directB64, derr := s.siteHTTP.FetchSiteFaviconDirect(fetchCtx, site.URL, cookie, ua); derr == nil && strings.TrimSpace(directB64) != "" {
+	// 首页解析失败或缺少 base64 时，使用独立超时直接抓取 /favicon.ico（避免前一步超时连带拖垮兜底）。
+	if err != nil || strings.TrimSpace(iconBase64) == "" {
+		directCtx, directCancel := context.WithTimeout(indexer.WithSiteProxy(ctx, useProxy), siteIconFetchTimeout)
+		if directURL, directB64, derr := s.siteHTTP.FetchSiteFaviconDirect(directCtx, site.URL, cookie, ua); derr == nil && strings.TrimSpace(directB64) != "" {
 			iconURL, iconBase64 = directURL, directB64
 		}
+		directCancel()
 	}
+
+	// 若未开启站点代理且直连抓不到 /favicon.ico，但系统配置了出口代理，则无 Cookie 通过代理再兜底拉一次静态图标。
+	if strings.TrimSpace(iconBase64) == "" && !useProxy && s.siteHTTP.HasProxy() {
+		proxyCtx, proxyCancel := context.WithTimeout(indexer.WithSiteProxy(ctx, true), siteIconFetchTimeout)
+		if proxyURL, proxyB64, perr := s.siteHTTP.FetchSiteFaviconDirect(proxyCtx, site.URL, "", ua); perr == nil && strings.TrimSpace(proxyB64) != "" {
+			iconURL, iconBase64 = proxyURL, proxyB64
+		}
+		proxyCancel()
+	}
+
 	if strings.TrimSpace(iconURL) == "" && strings.TrimSpace(iconBase64) == "" {
 		s.mu.Lock()
 		s.misses[domain] = time.Now().Add(siteIconMissTTL)

@@ -88,6 +88,9 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	defer searchHTTP.CloseIdleConnections()
 	// 内网自建站点需要放开私网地址限制；公网部署默认关闭。
 	searchHTTP.SetAllowPrivateHosts(cfg.AllowPrivateSiteHosts)
+	if err := searchHTTP.SetProxy(cfg.ProxyHost); err != nil {
+		return fmt.Errorf("初始化站点代理: %w", err)
+	}
 	siteAdapters, err := loadSiteAdapters(ctx, store, searchHTTP, logger)
 	if err != nil {
 		return err
@@ -605,6 +608,9 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			if err := metadataHTTP.SetProxy(refreshed.ProxyHost); err != nil {
 				return err
 			}
+			if err := searchHTTP.SetProxy(refreshed.ProxyHost); err != nil {
+				return err
+			}
 			if err := metadataCoordinator.SetProviders(metadataProviders(refreshed, metadataHTTP)); err != nil {
 				return err
 			}
@@ -621,6 +627,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		Sites:     store, SiteStatistics: store, SiteValidator: validateSite, BuildSiteAdapter: buildSiteAdapter, ReloadSites: siteReloader.Reload,
 		SiteCookieUpdater: siteflow.NewCookieUpdater(store, buildSiteAdapter),
 		SiteCatalog:       newCookieCloudSiteDirectory(store), SiteIcons: newSiteIconService(store, searchHTTP),
+		SiteProxyAvailable: searchHTTP.HasProxy,
 		ReloadDownloaders: func(ctx context.Context) error {
 			return downloadRuntime.Reload(ctx, store, cfg.RequestTimeout, logger)
 		},
