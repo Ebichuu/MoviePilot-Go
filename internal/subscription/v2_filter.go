@@ -373,11 +373,11 @@ func v2FilterRules(customRules []V2CustomFilterRule) map[string]v2FilterRule {
 			sizeRange: strings.TrimSpace(custom.SizeRange), seeders: strings.TrimSpace(custom.Seeders),
 			publishTime: strings.TrimSpace(custom.PublishTime),
 		}
-		if custom.Include != "" {
-			rule.include = []string{custom.Include}
+		if include := strings.TrimRight(custom.Include, "\r\n"); include != "" {
+			rule.include = []string{include}
 		}
-		if custom.Exclude != "" {
-			rule.exclude = []string{custom.Exclude}
+		if exclude := strings.TrimRight(custom.Exclude, "\r\n"); exclude != "" {
+			rule.exclude = []string{exclude}
 		}
 		rules[id] = rule
 	}

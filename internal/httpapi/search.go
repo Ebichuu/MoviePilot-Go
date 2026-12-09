@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
+	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
 
 const searchSSEBatchSize = 48
@@ -299,13 +301,16 @@ func (d Dependencies) streamSearchWithTarget(w http.ResponseWriter, r *http.Requ
 		writeEvent(searchDoneEvent(0))
 		return
 	}
+	parseOpts := d.mediaParseOptions(ctx, nil)
+	filterCtx := d.loadSearchFilterContext(ctx, target, parseOpts)
 	finished, totalItems := 0, 0
 	resources, searchErr := d.Search.Search(ctx, adapters, indexer.Query{Keyword: keyword, Page: page, Limit: 100}, func(event indexer.Event) {
 		if ctx.Err() != nil {
 			return
 		}
 		finished++
-		items := searchContextsWithTarget(event.Resources, d.Config.Location, target)
+		filteredResources := filterCtx.filterResources(event.Resources, d.Logger)
+		items := searchContextsWithTargetAndOptions(filteredResources, d.Config.Location, target, parseOpts)
 		totalItems += len(items)
 		if len(items) == 0 {
 			payload := searchAppendEvent(event.Site, nil, finished, len(adapters), totalItems)
@@ -330,7 +335,11 @@ func (d Dependencies) streamSearchWithTarget(w http.ResponseWriter, r *http.Requ
 	if ctx.Err() != nil {
 		return
 	}
-	writeEvent(searchDoneEvent(len(resources)))
+	doneCount := len(resources)
+	if len(filterCtx.requestedGroups) > 0 {
+		doneCount = totalItems
+	}
+	writeEvent(searchDoneEvent(doneCount))
 }
 
 func (d Dependencies) searchJSON(w http.ResponseWriter, r *http.Request, keyword string) {
@@ -354,11 +363,14 @@ func (d Dependencies) searchJSONWithTarget(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, "搜索资源失败")
 		return
 	}
+	parseOpts := d.mediaParseOptions(r.Context(), nil)
+	filterCtx := d.loadSearchFilterContext(r.Context(), target, parseOpts)
+	resources = filterCtx.filterResources(resources, d.Logger)
 	if len(resources) == 0 {
 		writeError(w, http.StatusOK, "未搜索到任何资源")
 		return
 	}
-	writeSuccess(w, searchContextsWithTarget(resources, d.Config.Location, target))
+	writeSuccess(w, searchContextsWithTargetAndOptions(resources, d.Config.Location, target, parseOpts))
 }
 
 func (d Dependencies) adapters() []indexer.Adapter {
@@ -401,14 +413,90 @@ func parseSearchPage(value string) int {
 	return page
 }
 
+type searchFilterContext struct {
+	requestedGroups []string
+	groups          []subscription.V2FilterRuleGroup
+	customRules     []subscription.V2CustomFilterRule
+	mediaFacts      subscription.V2FilterMedia
+	parseOpts       media.Options
+}
+
+func (d Dependencies) loadSearchFilterContext(ctx context.Context, target *searchMediaTarget, parseOpts media.Options) searchFilterContext {
+	fc := searchFilterContext{parseOpts: parseOpts}
+	store := d.userConfigStore()
+	if store == nil {
+		return fc
+	}
+	var rawGroups any
+	if found, err := store.GetSetting(ctx, "SearchFilterRuleGroups", &rawGroups); err != nil || !found {
+		return fc
+	}
+	fc.requestedGroups = ParseSettingLines(rawGroups)
+	if len(fc.requestedGroups) == 0 {
+		return fc
+	}
+	_, _ = store.GetSetting(ctx, "UserFilterRuleGroups", &fc.groups)
+	_, _ = store.GetSetting(ctx, "CustomFilterRules", &fc.customRules)
+	if target != nil && target.mediaInfo != nil {
+		if mType, _ := target.mediaInfo["type"].(string); strings.TrimSpace(mType) != "" {
+			fc.mediaFacts.MediaType = strings.TrimSpace(mType)
+		}
+		if cat, _ := target.mediaInfo["category"].(string); strings.TrimSpace(cat) != "" {
+			fc.mediaFacts.Category = strings.TrimSpace(cat)
+		}
+		if lang, _ := target.mediaInfo["original_language"].(string); strings.TrimSpace(lang) != "" {
+			fc.mediaFacts.OriginalLanguage = strings.TrimSpace(lang)
+		}
+	}
+	return fc
+}
+
+func (fc searchFilterContext) filterResources(resources []indexer.Resource, logger interface{ Warn(string, ...any) }) []indexer.Resource {
+	if len(fc.requestedGroups) == 0 || len(resources) == 0 {
+		return resources
+	}
+	candidates := make([]subscription.Candidate, len(resources))
+	for i, res := range resources {
+		candidates[i] = subscription.Candidate{
+			Key:      fmt.Sprintf("%d:%s:%d", res.SiteID, res.DownloadID, i),
+			Resource: res,
+			Parsed:   media.ParseWithSubtitle(res.Title, res.Description, fc.parseOpts),
+		}
+	}
+	filtered, err := subscription.FilterV2Candidates(
+		candidates, fc.requestedGroups, fc.groups, fc.customRules, fc.mediaFacts, time.Now(),
+	)
+	if err != nil {
+		if logger != nil {
+			logger.Warn("搜索优先级规则组执行失败，回退未过滤结果", "error", err)
+		}
+		return resources
+	}
+	out := make([]indexer.Resource, len(filtered))
+	for i, item := range filtered {
+		out[i] = item.Resource
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].PriOrder != out[j].PriOrder {
+			return out[i].PriOrder > out[j].PriOrder
+		}
+		return out[i].Seeders > out[j].Seeders
+	})
+	return out
+}
+
 func searchContexts(resources []indexer.Resource, location *time.Location) []map[string]any {
 	return searchContextsWithTarget(resources, location, nil)
 }
 
 func searchContextsWithTarget(resources []indexer.Resource, location *time.Location, target *searchMediaTarget) []map[string]any {
+	return searchContextsWithTargetAndOptions(resources, location, target, media.Options{})
+}
+
+func searchContextsWithTargetAndOptions(resources []indexer.Resource, location *time.Location, target *searchMediaTarget, parseOpts media.Options) []map[string]any {
 	items := make([]map[string]any, 0, len(resources))
 	for _, resource := range resources {
-		parsed := media.ParseWithSubtitle(resource.Title, resource.Description, media.Options{})
+		parsed := media.ParseWithSubtitle(resource.Title, resource.Description, parseOpts)
 		var mediaInfo any
 		matchSource := "unknown"
 		recognized := false

@@ -265,6 +265,7 @@ func (m *directoryMonitor) ScanOnce(ctx context.Context) error {
 	if m.templatesFn != nil {
 		templates = m.templatesFn()
 	}
+	excludeWords := httpapi.LoadTransferExcludeWords(ctx, m.store)
 
 	totalEnabled := 0
 	for _, dir := range directories {
@@ -294,12 +295,12 @@ func (m *directoryMonitor) ScanOnce(ctx context.Context) error {
 		downloadRoot, okDown := dir.LocalDownloadPath()
 		libraryRoot, okLib := dir.LocalLibraryPath()
 		if okDown && okLib {
-			m.scanDirectory(ctx, dir, downloadRoot, libraryRoot, mode, templates)
+			m.scanDirectory(ctx, dir, downloadRoot, libraryRoot, mode, templates, excludeWords)
 			continue
 		}
 		// 非纯本地目录（如 local→u115 或 u115→u115）使用多存储提供方整理。
 		if m.storage != nil {
-			m.scanCloudDirectory(ctx, dir, mode, templates)
+			m.scanCloudDirectory(ctx, dir, mode, templates, excludeWords)
 		}
 	}
 	return nil
@@ -310,6 +311,7 @@ func (m *directoryMonitor) scanCloudDirectory(
 	dir downloadconfig.Directory,
 	mode organizer.Mode,
 	templates organization.NamingTemplates,
+	excludeWords []string,
 ) {
 	srcStorage := ""
 	if dir.Storage != nil {
@@ -357,7 +359,7 @@ func (m *directoryMonitor) scanCloudDirectory(
 				return nil
 			}
 			name := entry.Name()
-			if strings.HasPrefix(name, ".") || isTempDownloadFile(name) || !organization.IsVideoFilename(name) {
+			if strings.HasPrefix(name, ".") || isTempDownloadFile(name) || !organization.IsVideoFilename(name) || media.MatchTransferExclude(filePath, excludeWords) {
 				return nil
 			}
 			fileInfo, statErr := entry.Info()
@@ -409,7 +411,7 @@ func (m *directoryMonitor) scanCloudDirectory(
 				walkRemote(item.Path, depth+1)
 				continue
 			}
-			if strings.HasPrefix(item.Name, ".") || isTempDownloadFile(item.Name) || !organization.IsVideoFilename(item.Name) {
+			if strings.HasPrefix(item.Name, ".") || isTempDownloadFile(item.Name) || !organization.IsVideoFilename(item.Name) || media.MatchTransferExclude(item.Path, excludeWords) {
 				continue
 			}
 			var sz int64
@@ -592,6 +594,7 @@ func (m *directoryMonitor) scanDirectory(
 	libraryRoot string,
 	mode organizer.Mode,
 	templates organization.NamingTemplates,
+	excludeWords []string,
 ) {
 	absDownload, err := filepath.Abs(downloadRoot)
 	if err != nil {
@@ -621,7 +624,7 @@ func (m *directoryMonitor) scanDirectory(
 			return nil
 		}
 		name := entry.Name()
-		if strings.HasPrefix(name, ".") || isTempDownloadFile(name) || !organization.IsVideoFilename(name) {
+		if strings.HasPrefix(name, ".") || isTempDownloadFile(name) || !organization.IsVideoFilename(name) || media.MatchTransferExclude(filePath, excludeWords) {
 			return nil
 		}
 		fileInfo, statErr := entry.Info()

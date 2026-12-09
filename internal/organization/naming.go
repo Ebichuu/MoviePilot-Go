@@ -113,9 +113,31 @@ func RenderRelativeTarget(input NamingInput, templates NamingTemplates) (string,
 		}
 	}
 
+	editionParts := make([]string, 0, 2)
+	if rt := strings.TrimSpace(parsed.ResourceType); rt != "" {
+		editionParts = append(editionParts, rt)
+	}
+	if re := strings.TrimSpace(parsed.ResourceEffect); re != "" {
+		editionParts = append(editionParts, re)
+	}
+	edition := strings.Join(editionParts, " ")
+	termParts := make([]string, 0, 4)
+	for _, p := range []string{edition, strings.TrimSpace(parsed.Resolution), strings.TrimSpace(parsed.VideoEncode), strings.TrimSpace(parsed.AudioEncode)} {
+		if p != "" {
+			termParts = append(termParts, p)
+		}
+	}
+	fpsStr := ""
+	if parsed.FPS > 0 {
+		fpsStr = strconv.Itoa(parsed.FPS)
+	}
+	team := strings.TrimSpace(parsed.ResourceTeam)
+
 	ctx := map[string]any{
 		"title":          title,
+		"name":           strings.TrimSpace(parsed.Name()),
 		"en_title":       strings.TrimSpace(parsed.EnglishName),
+		"en_name":        strings.TrimSpace(parsed.EnglishName),
 		"cn_title":       strings.TrimSpace(parsed.ChineseName),
 		"original_name":  base,
 		"file":           base,
@@ -130,6 +152,12 @@ func RenderRelativeTarget(input NamingInput, templates NamingTemplates) (string,
 		"audioCodec":     strings.TrimSpace(parsed.AudioEncode),
 		"resourceType":   strings.TrimSpace(parsed.ResourceType),
 		"effect":         strings.TrimSpace(parsed.ResourceEffect),
+		"edition":        edition,
+		"resource_term":  strings.Join(termParts, " "),
+		"releaseGroup":   team,
+		"resourceTeam":   team,
+		"customization":  strings.TrimSpace(parsed.Customization),
+		"fps":            fpsStr,
 		"part":           strings.TrimSpace(parsed.Part),
 		"fileExt":        extWithDot,
 		"ext":            extNoDot,

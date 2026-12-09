@@ -7,7 +7,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
+
+	"github.com/dlclark/regexp2"
 )
 
 // MediaType 是 MoviePilot 的媒体类型枚举。
@@ -36,6 +39,8 @@ type ParseResult struct {
 	VideoEncode    string    `json:"video_encode,omitempty"`
 	VideoBit       string    `json:"video_bit,omitempty"`
 	AudioEncode    string    `json:"audio_encode,omitempty"`
+	ResourceTeam   string    `json:"resource_team,omitempty"`
+	Customization  string    `json:"customization,omitempty"`
 	FPS            int       `json:"fps,omitempty"`
 	Part           string    `json:"part,omitempty"`
 	MediaSource    string    `json:"media_source,omitempty"`
@@ -120,32 +125,93 @@ func (r ParseResult) EpisodeList() ([]int, error) {
 
 // Options 控制标题解析行为。
 type Options struct {
-	CustomWords []string
+	CustomWords           []string
+	CustomReleaseGroups   []string
+	Customization         []string
+	DisableGlobalDefaults bool
 }
 
 var (
-	seasonEpisodeRE  = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S(\d{1,3})(?:\s*-\s*S?(\d{1,3}))?(?:\s*E(\d{1,4})(?:\s*-\s*(?:E|S?\d{1,3}\s*E)?(\d{1,4}))?)?`)
-	seasonRE         = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S(\d{1,3})(?:\s*-\s*S?(\d{1,3}))?(?:[^A-Za-z0-9]|$)`)
-	yearRE           = regexp.MustCompile(`(?:^|[^0-9])(19\d{2}|20\d{2})(?:[^0-9]|$)`)
-	resolutionRE     = regexp.MustCompile(`(?i)(?:^|[^0-9])(2160|1440|1080|720|576|480)(?:[pi]|)(?:[^0-9A-Za-z]|$)`)
-	fourKRE          = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:4K|UHD)(?:[^A-Za-z0-9]|$)`)
-	fpsRE            = regexp.MustCompile(`(?i)(?:^|[^0-9])(\d{2,3})\s*FPS(?:[^A-Za-z0-9]|$)`)
-	chineseSeasonRE  = regexp.MustCompile(`第\s*([0-9零〇一二两三四五六七八九十百千万]+)\s*季`)
-	chineseEpisodeRE = regexp.MustCompile(`第\s*([0-9零〇一二两三四五六七八九十百千万]+)\s*[集话話期幕]`)
-	bracketEpisodeRE = regexp.MustCompile(`[\[【](\d{1,4})(?:v\d+)?[\]】]`)
-	rangeFinRE       = regexp.MustCompile(`(?i)(?:^|[^0-9])\[?\s*(\d{1,4})\s*-\s*(\d{1,4})\s*(?:FIN|END|完结)(?:\s*\])?(?:[^0-9]|$)`)
-	metaTagRE        = regexp.MustCompile(`(?i)\{?\[([^\]]+)\]\}?`)
-	bracketRE        = regexp.MustCompile(`\[([^\]]+)\]|【([^】]+)】`)
-	codecRE          = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(H\.?26[45]|X26[45]|HEVC|AVC|AV1|VC-?1|XVID|DIVX)(?:[^A-Za-z0-9]|$)`)
-	bitRE            = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(8|10|12|16)\s*BIT(?:S)?(?:[^A-Za-z0-9]|$)`)
-	audioRE          = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])((?:DTS(?:-?HD(?:\s+MA)?)?|TRUEHD|ATMOS|EAC3|DDP?|AC3|AAC|FLAC|LPCM|OPUS|VORBIS)(?:\s*[+.]?\s*\d(?:\.\d)?)*(?:\s*MA)?)(?:[^A-Za-z0-9]|$)`)
-	partRE           = regexp.MustCompile(`(?i)(?:^|[ ._-])(PART|CD|DVD|DISC|DISK)\s*([0-9A-Z]+)`)
-	subtitlePromoRE  = regexp.MustCompile(`^(?:\s*(?:\(新\)|（新）|\[(?:热门|置顶|推荐|免费|2X免费|50%|30%|官方|禁转|驻站|限转|首发)\]|剩余时间\s*[:：]\s*(?:\d+\s*天)?\s*(?:\d+\s*时|\d+\s*小时)?\s*(?:\d+\s*分(?:钟)?)?))+`)
-	subtitleBadgeRE  = regexp.MustCompile(`^(?:\s*(?:驻站|禁转|限转|官方|首发|国语|粤语|台配|中字|双语|简繁|HDR|分集|完结|短剧|合集))+`)
-	subtitleShowTag  = regexp.MustCompile(`^(?:\s*(?:泰剧|韩剧|日剧|美剧|英剧|港剧|台剧|国产剧|日漫|国漫|\d{4}年\d{1,2}月新番)\s*[:：|]\s*)+`)
-	subtitleMetaKey  = regexp.MustCompile(`^(?:导演|主演|演员|类型|类别|编剧|制片|地区|语言|上映|首播|集数|片长)\s*[:：]`)
-	subtitleRegionRE = regexp.MustCompile(`\s*[(（](?:台|港|新|马|陆|内地|港台)[)）]\s*$`)
-	subtitleTotalEp  = regexp.MustCompile(`全\s*(\d{1,4})\s*[集话話期]`)
+	globalDefaultsMu sync.RWMutex
+	globalDefaults   Options
+)
+
+// SetGlobalDefaults 更新全局标题解析选项（CustomIdentifiers / CustomReleaseGroups / Customization）。
+func SetGlobalDefaults(defaults Options) {
+	cloned := Options{
+		CustomWords:         append([]string(nil), defaults.CustomWords...),
+		CustomReleaseGroups: append([]string(nil), defaults.CustomReleaseGroups...),
+		Customization:       append([]string(nil), defaults.Customization...),
+	}
+	globalDefaultsMu.Lock()
+	globalDefaults = cloned
+	globalDefaultsMu.Unlock()
+}
+
+// GlobalDefaults 返回当前全局标题解析选项的只读副本。
+func GlobalDefaults() Options {
+	globalDefaultsMu.RLock()
+	defer globalDefaultsMu.RUnlock()
+	return Options{
+		CustomWords:         append([]string(nil), globalDefaults.CustomWords...),
+		CustomReleaseGroups: append([]string(nil), globalDefaults.CustomReleaseGroups...),
+		Customization:       append([]string(nil), globalDefaults.Customization...),
+	}
+}
+
+func effectiveOptions(options Options) Options {
+	if options.DisableGlobalDefaults {
+		return options
+	}
+	global := GlobalDefaults()
+	merged := options
+	if len(global.CustomWords) > 0 {
+		if len(options.CustomWords) == 0 {
+			merged.CustomWords = global.CustomWords
+		} else {
+			combined := make([]string, 0, len(global.CustomWords)+len(options.CustomWords))
+			combined = append(combined, global.CustomWords...)
+			combined = append(combined, options.CustomWords...)
+			merged.CustomWords = combined
+		}
+	}
+	if len(merged.CustomReleaseGroups) == 0 && len(global.CustomReleaseGroups) > 0 {
+		merged.CustomReleaseGroups = global.CustomReleaseGroups
+	}
+	if len(merged.Customization) == 0 && len(global.Customization) > 0 {
+		merged.Customization = global.Customization
+	}
+	return merged
+}
+
+var (
+	seasonEpisodeRE      = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S(\d{1,3})(?:\s*-\s*S?(\d{1,3}))?(?:\s*E(\d{1,4})(?:\s*-\s*(?:E|S?\d{1,3}\s*E)?(\d{1,4}))?)?`)
+	seasonRE             = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S(\d{1,3})(?:\s*-\s*S?(\d{1,3}))?(?:[^A-Za-z0-9]|$)`)
+	yearRE               = regexp.MustCompile(`(?:^|[^0-9])(19\d{2}|20\d{2})(?:[^0-9]|$)`)
+	resolutionRE         = regexp.MustCompile(`(?i)(?:^|[^0-9])(2160|1440|1080|720|576|480)(?:[pi]|)(?:[^0-9A-Za-z]|$)`)
+	fourKRE              = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:4K|UHD)(?:[^A-Za-z0-9]|$)`)
+	fpsRE                = regexp.MustCompile(`(?i)(?:^|[^0-9])(\d{2,3})\s*FPS(?:[^A-Za-z0-9]|$)`)
+	chineseSeasonRE      = regexp.MustCompile(`第\s*([0-9零〇一二两三四五六七八九十百千万]+)\s*季`)
+	chineseEpisodeRE     = regexp.MustCompile(`第\s*([0-9零〇一二两三四五六七八九十百千万]+)\s*[集话話期幕]`)
+	bracketEpisodeRE     = regexp.MustCompile(`[\[【](\d{1,4})(?:v\d+)?[\]】]`)
+	animeHyphenEpisodeRE = regexp.MustCompile(`(?:^|\s)-\s*(\d{1,4})(?:v\d+)?(?:\s*(?:END|FIN|完结))?\s*(?:[\[【(]|$)`)
+	rangeFinRE           = regexp.MustCompile(`(?i)(?:^|[^0-9])\[?\s*(\d{1,4})\s*-\s*(\d{1,4})\s*(?:FIN|END|完结)(?:\s*\])?(?:[^0-9]|$)`)
+	trailingGroupRE      = regexp.MustCompile(`(?i)[-@]([A-Za-z0-9]+(?:@[A-Za-z0-9]+)?)$`)
+	trailingBracketTagRE = regexp.MustCompile(`(?:\s*\[[^\]]*\])+$`)
+	crc32TokenRE         = regexp.MustCompile(`^(?i)[0-9a-f]{8}$`)
+	crc32WrappedRE       = regexp.MustCompile(`(?i)[(\[]\s*[0-9a-f]{8}\s*[)\]]`)
+	metaTagRE            = regexp.MustCompile(`(?i)\{?\[([^\]]+)\]\}?`)
+	bracketRE            = regexp.MustCompile(`\[([^\]]+)\]|【([^】]+)】`)
+	codecRE              = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(H\.?26[45]|X26[45]|HEVC|AVC|AV1|VC-?1|XVID|DIVX)(?:[^A-Za-z0-9]|$)`)
+	bitRE                = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(8|10|12|16)\s*BIT(?:S)?(?:[^A-Za-z0-9]|$)`)
+	audioRE              = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])((?:DTS(?:-?HD(?:\s+MA)?)?|TRUEHD|ATMOS|EAC3|DDP?|AC3|AAC|FLAC|LPCM|OPUS|VORBIS)(?:\s*[+.]?\s*\d(?:\.\d)?)*(?:\s*MA)?)(?:[^A-Za-z0-9]|$)`)
+	partRE               = regexp.MustCompile(`(?i)(?:^|[ ._-])(PART|CD|DVD|DISC|DISK)\s*([0-9A-Z]+)`)
+	subtitlePromoRE      = regexp.MustCompile(`^(?:\s*(?:\(新\)|（新）|\[(?:热门|置顶|推荐|免费|2X免费|50%|30%|官方|禁转|驻站|限转|首发)\]|剩余时间\s*[:：]\s*(?:\d+\s*天)?\s*(?:\d+\s*时|\d+\s*小时)?\s*(?:\d+\s*分(?:钟)?)?))+`)
+	subtitleBadgeRE      = regexp.MustCompile(`^(?:\s*(?:驻站|禁转|限转|官方|首发|国语|粤语|台配|中字|双语|简繁|HDR|分集|完结|短剧|合集))+`)
+	subtitleShowTag      = regexp.MustCompile(`^(?:\s*(?:泰剧|韩剧|日剧|美剧|英剧|港剧|台剧|国产剧|日漫|国漫|\d{4}年\d{1,2}月新番)\s*[:：|]\s*)+`)
+	subtitleMetaKey      = regexp.MustCompile(`^(?:导演|主演|演员|类型|类别|编剧|制片|地区|语言|上映|首播|集数|片长)\s*[:：]`)
+	subtitleRegionRE     = regexp.MustCompile(`\s*[(（](?:台|港|新|马|陆|内地|港台)[)）]\s*$`)
+	subtitleTotalEp      = regexp.MustCompile(`全\s*(\d{1,4})\s*[集话話期]`)
 )
 
 var noiseBracketWords = map[string]struct{}{
@@ -156,14 +222,20 @@ var noiseBracketWords = map[string]struct{}{
 	"生肉": {}, "熟肉": {}, "国粤双语": {}, "简繁中字": {}, "国语中字": {}, "粤语中字": {},
 }
 
-// Parse 解析影视标题。解析过程是有界、确定性的，不执行用户提供的代码或正则。
+// Parse 解析影视标题。
 func Parse(title string, options Options) ParseResult {
+	opts := effectiveOptions(options)
 	result := ParseResult{Type: TypeUnknown}
-	working := strings.TrimSpace(title)
-	working = trimVideoExtension(working)
+	rawWorking := trimVideoExtension(strings.TrimSpace(title))
+	working := rawWorking
 	result.OriginalName = cleanDisplay(working)
-	working, result.AppliedWords = applyCustomWords(working, options.CustomWords)
+	working, result.AppliedWords = applyCustomWords(working, opts.CustomWords)
 	working = extractMetaTags(working, &result)
+	result.Customization = extractCustomization(working, opts.Customization)
+	if result.Customization == "" && rawWorking != working {
+		result.Customization = extractCustomization(rawWorking, opts.Customization)
+	}
+	result.ResourceTeam = extractResourceTeam(working, rawWorking, opts.CustomReleaseGroups)
 
 	if match := seasonEpisodeRE.FindStringSubmatchIndex(working); match != nil {
 		result.BeginSeason = numberFromMatch(working, match, 1)
@@ -184,12 +256,21 @@ func Parse(title string, options Options) ParseResult {
 		result.BeginEpisode = parseNumber(match[1])
 		result.Type = TypeTV
 	}
-	if result.BeginEpisode == 0 && result.Type == TypeTV {
+	bracketCount := max(len(bracketRE.FindAllString(working, -1)), len(bracketRE.FindAllString(rawWorking, -1)))
+	if result.BeginEpisode == 0 && result.Type != TypeMovie && (result.Type == TypeTV || bracketCount >= 2) {
 		for _, match := range bracketEpisodeRE.FindAllStringSubmatch(working, -1) {
 			episode, _ := strconv.Atoi(match[1])
-			if episode > 0 && episode < 10000 && !(episode >= 1900 && episode <= 2155) && episode != 480 && episode != 576 && episode != 720 && episode != 1080 && episode != 1440 && episode != 2160 {
+			if isPlausibleAnimeEpisode(episode) {
 				result.BeginEpisode = episode
 				break
+			}
+		}
+		if result.BeginEpisode == 0 && bracketCount >= 2 {
+			if match := animeHyphenEpisodeRE.FindStringSubmatch(working); match != nil {
+				episode, _ := strconv.Atoi(match[1])
+				if isPlausibleAnimeEpisode(episode) {
+					result.BeginEpisode = episode
+				}
 			}
 		}
 	}
@@ -227,7 +308,7 @@ func Parse(title string, options Options) ParseResult {
 		result.AudioEncode = normalizeAudio(match[1])
 	}
 	result.Part = part(working)
-	result.ChineseName, result.EnglishName = extractNames(working, result)
+	result.ChineseName, result.EnglishName = extractNames(working, result, opts.CustomReleaseGroups)
 	if result.Type == TypeUnknown && result.BeginEpisode > 0 {
 		result.Type = TypeTV
 	}
@@ -237,17 +318,23 @@ func Parse(title string, options Options) ParseResult {
 // ParseWithSubtitle 对齐 V2 `MetaInfo(title, subtitle)`：先解析主标题保证英文名/年份/季集与技术规格不受副标题干扰，
 // 再从 PT 站点副标题中剥离促销徽章并补全中文片名与缺失的中文季集信息。
 func ParseWithSubtitle(title, subtitle string, options Options) ParseResult {
-	result := Parse(title, options)
+	opts := effectiveOptions(options)
+	noGlobalOpts := opts
+	noGlobalOpts.DisableGlobalDefaults = true
+	result := Parse(title, noGlobalOpts)
 	sub := strings.TrimSpace(subtitle)
 	if sub == "" {
 		return result
 	}
-	if len(options.CustomWords) > 0 {
+	if len(opts.CustomWords) > 0 {
 		var applied []string
-		sub, applied = applyCustomWords(sub, options.CustomWords)
+		sub, applied = applyCustomWords(sub, opts.CustomWords)
 		if len(applied) > 0 {
 			result.AppliedWords = append(result.AppliedWords, applied...)
 		}
+	}
+	if result.Customization == "" && len(opts.Customization) > 0 {
+		result.Customization = extractCustomization(sub, opts.Customization)
 	}
 	sub = extractMetaTags(sub, &result)
 	sub = strings.TrimSpace(subtitlePromoRE.ReplaceAllString(sub, ""))
@@ -371,27 +458,57 @@ func extractMetaTags(input string, result *ParseResult) string {
 	})
 }
 
-func extractNames(input string, result ParseResult) (string, string) {
-	candidates := make([]string, 0, 4)
+func extractNames(input string, result ParseResult, customGroups []string) (string, string) {
+	isReleaseOrCustomTag := func(candidate string) bool {
+		trimmed := strings.TrimSpace(candidate)
+		if trimmed == "" {
+			return true
+		}
+		if result.ResourceTeam != "" && strings.EqualFold(trimmed, result.ResourceTeam) {
+			return true
+		}
+		if result.Customization != "" && (strings.EqualFold(trimmed, result.Customization) || containsCustomizationToken(trimmed, result.Customization)) {
+			return true
+		}
+		if len(customGroups) > 0 && isPureCustomReleaseGroupTag(trimmed, customGroups) {
+			return true
+		}
+		return false
+	}
+
+	candidates := make([]string, 0, 6)
 	for _, match := range bracketRE.FindAllStringSubmatch(input, -1) {
 		candidate := cleanDisplay(match[1])
 		if candidate == "" {
 			candidate = cleanDisplay(match[2])
 		}
-		if isNameCandidate(candidate) {
-			candidates = append(candidates, candidate)
+		if isReleaseOrCustomTag(candidate) {
+			continue
+		}
+		for _, partCandidate := range splitBilingualSlashCandidate(candidate) {
+			if isNameCandidate(partCandidate) && !isReleaseOrCustomTag(partCandidate) {
+				candidates = append(candidates, partCandidate)
+			}
 		}
 	}
-	withoutBrackets := bracketRE.ReplaceAllString(input, " ")
+	withoutBrackets := stripBracketsStopAtTechnical(input, isReleaseOrCustomTag)
 	clean := normalizeSeparators(withoutBrackets)
-	if strings.TrimSpace(clean) == "" {
-		clean = normalizeSeparators(input)
+	if strings.TrimSpace(clean) == "" && len(candidates) == 0 {
+		clean = normalizeSeparators(crc32WrappedRE.ReplaceAllString(input, " "))
 	}
 	stop := firstTechnicalIndex(clean)
 	if stop > 0 {
-		prefix := cleanDisplay(clean[:stop])
-		if isNameCandidate(prefix) {
-			candidates = append([]string{prefix}, candidates...)
+		rawPrefix := strings.TrimSpace(clean[:stop])
+		prefixes := splitBilingualSlashCandidate(rawPrefix)
+		prepend := make([]string, 0, len(prefixes))
+		for _, p := range prefixes {
+			cleanedPrefix := cleanDisplay(p)
+			if isNameCandidate(cleanedPrefix) && !isReleaseOrCustomTag(cleanedPrefix) {
+				prepend = append(prepend, cleanedPrefix)
+			}
+		}
+		if len(prepend) > 0 {
+			candidates = append(prepend, candidates...)
 		}
 	}
 	var chinese, english string
@@ -399,7 +516,7 @@ func extractNames(input string, result ParseResult) (string, string) {
 		candidate = strings.Trim(candidate, " -:[]()")
 		candidate = cleanDisplay(chineseSeasonRE.ReplaceAllString(candidate, ""))
 		candidate = cleanDisplay(chineseEpisodeRE.ReplaceAllString(candidate, ""))
-		if candidate == "" || isTechnical(candidate) {
+		if candidate == "" || isTechnical(candidate) || isReleaseOrCustomTag(candidate) {
 			continue
 		}
 		if containsCJK(candidate) && chinese == "" {
@@ -411,18 +528,42 @@ func extractNames(input string, result ParseResult) (string, string) {
 	}
 	if chinese == "" && english == "" {
 		fallback := strings.TrimSpace(cleanDisplay(clean[:max(0, stop)]))
-		if containsCJK(fallback) {
-			chinese = fallback
-		} else {
-			english = titleCase(fallback)
+		if !isReleaseOrCustomTag(fallback) {
+			if containsCJK(fallback) {
+				chinese = fallback
+			} else {
+				english = titleCase(fallback)
+			}
 		}
 	}
 	return chinese, english
 }
 
+func stripBracketsStopAtTechnical(input string, isReleaseOrCustomTag func(string) bool) string {
+	cleaned := crc32WrappedRE.ReplaceAllString(input, " ")
+	matches := bracketRE.FindAllStringSubmatchIndex(cleaned, -1)
+	if len(matches) == 0 {
+		return cleaned
+	}
+	var out strings.Builder
+	out.Grow(len(cleaned))
+	prev := 0
+	for _, m := range matches {
+		out.WriteString(cleaned[prev:m[0]])
+		inner := cleanDisplay(extractBracketInner(cleaned, m))
+		if containsLetterOrCJK(out.String()) && (!isNameCandidate(inner) || isReleaseOrCustomTag(inner)) {
+			return out.String()
+		}
+		out.WriteByte(' ')
+		prev = m[1]
+	}
+	out.WriteString(cleaned[prev:])
+	return out.String()
+}
+
 func firstTechnicalIndex(value string) int {
 	best := len(value)
-	patterns := []*regexp.Regexp{seasonEpisodeRE, chineseSeasonRE, chineseEpisodeRE, yearRE, resolutionRE, fourKRE, codecRE, audioRE, fpsRE}
+	patterns := []*regexp.Regexp{seasonEpisodeRE, seasonRE, chineseSeasonRE, chineseEpisodeRE, animeHyphenEpisodeRE, yearRE, resolutionRE, fourKRE, codecRE, audioRE, fpsRE}
 	for _, pattern := range patterns {
 		if loc := pattern.FindStringIndex(value); loc != nil && loc[0] < best {
 			best = loc[0]
@@ -432,6 +573,331 @@ func firstTechnicalIndex(value string) int {
 		return len(value)
 	}
 	return best
+}
+
+func isPlausibleAnimeEpisode(episode int) bool {
+	return episode > 0 && episode < 10000 &&
+		!(episode >= 1900 && episode <= 2155) &&
+		episode != 480 && episode != 576 && episode != 720 &&
+		episode != 1080 && episode != 1440 && episode != 2160
+}
+
+func splitBilingualSlashCandidate(value string) []string {
+	trimmed := strings.TrimSpace(value)
+	if !strings.Contains(trimmed, "/") {
+		return []string{trimmed}
+	}
+	// 仅在显式 ` / ` 分隔或斜杠两侧一侧含汉字另一侧不含汉字时拆分双语别名，保留 `Fate/stay night` 等带斜杠原名。
+	parts := strings.Split(trimmed, "/")
+	hasSpacedSlash := strings.Contains(trimmed, " / ")
+	hasCJK := false
+	hasNonCJK := false
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if containsCJK(p) {
+			hasCJK = true
+		} else if containsLetterOrCJK(p) {
+			hasNonCJK = true
+		}
+	}
+	if !hasSpacedSlash && !(hasCJK && hasNonCJK) {
+		return []string{trimmed}
+	}
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
+		return []string{trimmed}
+	}
+	return out
+}
+
+func containsCustomizationToken(candidate, customization string) bool {
+	for _, token := range strings.Split(customization, "@") {
+		if token = strings.TrimSpace(token); token != "" && strings.EqualFold(candidate, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractCustomization(input string, patterns []string) string {
+	if strings.TrimSpace(input) == "" || len(patterns) == 0 {
+		return ""
+	}
+	seen := make(map[string]struct{})
+	matchedTokens := make([]string, 0, 2)
+	for index, raw := range patterns {
+		if index >= maxCustomWordRules {
+			break
+		}
+		for _, line := range strings.Split(raw, "\n") {
+			pattern := strings.TrimSpace(strings.TrimRight(line, "\r\n"))
+			if pattern == "" || strings.HasPrefix(pattern, "#") || len(pattern) > maxCustomWordLength {
+				continue
+			}
+			re, ok := getCompiledCustomizationPCRE(pattern)
+			if !ok {
+				continue
+			}
+			match, err := re.FindStringMatch(input)
+			for err == nil && match != nil {
+				token := strings.TrimSpace(match.String())
+				if token != "" {
+					key := strings.ToLower(token)
+					if _, exists := seen[key]; !exists {
+						seen[key] = struct{}{}
+						matchedTokens = append(matchedTokens, token)
+					}
+				}
+				if match.Length == 0 {
+					break
+				}
+				match, err = re.FindNextMatch(match)
+			}
+		}
+	}
+	return strings.Join(matchedTokens, "@")
+}
+
+var (
+	compiledCustomMetaMu    sync.Mutex
+	compiledCustomMetaRules = make(map[string]*regexp2.Regexp)
+)
+
+func getCompiledCustomizationPCRE(pattern string) (*regexp2.Regexp, bool) {
+	key := "cust:" + pattern
+	compiledCustomMetaMu.Lock()
+	if existing, found := compiledCustomMetaRules[key]; found {
+		compiledCustomMetaMu.Unlock()
+		return existing, existing != nil
+	}
+	compiledCustomMetaMu.Unlock()
+
+	re, err := compilePCREPattern(pattern, regexp2.IgnoreCase)
+	compiledCustomMetaMu.Lock()
+	defer compiledCustomMetaMu.Unlock()
+	if len(compiledCustomMetaRules) >= maxCompiledWordRules {
+		compiledCustomMetaRules = make(map[string]*regexp2.Regexp)
+	}
+	if err != nil {
+		compiledCustomMetaRules[key] = nil
+		return nil, false
+	}
+	compiledCustomMetaRules[key] = re
+	return re, true
+}
+
+func getCompiledReleaseGroupPCRE(pattern string) (*regexp2.Regexp, bool) {
+	key := "grp:" + pattern
+	compiledCustomMetaMu.Lock()
+	if existing, found := compiledCustomMetaRules[key]; found {
+		compiledCustomMetaMu.Unlock()
+		return existing, existing != nil
+	}
+	compiledCustomMetaMu.Unlock()
+
+	wrapped := `(?<![A-Za-z0-9])(?:` + pattern + `)(?![A-Za-z0-9])`
+	re, err := compilePCREPattern(wrapped, regexp2.IgnoreCase)
+	compiledCustomMetaMu.Lock()
+	defer compiledCustomMetaMu.Unlock()
+	if len(compiledCustomMetaRules) >= maxCompiledWordRules {
+		compiledCustomMetaRules = make(map[string]*regexp2.Regexp)
+	}
+	if err != nil {
+		compiledCustomMetaRules[key] = nil
+		return nil, false
+	}
+	compiledCustomMetaRules[key] = re
+	return re, true
+}
+
+func matchCustomReleaseGroups(input string, groups []string) string {
+	if strings.TrimSpace(input) == "" || len(groups) == 0 {
+		return ""
+	}
+	// 若首部方括号是联合字幕组（如 `[喵萌奶茶屋&LoliHouse]`）且各子项均命中自定义制作组，保留完整联合组名。
+	if m := bracketRE.FindStringSubmatch(strings.TrimSpace(input)); len(m) >= 3 {
+		inner := strings.TrimSpace(m[1])
+		if inner == "" {
+			inner = strings.TrimSpace(m[2])
+		}
+		if strings.ContainsAny(inner, "&×+") && isPureCustomReleaseGroupTag(inner, groups) {
+			return inner
+		}
+	}
+	best := ""
+	bestRuneLen := 0
+	for index, raw := range groups {
+		if index >= maxCustomWordRules {
+			break
+		}
+		for _, line := range strings.Split(raw, "\n") {
+			pattern := strings.TrimSpace(strings.TrimRight(line, "\r\n"))
+			if pattern == "" || strings.HasPrefix(pattern, "#") || len(pattern) > maxCustomWordLength {
+				continue
+			}
+			re, ok := getCompiledReleaseGroupPCRE(pattern)
+			if !ok {
+				continue
+			}
+			match, err := re.FindStringMatch(input)
+			if err != nil || match == nil {
+				continue
+			}
+			candidate := strings.TrimSpace(match.String())
+			if candidate == "" {
+				continue
+			}
+			if strings.EqualFold(candidate, pattern) {
+				candidate = pattern
+			}
+			if n := len([]rune(candidate)); n > bestRuneLen {
+				best = candidate
+				bestRuneLen = n
+			}
+		}
+	}
+	return best
+}
+
+func isPureCustomReleaseGroupTag(tag string, groups []string) bool {
+	parts := strings.FieldsFunc(tag, func(r rune) bool {
+		return r == '&' || r == '×' || r == '+'
+	})
+	if len(parts) == 0 {
+		return false
+	}
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return false
+		}
+		matched := matchCustomReleaseGroups(part, groups)
+		if matched == "" || !strings.EqualFold(matched, part) {
+			return false
+		}
+	}
+	return true
+}
+
+func extractResourceTeam(working, rawWorking string, customGroups []string) string {
+	if team := matchCustomReleaseGroups(working, customGroups); team != "" {
+		return team
+	}
+	if rawWorking != working {
+		if team := matchCustomReleaseGroups(rawWorking, customGroups); team != "" {
+			return team
+		}
+	}
+	if team := extractTrailingReleaseGroup(working); team != "" {
+		return team
+	}
+	if rawWorking != working {
+		if team := extractTrailingReleaseGroup(rawWorking); team != "" {
+			return team
+		}
+	}
+	if team := extractLeadingSubgroupBracket(working); team != "" {
+		return team
+	}
+	if rawWorking != working {
+		if team := extractLeadingSubgroupBracket(rawWorking); team != "" {
+			return team
+		}
+	}
+	return ""
+}
+
+func extractTrailingReleaseGroup(input string) string {
+	trimmed := strings.TrimSpace(input)
+	if trimmed == "" {
+		return ""
+	}
+	cleaned := strings.TrimSpace(trailingBracketTagRE.ReplaceAllString(trimmed, ""))
+	m := trailingGroupRE.FindStringSubmatch(cleaned)
+	if len(m) < 2 {
+		return ""
+	}
+	candidate := strings.TrimSpace(m[1])
+	switch strings.ToUpper(candidate) {
+	case "", "DL", "RIP", "RAY", "HD", "HDR", "HDR10", "DV", "AAC", "AC3", "DTS", "FLAC",
+		"X264", "X265", "H264", "H265", "HEVC", "AVC", "10BIT", "8BIT", "1080P", "2160P", "720P", "4K", "BIT", "MA":
+		return ""
+	}
+	if len(candidate) < 2 || len(candidate) > 24 {
+		return ""
+	}
+	if _, err := strconv.Atoi(candidate); err == nil {
+		return ""
+	}
+	return candidate
+}
+
+func extractLeadingSubgroupBracket(input string) string {
+	trimmed := strings.TrimSpace(input)
+	if !strings.HasPrefix(trimmed, "[") && !strings.HasPrefix(trimmed, "【") {
+		return ""
+	}
+	brackets := bracketRE.FindAllStringSubmatchIndex(trimmed, -1)
+	if len(brackets) < 2 || brackets[0][0] != 0 {
+		return ""
+	}
+	firstInner := extractBracketInner(trimmed, brackets[0])
+	if firstInner == "" || len([]rune(firstInner)) > 28 || isTechnical(firstInner) || isNoiseBracketTag(firstInner) || !containsLetterOrCJK(firstInner) {
+		return ""
+	}
+	// 全方括号番剧格式：`[SubGroup][Title][1150][1080P]` —— 第 1、2 个方括号均为非技术名称候选时，第 1 个为字幕组。
+	if len(brackets) >= 3 {
+		between := strings.TrimSpace(trimmed[brackets[0][1]:brackets[1][0]])
+		secondInner := extractBracketInner(trimmed, brackets[1])
+		if between == "" && isNameCandidate(secondInner) {
+			if isLikelySubgroupToken(firstInner, secondInner) {
+				return firstInner
+			}
+		}
+	}
+	// `[SubGroup] Title - 01 [1080p]` 格式：首方括号后紧跟非方括号片名，且后面仍有技术/集数方括号。
+	betweenFirstAndSecond := strings.TrimSpace(trimmed[brackets[0][1]:brackets[1][0]])
+	if betweenFirstAndSecond != "" {
+		cleanBetween := normalizeSeparators(betweenFirstAndSecond)
+		stop := firstTechnicalIndex(cleanBetween)
+		titleSegment := strings.TrimSpace(cleanDisplay(cleanBetween[:max(0, stop)]))
+		if isNameCandidate(titleSegment) && isLikelySubgroupToken(firstInner, titleSegment) {
+			return firstInner
+		}
+	}
+	return ""
+}
+
+func extractBracketInner(s string, idx []int) string {
+	if len(idx) >= 4 && idx[2] >= 0 && idx[3] >= 0 {
+		return strings.TrimSpace(s[idx[2]:idx[3]])
+	}
+	if len(idx) >= 6 && idx[4] >= 0 && idx[5] >= 0 {
+		return strings.TrimSpace(s[idx[4]:idx[5]])
+	}
+	return ""
+}
+
+func isLikelySubgroupToken(firstBracket, followingTitle string) bool {
+	if !containsCJK(firstBracket) {
+		return true
+	}
+	for _, marker := range []string{"字幕", "压制", "汉化", "漢化", "工作室", "制作组", "製作組"} {
+		if strings.Contains(firstBracket, marker) {
+			return true
+		}
+	}
+	// 若首方括号含汉字而后续片名也是汉字（如 `[新组] 葬送的芙莉莲 [01][1080p]`），首方括号不是中英双语译名而是字幕组；
+	// 反之 `[中文译名].English.Title.2026...[1080p]` 中后续片名无汉字，保留首方括号作为中文片名。
+	return containsCJK(followingTitle)
 }
 
 func resourceType(value string) string {
@@ -509,8 +975,18 @@ func trimVideoExtension(value string) string {
 }
 
 func isTechnical(value string) bool {
+	trimmed := strings.TrimSpace(value)
+	if crc32TokenRE.MatchString(trimmed) {
+		return true
+	}
+	padded := " " + value + " "
 	upper := strings.ToUpper(strings.ReplaceAll(value, "-", ""))
-	return resolutionRE.MatchString(" "+value+" ") || codecRE.MatchString(" "+value+" ") || strings.Contains(upper, "WEB") || strings.Contains(upper, "BLURAY")
+	return resolutionRE.MatchString(padded) ||
+		codecRE.MatchString(padded) ||
+		seasonEpisodeRE.MatchString(padded) ||
+		seasonRE.MatchString(padded) ||
+		strings.Contains(upper, "WEB") ||
+		strings.Contains(upper, "BLURAY")
 }
 
 func isNoiseBracketTag(value string) bool {
@@ -521,9 +997,12 @@ func isNoiseBracketTag(value string) bool {
 	if _, ok := noiseBracketWords[trimmed]; ok {
 		return true
 	}
+	if strings.Contains(trimmed, "字幕组") || strings.Contains(trimmed, "字幕社") || strings.Contains(trimmed, "字幕屋") {
+		return false
+	}
 	for _, marker := range []string{
 		"字幕", "简繁中字", "双语中字", "国语中字", "粤语中字",
-		"多语", "内封", "内嵌", "外挂", "软字幕", "硬字幕",
+		"双语", "多语", "内封", "内嵌", "外挂", "软字幕", "硬字幕",
 		"fps版", "高码版", "臻彩", "杜比视界", "剩余时间",
 	} {
 		if strings.Contains(trimmed, marker) {

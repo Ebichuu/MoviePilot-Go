@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
@@ -35,10 +36,11 @@ func (d Dependencies) transferName(w http.ResponseWriter, r *http.Request) {
 	}
 	base := path.Base(normalized)
 	template := strings.TrimSpace(query.Get("template"))
+	parseOpts := d.mediaParseOptions(r.Context(), nil)
 	if template == "" {
 		template = defaultTransferNameTemplate
 		if usedPathParam && !isDir {
-			parsed := media.Parse(base, media.Options{})
+			parsed := media.Parse(base, parseOpts)
 			if strings.TrimSpace(parsed.Season()) != "" || strings.TrimSpace(parsed.Episode()) != "" {
 				template = defaultTVFileTransferNameTemplate
 			}
@@ -48,11 +50,7 @@ func (d Dependencies) transferName(w http.ResponseWriter, r *http.Request) {
 		named string
 		err   error
 	)
-	if isDir {
-		named, err = renderTransferNameWithType(base, template, true)
-	} else {
-		named, err = renderTransferName(base, template)
-	}
+	named, err = renderTransferNameWithOptions(base, template, isDir, parseOpts)
 	if err != nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "命名模板渲染失败：" + err.Error()})
 		return
@@ -74,7 +72,11 @@ func renderTransferName(base, template string) (string, error) {
 }
 
 func renderTransferNameWithType(base, template string, isDir bool) (string, error) {
-	parsed := media.Parse(base, media.Options{})
+	return renderTransferNameWithOptions(base, template, isDir, media.Options{})
+}
+
+func renderTransferNameWithOptions(base, template string, isDir bool, parseOpts media.Options) (string, error) {
+	parsed := media.Parse(base, parseOpts)
 	seasonRaw := strings.TrimSpace(parsed.Season())
 	episodeRaw := strings.TrimSpace(parsed.Episode())
 	ext := ""
@@ -89,12 +91,57 @@ func renderTransferNameWithType(base, template string, isDir bool) (string, erro
 			titleVal = base
 		}
 	}
+	editionParts := make([]string, 0, 2)
+	if rt := strings.TrimSpace(parsed.ResourceType); rt != "" {
+		editionParts = append(editionParts, rt)
+	}
+	if re := strings.TrimSpace(parsed.ResourceEffect); re != "" {
+		editionParts = append(editionParts, re)
+	}
+	edition := strings.Join(editionParts, " ")
+	termParts := make([]string, 0, 4)
+	for _, p := range []string{edition, strings.TrimSpace(parsed.Resolution), strings.TrimSpace(parsed.VideoEncode), strings.TrimSpace(parsed.AudioEncode)} {
+		if p != "" {
+			termParts = append(termParts, p)
+		}
+	}
+	fpsStr := ""
+	if parsed.FPS > 0 {
+		fpsStr = strconv.Itoa(parsed.FPS)
+	}
+	team := strings.TrimSpace(parsed.ResourceTeam)
+	if team == "" {
+		team = extractMetaReleaseGroup(base)
+	}
+	extWithDot := ""
+	if ext != "" {
+		extWithDot = "." + ext
+	}
 	context := map[string]any{
-		"file":  base,
-		"ext":   ext,
-		"title": titleVal,
-		"year":  strings.TrimSpace(parsed.Year),
-		"type":  strings.TrimSpace(string(parsed.Type)),
+		"file":          base,
+		"original_name": base,
+		"ext":           ext,
+		"fileExt":       extWithDot,
+		"title":         titleVal,
+		"name":          titleVal,
+		"en_title":      strings.TrimSpace(parsed.EnglishName),
+		"en_name":       strings.TrimSpace(parsed.EnglishName),
+		"cn_title":      strings.TrimSpace(parsed.ChineseName),
+		"year":          strings.TrimSpace(parsed.Year),
+		"type":          strings.TrimSpace(string(parsed.Type)),
+		"videoFormat":   strings.TrimSpace(parsed.Resolution),
+		"videoCodec":    strings.TrimSpace(parsed.VideoEncode),
+		"audioCodec":    strings.TrimSpace(parsed.AudioEncode),
+		"resourceType":  strings.TrimSpace(parsed.ResourceType),
+		"effect":        strings.TrimSpace(parsed.ResourceEffect),
+		"edition":       edition,
+		"resource_term": strings.Join(termParts, " "),
+		"releaseGroup":  team,
+		"resourceTeam":  team,
+		"webSource":     extractMetaWebSource(base),
+		"customization": strings.TrimSpace(parsed.Customization),
+		"fps":           fpsStr,
+		"part":          strings.TrimSpace(parsed.Part),
 	}
 	if seasonRaw != "" {
 		context["season"] = strings.TrimLeft(seasonRaw, "Ss")

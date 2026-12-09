@@ -332,6 +332,7 @@ func (d Dependencies) buildV2ManualTransferPlans(ctx context.Context, req v2Manu
 	}
 
 	directories := d.loadConfiguredDirectories(ctx)
+	excludeWords := LoadTransferExcludeWords(ctx, d.userConfigStore())
 	templates := d.namingTemplates()
 	minBytes := int64(float64(req.MinFilesize) * 1024 * 1024)
 
@@ -365,6 +366,9 @@ func (d Dependencies) buildV2ManualTransferPlans(ctx context.Context, req v2Manu
 					if strings.HasPrefix(entry.Name(), ".") || !organization.IsVideoFilename(entry.Name()) {
 						return nil
 					}
+					if media.MatchTransferExclude(walkPath, excludeWords) {
+						return nil
+					}
 					if minBytes > 0 {
 						if fi, iErr := entry.Info(); iErr == nil && fi.Size() < minBytes {
 							return nil
@@ -390,6 +394,9 @@ func (d Dependencies) buildV2ManualTransferPlans(ctx context.Context, req v2Manu
 		// 远端存储（如 u115 / alipan / smb / alist）：目录递归展开。
 		if strings.EqualFold(strings.TrimSpace(item.Type), "dir") && d.storageProvider() != nil {
 			d.walkRemoteFiles(ctx, st, itemPath, minBytes, 0, func(remotePath string) {
+				if media.MatchTransferExclude(remotePath, excludeWords) {
+					return
+				}
 				key := st + ":" + remotePath
 				if _, dup := seen[key]; !dup {
 					seen[key] = struct{}{}

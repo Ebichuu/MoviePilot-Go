@@ -30,7 +30,7 @@ func (d Dependencies) systemRuleTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	parsed := media.ParseWithSubtitle(title, subtitle, media.Options{})
+	parsed := media.ParseWithSubtitle(title, subtitle, d.mediaParseOptions(r.Context(), nil))
 	result := map[string]any{
 		"title": title, "subtitle": subtitle, "rulegroup_name": groupName,
 		"rulegroup": nil, "meta_info": ruleTestMetaInfoFromParsed(parsed),
@@ -178,6 +178,11 @@ func ruleTestMetaInfoFromParsed(parsed media.ParseResult) map[string]any {
 	season := strings.TrimSpace(parsed.Season())
 	episode := strings.TrimSpace(parsed.Episode())
 	resType := strings.TrimSpace(parsed.ResourceType)
+	team := strings.TrimSpace(parsed.ResourceTeam)
+	applied := parsed.AppliedWords
+	if applied == nil {
+		applied = []string{}
+	}
 	return map[string]any{
 		"name":            name,
 		"title":           name,
@@ -194,8 +199,12 @@ func ruleTestMetaInfoFromParsed(parsed media.ParseResult) map[string]any {
 		"resource_type":   resType,
 		"edition":         resType,
 		"resource_effect": strings.TrimSpace(parsed.ResourceEffect),
+		"resource_team":   optionalText(team),
+		"release_group":   optionalText(team),
+		"customization":   optionalText(strings.TrimSpace(parsed.Customization)),
 		"video_encode":    strings.TrimSpace(parsed.VideoEncode),
 		"audio_encode":    strings.TrimSpace(parsed.AudioEncode),
+		"apply_words":     applied,
 	}
 }
 

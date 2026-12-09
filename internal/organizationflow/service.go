@@ -12,6 +12,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
 	"github.com/moviepilot-go/moviepilot-go/internal/jobs"
+	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	"github.com/moviepilot-go/moviepilot-go/internal/organizer"
 )
@@ -57,12 +58,20 @@ type PlanningService struct {
 	submitters        downloadflow.SubmitterProvider
 	enqueuer          OrganizationEnqueuer
 	namingTemplatesFn func() organization.NamingTemplates
+	excludeWordsFn    func(context.Context) []string
 }
 
 // SetNamingTemplatesProvider 注入自定义命名模板读取函数（热读取系统配置）。
 func (s *PlanningService) SetNamingTemplatesProvider(fn func() organization.NamingTemplates) {
 	if s != nil {
 		s.namingTemplatesFn = fn
+	}
+}
+
+// SetExcludeWordsProvider 注入文件整理屏蔽词读取函数（对齐 V2 `TransferExcludeWords`）。
+func (s *PlanningService) SetExcludeWordsProvider(fn func(context.Context) []string) {
+	if s != nil {
+		s.excludeWordsFn = fn
 	}
 }
 
@@ -125,6 +134,17 @@ func (s *PlanningService) HandleDownloadCompleted(
 		return ErrOrganizationTaskContentUnavailable
 	}
 
+	if s.excludeWordsFn != nil {
+		if excludeWords := s.excludeWordsFn(ctx); len(excludeWords) > 0 {
+			filteredFiles := make([]downloader.TaskContentFile, 0, len(content.Files))
+			for _, f := range content.Files {
+				if !media.MatchTransferExclude(f.RelativePath, excludeWords) {
+					filteredFiles = append(filteredFiles, f)
+				}
+			}
+			content.Files = filteredFiles
+		}
+	}
 	directories, err := s.loadDirectories(ctx)
 	if err != nil {
 		return err

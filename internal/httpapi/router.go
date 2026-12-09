@@ -122,6 +122,8 @@ type Dependencies struct {
 	SearchSubscriptionByID func(ctx context.Context, username string, id int64) error
 	// PublishEvent 将 HTTP 边界产生的业务事件广播到事件总线（驱动工作流与插件）。
 	PublishEvent func(eventType, username string, payload map[string]any)
+	// ReloadMediaParser 在保存自定义识别词/制作组/占位符后刷新全局标题解析器快照。
+	ReloadMediaParser func(context.Context) error
 	// Restart 触发进程内优雅排空重启（HTTP 响应刷出后有序停止 HTTP/River/监控/连接池并重新加载启动）。
 	Restart func() error
 }
@@ -1058,6 +1060,7 @@ func (d Dependencies) setSetting(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	value = sanitizeLineListSettingValue(key, value)
 	settingStore := d.userConfigStore()
 	if settingStore == nil {
 		writeError(w, http.StatusInternalServerError, "保存系统设置失败")
@@ -1066,6 +1069,13 @@ func (d Dependencies) setSetting(w http.ResponseWriter, r *http.Request) {
 	if err := settingStore.SetSetting(r.Context(), key, value, false); err != nil {
 		writeError(w, http.StatusInternalServerError, "保存系统设置失败")
 		return
+	}
+	if (key == "CustomIdentifiers" || key == "CustomReleaseGroups" || key == "Customization") && d.ReloadMediaParser != nil {
+		reloadCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), notificationReloadLimit)
+		if err := d.ReloadMediaParser(reloadCtx); err != nil && d.Logger != nil {
+			d.Logger.Warn("自定义识别词解析器热加载失败", "key", key, "error", err)
+		}
+		cancel()
 	}
 	if chi.URLParam(r, "key") == database.NotificationTemplatesSettingKey && d.ReloadNotificationTemplates != nil {
 		reloadCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), notificationReloadLimit)
@@ -1128,7 +1138,7 @@ func (d Dependencies) recognizeMedia(w http.ResponseWriter, r *http.Request) {
 	if len(customWords) == 1 && customWords[0] == "" {
 		customWords = nil
 	}
-	parsed := media.ParseWithSubtitle(title, r.URL.Query().Get("subtitle"), media.Options{CustomWords: customWords})
+	parsed := media.ParseWithSubtitle(title, r.URL.Query().Get("subtitle"), d.mediaParseOptions(r.Context(), customWords))
 	var mediaInfo any
 	matchSource := "unknown"
 	candidateRecognized := parsed.MediaID != ""

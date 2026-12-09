@@ -8,7 +8,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
+
+	"github.com/dlclark/regexp2"
 )
 
 const (
@@ -17,6 +20,7 @@ const (
 	maxOffsetExpression  = 128
 	maxOffsetNodes       = 256
 	maxCompiledWordRules = 1024
+	customRegexTimeout   = 100 * time.Millisecond
 )
 
 var customEpisodeNumberRE = regexp.MustCompile(`[0-9零〇一二两三四五六七八九十百千万]+`)
@@ -41,10 +45,10 @@ type customWordRule struct {
 
 type compiledCustomWordRule struct {
 	kind        customWordKind
-	replaced    *regexp.Regexp
+	replaced    *regexp2.Regexp
 	replacement string
-	front       *regexp.Regexp
-	back        *regexp.Regexp
+	front       *regexp2.Regexp
+	back        *regexp2.Regexp
 	offset      string
 	valid       bool
 }
@@ -60,8 +64,10 @@ var compiledWordRules = customWordRuleCache{entries: make(map[string]compiledCus
 
 func applyCustomWords(value string, rules []string) (string, []string) {
 	applied := make([]string, 0, min(len(rules), maxCustomWordRules))
-	for index, raw := range rules {
-		if index >= maxCustomWordRules || raw == "" || strings.HasPrefix(raw, "#") || len(raw) > maxCustomWordLength {
+	for index, rawRule := range rules {
+		raw := strings.TrimRight(rawRule, "\r\n")
+		trimmedCheck := strings.TrimSpace(raw)
+		if index >= maxCustomWordRules || trimmedCheck == "" || strings.HasPrefix(trimmedCheck, "#") || len(raw) > maxCustomWordLength {
 			continue
 		}
 		rule, ok := compiledWordRules.get(raw)
@@ -83,7 +89,7 @@ func applyCustomWords(value string, rules []string) (string, []string) {
 			}
 		}
 		if matched {
-			applied = append(applied, raw)
+			applied = append(applied, trimmedCheck)
 		}
 	}
 	return value, applied
@@ -124,7 +130,7 @@ func compileCustomWordRule(raw string) compiledCustomWordRule {
 	}
 	var err error
 	if parsed.kind == customWordBlock || parsed.kind == customWordReplace || parsed.kind == customWordReplaceAndOffset {
-		compiled.replaced, err = regexp.Compile(parsed.replaced)
+		compiled.replaced, err = compilePCREPattern(parsed.replaced, regexp2.None)
 		if err != nil {
 			return compiledCustomWordRule{}
 		}
@@ -143,7 +149,17 @@ func compileCustomWordRule(raw string) compiledCustomWordRule {
 	return compiled
 }
 
+func compilePCREPattern(pattern string, opts regexp2.RegexOptions) (*regexp2.Regexp, error) {
+	re, err := regexp2.Compile(pattern, opts)
+	if err != nil {
+		return nil, err
+	}
+	re.MatchTimeout = customRegexTimeout
+	return re, nil
+}
+
 func parseCustomWordRule(raw string) (customWordRule, bool) {
+	raw = strings.TrimRight(raw, "\r\n")
 	if left, right, ok := splitCustomDelimiter(raw, "&&"); ok {
 		replaced, replacement, replaceOK := parseReplacementRule(left)
 		front, back, offset, offsetOK := parseOffsetRule(right)
@@ -161,18 +177,27 @@ func parseCustomWordRule(raw string) (customWordRule, bool) {
 	if front, back, offset, ok := parseOffsetRule(raw); ok {
 		return customWordRule{kind: customWordOffset, front: front, back: back, offset: offset}, true
 	}
-	if strings.TrimSpace(raw) == "" {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
 		return customWordRule{}, false
 	}
-	return customWordRule{kind: customWordBlock, replaced: raw}, true
+	return customWordRule{kind: customWordBlock, replaced: trimmed}, true
 }
 
 func parseReplacementRule(value string) (string, string, bool) {
-	replaced, replacement, ok := splitCustomDelimiter(value, "=>")
+	value = strings.TrimRight(value, "\r\n")
+	replaced, rawRight, ok := splitCustomDelimiter(value, "=>")
 	if !ok || strings.TrimSpace(replaced) == "" {
 		return "", "", false
 	}
-	return strings.TrimSpace(replaced), strings.TrimSpace(replacement), true
+	// 对齐 V2 WordsMatcher：`=>` 后紧跟的单个分隔空格不是替换内容，
+	// 但若用户显式写了多个空格（如 `=>   ` 用于把匹配串替换成空格分隔），保留单个空格。
+	afterSep := strings.TrimPrefix(rawRight, " ")
+	replacement := strings.TrimSpace(afterSep)
+	if replacement == "" && len(afterSep) > 0 {
+		replacement = " "
+	}
+	return strings.TrimSpace(replaced), replacement, true
 }
 
 func parseOffsetRule(value string) (string, string, string, bool) {
@@ -195,21 +220,84 @@ func splitCustomDelimiter(value, delimiter string) (string, string, bool) {
 	return value[:index], value[index+len(delimiter):], true
 }
 
-func replaceCustomRegex(value string, compiled *regexp.Regexp, replacement string) (string, bool) {
-	matches := compiled.FindAllStringSubmatchIndex(value, -1)
-	if len(matches) == 0 {
+func replaceCustomRegex(value string, compiled *regexp2.Regexp, replacement string) (string, bool) {
+	if compiled == nil || value == "" {
 		return value, false
 	}
+	match, err := compiled.FindStringMatch(value)
+	if err != nil || match == nil {
+		return value, false
+	}
+	runes := []rune(value)
 	var result strings.Builder
 	result.Grow(len(value))
 	previous := 0
-	for _, indexes := range matches {
-		result.WriteString(value[previous:indexes[0]])
-		result.Write(compiled.ExpandString(nil, replacement, value, indexes))
-		previous = indexes[1]
+	matchedAny := false
+	for match != nil {
+		// 防止零宽无限循环
+		if match.Index < previous {
+			nextMatch, nextErr := compiled.FindNextMatch(match)
+			if nextErr != nil {
+				break
+			}
+			match = nextMatch
+			continue
+		}
+		matchedAny = true
+		if match.Index <= len(runes) {
+			result.WriteString(string(runes[previous:match.Index]))
+		}
+		result.WriteString(expandRegexp2Replacement(match, replacement))
+		previous = min(match.Index+match.Length, len(runes))
+		if match.Length == 0 {
+			if previous < len(runes) {
+				result.WriteRune(runes[previous])
+				previous++
+			} else {
+				break
+			}
+		}
+		nextMatch, nextErr := compiled.FindNextMatch(match)
+		if nextErr != nil {
+			break
+		}
+		match = nextMatch
 	}
-	result.WriteString(value[previous:])
+	if !matchedAny {
+		return value, false
+	}
+	if previous < len(runes) {
+		result.WriteString(string(runes[previous:]))
+	}
 	return result.String(), true
+}
+
+func expandRegexp2Replacement(match *regexp2.Match, template string) string {
+	if template == "" || !strings.Contains(template, "${") {
+		return template
+	}
+	groups := match.Groups()
+	var out strings.Builder
+	out.Grow(len(template) + 16)
+	for i := 0; i < len(template); {
+		if i+2 < len(template) && template[i] == '$' && template[i+1] == '{' {
+			if end := strings.IndexByte(template[i+2:], '}'); end >= 0 {
+				token := template[i+2 : i+2+end]
+				if idx, convErr := strconv.Atoi(token); convErr == nil {
+					if idx >= 0 && idx < len(groups) {
+						out.WriteString(groups[idx].String())
+					}
+				} else if g := match.GroupByName(token); g != nil {
+					out.WriteString(g.String())
+				}
+				i += end + 3
+				continue
+			}
+		}
+		out.WriteByte(template[i])
+		i++
+	}
+	return out.String()
 }
 
 func normalizeCustomReplacement(value string) string {
@@ -263,7 +351,7 @@ func validCaptureName(value string) bool {
 	return true
 }
 
-func offsetCustomEpisodes(value string, front, back *regexp.Regexp, expression string) (string, bool) {
+func offsetCustomEpisodes(value string, front, back *regexp2.Regexp, expression string) (string, bool) {
 	matches := customEpisodeNumberRE.FindAllStringIndex(value, -1)
 	if len(matches) == 0 {
 		return value, false
@@ -275,11 +363,17 @@ func offsetCustomEpisodes(value string, front, back *regexp.Regexp, expression s
 	}
 	replacements := make([]replacement, 0, len(matches))
 	for _, match := range matches {
-		if front != nil && !front.MatchString(value[:match[0]]) {
-			continue
+		if front != nil {
+			ok, err := front.MatchString(value[:match[0]])
+			if err != nil || !ok {
+				continue
+			}
 		}
-		if back != nil && !back.MatchString(value[match[1]:]) {
-			continue
+		if back != nil {
+			ok, err := back.MatchString(value[match[1]:])
+			if err != nil || !ok {
+				continue
+			}
 		}
 		original := value[match[0]:match[1]]
 		episode, ok := parseLocalizedNumber(original)
@@ -309,11 +403,63 @@ func offsetCustomEpisodes(value string, front, back *regexp.Regexp, expression s
 	return result.String(), true
 }
 
-func compileOptionalPattern(pattern string) (*regexp.Regexp, error) {
+func compileOptionalPattern(pattern string) (*regexp2.Regexp, error) {
 	if pattern == "" {
 		return nil, nil
 	}
-	return regexp.Compile(pattern)
+	return compilePCREPattern(pattern, regexp2.None)
+}
+
+var (
+	compiledExcludeMu    sync.Mutex
+	compiledExcludeRules = make(map[string]*regexp2.Regexp)
+)
+
+func getCompiledIgnoreCasePCRE(pattern string) (*regexp2.Regexp, bool) {
+	compiledExcludeMu.Lock()
+	if existing, found := compiledExcludeRules[pattern]; found {
+		compiledExcludeMu.Unlock()
+		return existing, existing != nil
+	}
+	compiledExcludeMu.Unlock()
+
+	re, err := compilePCREPattern(pattern, regexp2.IgnoreCase)
+	compiledExcludeMu.Lock()
+	defer compiledExcludeMu.Unlock()
+	if len(compiledExcludeRules) >= maxCompiledWordRules {
+		compiledExcludeRules = make(map[string]*regexp2.Regexp)
+	}
+	if err != nil {
+		compiledExcludeRules[pattern] = nil
+		return nil, false
+	}
+	compiledExcludeRules[pattern] = re
+	return re, true
+}
+
+// MatchTransferExclude 对齐 V2 `TransferExcludeWords`：任一屏蔽词正则命中路径即跳过整理。
+func MatchTransferExclude(filePath string, excludeWords []string) bool {
+	normalized := strings.ReplaceAll(strings.TrimSpace(filePath), `\`, "/")
+	if normalized == "" || len(excludeWords) == 0 {
+		return false
+	}
+	for index, raw := range excludeWords {
+		if index >= maxCustomWordRules {
+			break
+		}
+		pattern := strings.TrimSpace(strings.TrimRight(raw, "\r\n"))
+		if pattern == "" || strings.HasPrefix(pattern, "#") || len(pattern) > maxCustomWordLength {
+			continue
+		}
+		re, ok := getCompiledIgnoreCasePCRE(pattern)
+		if !ok {
+			continue
+		}
+		if matched, err := re.MatchString(normalized); err == nil && matched {
+			return true
+		}
+	}
+	return false
 }
 
 func formatLocalizedNumber(original string, value int) string {

@@ -17,6 +17,132 @@ const (
 	maxMetadataSeason        = 999
 )
 
+// SettingGetter 是读取系统配置键的最小契约。
+type SettingGetter interface {
+	GetSetting(ctx context.Context, key string, target any) (bool, error)
+}
+
+func sanitizeLineListSettingValue(key string, value any) any {
+	switch key {
+	case "CustomIdentifiers", "CustomReleaseGroups", "Customization", "TransferExcludeWords":
+	default:
+		return value
+	}
+	switch typed := value.(type) {
+	case string:
+		cleaned := strings.ReplaceAll(typed, "\r\n", "\n")
+		return strings.ReplaceAll(cleaned, "\r", "")
+	case []string:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			out = append(out, strings.TrimRight(item, "\r\n"))
+		}
+		return out
+	case []any:
+		out := make([]any, 0, len(typed))
+		for _, item := range typed {
+			if s, ok := item.(string); ok {
+				out = append(out, strings.TrimRight(s, "\r\n"))
+			} else {
+				out = append(out, item)
+			}
+		}
+		return out
+	default:
+		return value
+	}
+}
+
+// ParseSettingLines 将系统设置中的字符串或字符串切片统一解析为去除 `\r` 后的行列表。
+func ParseSettingLines(raw any) []string {
+	switch typed := raw.(type) {
+	case nil:
+		return nil
+	case string:
+		cleaned := strings.ReplaceAll(typed, "\r\n", "\n")
+		cleaned = strings.ReplaceAll(cleaned, "\r", "")
+		if strings.TrimSpace(cleaned) == "" {
+			return nil
+		}
+		lines := strings.Split(cleaned, "\n")
+		out := make([]string, 0, len(lines))
+		for _, line := range lines {
+			if strings.TrimSpace(line) != "" {
+				out = append(out, line)
+			}
+		}
+		return out
+	case []string:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			cleaned := strings.TrimRight(item, "\r\n")
+			if strings.TrimSpace(cleaned) != "" {
+				out = append(out, cleaned)
+			}
+		}
+		return out
+	case []any:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			s, ok := item.(string)
+			if !ok {
+				continue
+			}
+			cleaned := strings.TrimRight(s, "\r\n")
+			if strings.TrimSpace(cleaned) != "" {
+				out = append(out, cleaned)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+// LoadMediaParserOptions 从持久化配置加载全局自定义识别词、自定义制作组与自定义占位符。
+func LoadMediaParserOptions(ctx context.Context, store SettingGetter) media.Options {
+	if store == nil {
+		return media.Options{}
+	}
+	var rawIdentifiers, rawGroups, rawCustomization any
+	_, _ = store.GetSetting(ctx, "CustomIdentifiers", &rawIdentifiers)
+	_, _ = store.GetSetting(ctx, "CustomReleaseGroups", &rawGroups)
+	_, _ = store.GetSetting(ctx, "Customization", &rawCustomization)
+	return media.Options{
+		CustomWords:         ParseSettingLines(rawIdentifiers),
+		CustomReleaseGroups: ParseSettingLines(rawGroups),
+		Customization:       ParseSettingLines(rawCustomization),
+	}
+}
+
+// LoadTransferExcludeWords 从持久化配置加载文件整理屏蔽词（TransferExcludeWords）。
+func LoadTransferExcludeWords(ctx context.Context, store SettingGetter) []string {
+	if store == nil {
+		return nil
+	}
+	var raw any
+	if found, err := store.GetSetting(ctx, "TransferExcludeWords", &raw); err == nil && found {
+		return ParseSettingLines(raw)
+	}
+	return nil
+}
+
+func (d Dependencies) mediaParseOptions(ctx context.Context, extraWords []string) media.Options {
+	// 生产环境由 app 启动与 ReloadMediaParser 维护进程级快照，免去高频逐条查库；
+	// 独立单测未装配 ReloadMediaParser 时直接从当前 Dependencies 的配置库读取并隔离全局状态。
+	if d.ReloadMediaParser == nil {
+		if store := d.userConfigStore(); store != nil {
+			opts := LoadMediaParserOptions(ctx, store)
+			if len(extraWords) > 0 {
+				opts.CustomWords = append(opts.CustomWords, extraWords...)
+			}
+			opts.DisableGlobalDefaults = true
+			return opts
+		}
+	}
+	return media.Options{CustomWords: extraWords}
+}
+
 func (d Dependencies) identifyMedia(
 	ctx context.Context,
 	parsed media.ParseResult,
@@ -383,7 +509,10 @@ func v2MetaInfo(parsed media.ParseResult, rawTitle, rawSubtitle string) map[stri
 	edition := strings.Join(editionParts, " ")
 
 	webSource := extractMetaWebSource(orgString)
-	team := extractMetaReleaseGroup(orgString)
+	team := strings.TrimSpace(parsed.ResourceTeam)
+	if team == "" {
+		team = extractMetaReleaseGroup(orgString)
+	}
 
 	termParts := make([]string, 0, 4)
 	for _, p := range []string{edition, strings.TrimSpace(parsed.Resolution), strings.TrimSpace(parsed.VideoEncode), strings.TrimSpace(parsed.AudioEncode)} {
@@ -418,6 +547,7 @@ func v2MetaInfo(parsed media.ParseResult, rawTitle, rawSubtitle string) map[stri
 		"resource_pix":    optionalText(strings.TrimSpace(parsed.Resolution)),
 		"resource_team":   optionalText(team),
 		"release_group":   optionalText(team),
+		"customization":   optionalText(strings.TrimSpace(parsed.Customization)),
 		"video_encode":    optionalText(strings.TrimSpace(parsed.VideoEncode)),
 		"audio_encode":    optionalText(strings.TrimSpace(parsed.AudioEncode)),
 		"edition":         edition,

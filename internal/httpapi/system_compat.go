@@ -190,6 +190,14 @@ func (d Dependencies) normalizeLoadedSettingValue(key string, value any, found b
 			return out
 		}
 		return value
+	case "CustomIdentifiers",
+		"CustomReleaseGroups",
+		"Customization",
+		"TransferExcludeWords":
+		if !found || value == nil {
+			return []any{}
+		}
+		return sanitizeLineListSettingValue(key, value)
 	case "SearchFilterRuleGroups",
 		"SubscribeFilterRuleGroups",
 		"BestVersionFilterRuleGroups",
@@ -198,10 +206,6 @@ func (d Dependencies) normalizeLoadedSettingValue(key string, value any, found b
 		"RssSites",
 		"IndexerSites",
 		"Directories",
-		"CustomIdentifiers",
-		"CustomReleaseGroups",
-		"Customization",
-		"TransferExcludeWords",
 		"EpisodeFormatRuleTable":
 		if !found || value == nil {
 			return []any{}

@@ -22,6 +22,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/jobs"
 	"github.com/moviepilot-go/moviepilot-go/internal/logbuf"
+	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/mediaindex"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/notification"
@@ -86,6 +87,11 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	// 里，改动会立刻重建 TMDB 客户端）。环境变量没给时先读一次设置库，这样在
 	// 「设置 → 系统」里填的密钥重启后照样生效；运行中的改动由 ReloadMetadata 接上。
 	cfg = applyMetadataSettings(ctx, store, cfg, logger)
+	reloadMediaParser := func(reloadCtx context.Context) error {
+		media.SetGlobalDefaults(httpapi.LoadMediaParserOptions(reloadCtx, store))
+		return nil
+	}
+	_ = reloadMediaParser(ctx)
 
 	redisCache, err := cache.Open(ctx, cfg)
 	if err != nil {
@@ -482,6 +488,9 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		return templates
 	}
 	organizationPlanner.SetNamingTemplatesProvider(namingTemplatesFn)
+	organizationPlanner.SetExcludeWordsProvider(func(planCtx context.Context) []string {
+		return httpapi.LoadTransferExcludeWords(planCtx, store)
+	})
 	if err := downloadCompletionBinder.Bind(organizationPlanner); err != nil {
 		return fmt.Errorf("绑定下载完成处理器: %w", err)
 	}
@@ -670,7 +679,9 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		}, time.Now),
 		Doctor: doctorRunner,
 		Search: searchCoordinator, SearchRegistry: siteRegistry, Metadata: metadataCoordinator,
-		Discover: mediaDiscover, Categories: categoryService,
+		Discover:          mediaDiscover,
+		Categories:        categoryService,
+		ReloadMediaParser: reloadMediaParser,
 		ReloadMetadata: func(reloadCtx context.Context) error {
 			// V2 的 CONFIG_WATCH 在 TMDB_API_KEY / TMDB_API_DOMAIN 变化时重建 TMDB 客户端；
 			// 这里同样重建并热替换，保存设置后不重启就能刷出海报、演职员和推荐列表。
