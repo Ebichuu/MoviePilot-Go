@@ -15,16 +15,37 @@ var (
 	ErrDownloadIntentOwnerLookup = errors.New("查询下载意图所有者失败")
 )
 
-// DownloadIntentOwner 是下载列表向 V2 用户边界投影所需的最小所有者信息。
+// DownloadIntentOwner 是下载列表向 V2 用户边界投影所需的最小所有者与媒体上下文信息。
 type DownloadIntentOwner struct {
-	UserID   int64
-	Username string
+	UserID      int64
+	Username    string
+	SiteName    string
+	MediaTitle  string
+	MediaYear   string
+	MediaType   string
+	MediaSource string
+	MediaID     string
+	Poster      string
+	Backdrop    string
+	Season      int
 }
 
 const listDownloadIntentOwnersSQL = `
-	SELECT di.label, u.id, di.username
+	SELECT di.label, u.id, di.username,
+		COALESCE(s.name, ''),
+		COALESCE(sub.title, ''),
+		COALESCE(sub.year, ''),
+		COALESCE(sub.media_type, ''),
+		COALESCE(sub.media_source, ''),
+		COALESCE(sub.media_id, ''),
+		COALESCE(sub.config->>'poster', ''),
+		COALESCE(sub.config->>'backdrop', ''),
+		COALESCE(sub.season, 0)
 	FROM download_intents AS di
 	JOIN users AS u ON u.username=di.username
+	LEFT JOIN download_intent_plans AS dip ON dip.intent_id=di.id
+	LEFT JOIN sites AS s ON s.id=dip.site_id
+	LEFT JOIN subscriptions AS sub ON sub.id=di.subscription_id
 	WHERE di.label=ANY($1::text[])`
 
 // ListDownloadIntentOwners 批量返回规范意图标签对应的用户，避免下载列表逐任务查询。
@@ -53,7 +74,11 @@ func (s *Store) ListDownloadIntentOwners(ctx context.Context, labels []string) (
 			label string
 			owner DownloadIntentOwner
 		)
-		if err := rows.Scan(&label, &owner.UserID, &owner.Username); err != nil {
+		if err := rows.Scan(
+			&label, &owner.UserID, &owner.Username,
+			&owner.SiteName, &owner.MediaTitle, &owner.MediaYear, &owner.MediaType,
+			&owner.MediaSource, &owner.MediaID, &owner.Poster, &owner.Backdrop, &owner.Season,
+		); err != nil {
 			return nil, ErrDownloadIntentOwnerLookup
 		}
 		owners[label] = owner

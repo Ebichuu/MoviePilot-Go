@@ -141,6 +141,15 @@ func (d Dependencies) createSite(w http.ResponseWriter, r *http.Request) {
 		writeSiteReloadFailure(w, id)
 		return
 	}
+	if d.SiteIcons != nil {
+		if discoverer, ok := d.SiteIcons.(siteIconDiscoverer); ok {
+			siteCopy := site
+			siteCopy.ID = id
+			go func(ctx context.Context) {
+				discoverer.DiscoverAndCacheSiteIcon(ctx, siteCopy)
+			}(context.WithoutCancel(r.Context()))
+		}
+	}
 	if d.Scheduler != nil {
 		if _, err := d.Scheduler.RunScheduler(r.Context(), "site_userdata"); err != nil && d.Logger != nil {
 			d.Logger.Warn("新增站点后触发站点数据刷新失败", "site_id", id, "error", err)
@@ -214,6 +223,20 @@ func (d Dependencies) updateSite(w http.ResponseWriter, r *http.Request) {
 	if err := d.reloadSites(r.Context()); err != nil {
 		writeSiteReloadFailure(w, id)
 		return
+	}
+	if d.SiteIcons != nil {
+		if discoverer, ok := d.SiteIcons.(siteIconDiscoverer); ok {
+			siteCopy := site
+			siteCopy.ID = id
+			go func(ctx context.Context) {
+				discoverer.DiscoverAndCacheSiteIcon(ctx, siteCopy)
+			}(context.WithoutCancel(r.Context()))
+		}
+	}
+	if d.Scheduler != nil {
+		if _, err := d.Scheduler.RunScheduler(r.Context(), "site_userdata"); err != nil && d.Logger != nil {
+			d.Logger.Warn("更新站点后触发站点数据刷新失败", "site_id", id, "error", err)
+		}
 	}
 	writeSuccess(w, nil)
 }

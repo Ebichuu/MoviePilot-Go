@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -186,6 +188,10 @@ func (d Dependencies) siteCategories(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, categories)
 }
 
+type siteIconDiscoverer interface {
+	DiscoverAndCacheSiteIcon(ctx context.Context, site database.Site) (string, string, bool)
+}
+
 // siteIcon 复刻 V2 `/site/icon/{site_id}`（app/api/endpoints/site.py:334–354）：
 // 站点不存在 → 404；无图标 → `{success:false,message:"站点图标不存在！"}`；
 // 有图标 → `{success:true,data:{icon: base64或url}}`。
@@ -220,14 +226,60 @@ func (d Dependencies) siteIcon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !found {
+		if discoverer, ok := icons.(siteIconDiscoverer); ok {
+			iconBase64, iconURL, found = discoverer.DiscoverAndCacheSiteIcon(r.Context(), site)
+		}
+	}
+	if !found {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "站点图标不存在！"})
 		return
 	}
-	icon := iconBase64
-	if strings.TrimSpace(icon) == "" {
-		icon = iconURL
-	}
+	icon := formatSiteIconValue(iconBase64, iconURL)
 	writeJSON(w, http.StatusOK, Response{Success: true, Data: map[string]any{"icon": icon}})
+}
+
+func formatSiteIconValue(iconBase64, iconURL string) string {
+	trimmed := strings.TrimSpace(iconBase64)
+	if trimmed == "" {
+		return strings.TrimSpace(iconURL)
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "data:") || strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return trimmed
+	}
+	mimeType := detectSiteIconMIME(trimmed, iconURL)
+	return "data:" + mimeType + ";base64," + trimmed
+}
+
+func detectSiteIconMIME(rawBase64, iconURL string) string {
+	if decoded, err := base64.StdEncoding.DecodeString(rawBase64); err == nil && len(decoded) > 0 {
+		if len(decoded) >= 4 && decoded[0] == 0x00 && decoded[1] == 0x00 && decoded[2] == 0x01 && decoded[3] == 0x00 {
+			return "image/x-icon"
+		}
+		trimmed := bytes.TrimSpace(decoded)
+		if bytes.HasPrefix(trimmed, []byte("<svg")) || bytes.Contains(trimmed[:min(len(trimmed), 256)], []byte("<svg")) {
+			return "image/svg+xml"
+		}
+		detected := http.DetectContentType(decoded)
+		if strings.HasPrefix(detected, "image/") {
+			return detected
+		}
+	}
+	lowerURL := strings.ToLower(strings.TrimSpace(iconURL))
+	switch {
+	case strings.Contains(lowerURL, ".png"):
+		return "image/png"
+	case strings.Contains(lowerURL, ".svg"):
+		return "image/svg+xml"
+	case strings.Contains(lowerURL, ".webp"):
+		return "image/webp"
+	case strings.Contains(lowerURL, ".jpg"), strings.Contains(lowerURL, ".jpeg"):
+		return "image/jpeg"
+	case strings.Contains(lowerURL, ".gif"):
+		return "image/gif"
+	default:
+		return "image/x-icon"
+	}
 }
 
 // resetSites 复刻 V2 `/site/reset`（app/api/endpoints/site.py:132–146）：清空所有

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -232,13 +233,52 @@ func projectDownloadTorrent(named NamedDownloadTask, owner database.DownloadInte
 	if state == "" {
 		state = downloader.TaskStateDownloading
 	}
+	name := parsed.Name()
+	if strings.TrimSpace(name) == "" {
+		name = strings.TrimSpace(owner.MediaTitle)
+	}
+	year := parsed.Year
+	if strings.TrimSpace(year) == "" {
+		year = strings.TrimSpace(owner.MediaYear)
+	}
+	mediaMap := map[string]any{}
+	if strings.TrimSpace(owner.MediaTitle) != "" || strings.TrimSpace(owner.MediaType) != "" || strings.TrimSpace(owner.MediaID) != "" {
+		if t := strings.TrimSpace(owner.MediaTitle); t != "" {
+			mediaMap["title"] = t
+		}
+		if y := strings.TrimSpace(owner.MediaYear); y != "" {
+			mediaMap["year"] = y
+		}
+		if mt := strings.TrimSpace(owner.MediaType); mt != "" {
+			mediaMap["type"] = mt
+		}
+		if strings.EqualFold(strings.TrimSpace(owner.MediaSource), "themoviedb") {
+			if tmdbID, convErr := strconv.Atoi(strings.TrimSpace(owner.MediaID)); convErr == nil && tmdbID > 0 {
+				mediaMap["tmdbid"] = tmdbID
+			}
+		}
+		poster := strings.TrimSpace(owner.Poster)
+		backdrop := strings.TrimSpace(owner.Backdrop)
+		if poster != "" {
+			mediaMap["poster_path"] = poster
+			mediaMap["image"] = poster
+		} else if backdrop != "" {
+			mediaMap["image"] = backdrop
+		}
+		if backdrop != "" {
+			mediaMap["backdrop_path"] = backdrop
+		}
+		if owner.Season > 0 {
+			mediaMap["season"] = fmt.Sprintf("S%02d", owner.Season)
+		}
+	}
 	return downloadTorrentView{
 		Downloader:       strings.TrimSpace(named.Downloader),
 		Hash:             task.Hash,
 		Title:            task.Title,
-		SiteName:         "",
-		Name:             parsed.Name(),
-		Year:             parsed.Year,
+		SiteName:         strings.TrimSpace(owner.SiteName),
+		Name:             name,
+		Year:             year,
 		SeasonEpisode:    parsed.Season() + parsed.Episode(),
 		Path:             task.ContentPath,
 		Size:             task.SizeBytes,
@@ -255,7 +295,7 @@ func projectDownloadTorrent(named NamedDownloadTask, owner database.DownloadInte
 		RatioLimit:       task.RatioLimit,
 		SeedingTimeLimit: task.SeedingTimeLimit,
 		Trackers:         []string{},
-		Media:            map[string]any{},
+		Media:            mediaMap,
 		UserID:           strconv.FormatInt(owner.UserID, 10),
 		Username:         owner.Username,
 		LeftTime:         formatDownloadDuration(task.ETASeconds),

@@ -53,6 +53,46 @@ func (c *HTTPClient) DiscoverSiteFavicon(
 	return iconURL, base64.StdEncoding.EncodeToString(response.Body), nil
 }
 
+// FetchSiteFaviconDirect directly requests <origin>/favicon.ico when homepage HTML
+// cannot be scraped (for example, login redirects or auth-gated homepages).
+func (c *HTTPClient) FetchSiteFaviconDirect(
+	ctx context.Context,
+	baseURL, cookie, userAgent string,
+) (string, string, error) {
+	if c == nil || ctx == nil {
+		return "", "", errors.New("站点发现参数无效")
+	}
+	if strings.ContainsAny(cookie, "\r\n") || strings.ContainsAny(userAgent, "\r\n") {
+		return "", "", errors.New("站点请求头无效")
+	}
+	base, err := validateBaseURL(baseURL, c.allowPrivate)
+	if err != nil {
+		return "", "", err
+	}
+	iconURL, err := resolveSiteURL(base, "/favicon.ico")
+	if err != nil {
+		return "", "", err
+	}
+	headers := make(http.Header)
+	headers.Set("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
+	if strings.TrimSpace(cookie) != "" {
+		headers.Set("Cookie", cookie)
+	}
+	if strings.TrimSpace(userAgent) != "" {
+		headers.Set("User-Agent", userAgent)
+	} else {
+		headers.Set("User-Agent", defaultSiteUserAgent)
+	}
+	response, err := c.getResponseLimited(ctx, iconURL, headers, maxSiteFaviconBytes)
+	if err != nil {
+		return "", "", err
+	}
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices || len(response.Body) == 0 {
+		return "", "", nil
+	}
+	return iconURL, base64.StdEncoding.EncodeToString(response.Body), nil
+}
+
 // DiscoverSiteRSS reads an advertised RSS or Atom feed from the site page.
 // It returns an empty URL when the page does not advertise a feed.
 func (c *HTTPClient) DiscoverSiteRSS(

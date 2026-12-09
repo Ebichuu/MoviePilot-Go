@@ -614,7 +614,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		Workflows: workflowRT,
 		Sites:     store, SiteStatistics: store, SiteValidator: validateSite, BuildSiteAdapter: buildSiteAdapter, ReloadSites: siteReloader.Reload,
 		SiteCookieUpdater: siteflow.NewCookieUpdater(store, buildSiteAdapter),
-		SiteCatalog:       newCookieCloudSiteDirectory(store), SiteIcons: store,
+		SiteCatalog:       newCookieCloudSiteDirectory(store), SiteIcons: newSiteIconService(store, searchHTTP),
 		ReloadDownloaders: func(ctx context.Context) error {
 			return downloadRuntime.Reload(ctx, store, cfg.RequestTimeout, logger)
 		},

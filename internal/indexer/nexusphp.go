@@ -17,9 +17,13 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/mmcdole/gofeed"
+	"golang.org/x/net/html"
 )
 
-const nexusPHPMaxLimit = 100
+const (
+	nexusPHPMaxLimit     = 100
+	defaultSiteUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
 
 var (
 	nexusPHPIMDbPattern    = regexp.MustCompile(`(?i)\b(tt\d{6,9})\b`)
@@ -76,6 +80,8 @@ func NewNexusPHPAdapter(client *HTTPClient, id int, name, baseURL string, config
 			return nil, errors.New("NexusPHP User-Agent 无效")
 		}
 		headers.Set("User-Agent", ua)
+	} else {
+		headers.Set("User-Agent", defaultSiteUserAgent)
 	}
 
 	searchPath := configString(config, "search_path")
@@ -315,13 +321,15 @@ func (a *NexusPHPAdapter) TestSite(ctx context.Context) error {
 	return nil
 }
 
-// FetchSiteUserData 从 NexusPHP 首页顶部信息栏解析用户数据。
+// FetchSiteUserData 按 V2 SiteSchema 解析 NexusPHP（及变种）首页、用户详情页与做种页，
+// 同时保留顶部 #info_block 兜底，确保等级、注册时间、魔力值、做种数/做种体积与未读消息完整。
 func (a *NexusPHPAdapter) FetchSiteUserData(ctx context.Context) (SiteUserData, error) {
 	endpoint, err := resolveSiteURL(a.base, "/index.php")
 	if err != nil {
 		return SiteUserData{}, err
 	}
-	body, err := a.client.getLimited(ctx, endpoint, a.headers.Clone(), maxProbeBodyBytes)
+	headers := a.headers.Clone()
+	body, err := a.client.getLimited(ctx, endpoint, headers, maxProbeBodyBytes)
 	if err != nil {
 		return SiteUserData{}, err
 	}
@@ -329,84 +337,159 @@ func (a *NexusPHPAdapter) FetchSiteUserData(ctx context.Context) (SiteUserData, 
 		return SiteUserData{}, errors.New("站点 Cookie 已失效")
 	}
 
-	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
-	if err != nil {
-		return SiteUserData{}, fmt.Errorf("解析 NexusPHP 用户页面失败: %w", err)
-	}
+	indexHTML := string(body)
+	schema := DetectSiteSchema(a.base.Hostname(), indexHTML)
+	data, pages := ParseSiteUserDataHTML(schema, a.base, indexHTML, "", "")
 
-	data := newSiteUserData(a.base)
-	nowText := time.Now().Format("15:04:05")
-	data.UpdatedTime = &nowText
-
-	infoBlock := doc.Find("#info_block")
-	if infoBlock.Length() == 0 {
-		infoBlock = doc.Selection
-	}
-	userLink := infoBlock.Find("a[href*='userdetails.php?id=']").First()
-	if userLink.Length() > 0 {
-		if username := strings.TrimSpace(userLink.Text()); username != "" {
-			data.Username = &username
-		}
-		if uid := nexusPHPExtractID(userLink.AttrOr("href", "")); uid != "" {
-			if n, convErr := strconv.Atoi(uid); convErr == nil {
-				data.UserID = n
-			} else {
-				data.UserID = uid
-			}
-		}
-		if cls := strings.TrimSpace(userLink.AttrOr("class", "")); cls != "" {
-			level := strings.TrimSuffix(cls, "_Name")
-			if level != "" {
-				data.UserLevel = &level
+	var detailHTML, seedingHTML string
+	if pages.DetailPath != "" {
+		if target := resolveRelativeURL(a.base, pages.DetailPath); target != "" {
+			if detailBody, derr := a.client.getLimited(ctx, target, headers.Clone(), maxProbeBodyBytes); derr == nil && !nexusPHPLooksUnauthenticated(detailBody) {
+				detailHTML = string(detailBody)
 			}
 		}
 	}
-
-	text := strings.Join(strings.Fields(infoBlock.Text()), " ")
-	if m := nexusPHPRatioPattern.FindStringSubmatch(text); len(m) > 1 {
-		v := strings.ToLower(strings.TrimSpace(m[1]))
-		if v == "∞" || v == "inf" || v == "无限" {
-			data.Ratio = 0
-		} else if parsed, parseErr := strconv.ParseFloat(v, 64); parseErr == nil {
-			data.Ratio = parsed
-		}
-	}
-	if m := nexusPHPUploadPattern.FindStringSubmatch(text); len(m) > 1 {
-		data.Upload = parseSize(m[1])
-	}
-	if m := nexusPHPDownPattern.FindStringSubmatch(text); len(m) > 1 {
-		data.Download = parseSize(m[1])
-	}
-	if m := nexusPHPBonusPattern.FindStringSubmatch(text); len(m) > 1 {
-		clean := strings.ReplaceAll(m[1], ",", "")
-		if parsed, parseErr := strconv.ParseFloat(clean, 64); parseErr == nil {
-			data.Bonus = parsed
-		}
-	}
-
-	if seedIcon := infoBlock.Find("img.arrowup").First(); seedIcon.Length() > 0 {
-		if parentText := strings.TrimSpace(seedIcon.Parent().Text()); parentText != "" {
-			if nums := nexusPHPIntPattern.FindAllString(parentText, 2); len(nums) >= 1 {
-				if v, convErr := strconv.ParseInt(nums[0], 10, 64); convErr == nil {
-					data.Seeding = v
+	if pages.SeedingPath != "" {
+		if target := resolveRelativeURL(a.base, pages.SeedingPath); target != "" {
+			if pages.SeedingIsJSON {
+				h := headers.Clone()
+				h.Set("X-Requested-With", "XMLHttpRequest")
+				h.Set("Accept", "application/json, text/plain, */*")
+				if seedingBody, serr := a.client.postJSON(ctx, target, h, pages.SeedingPayload); serr == nil {
+					seedingHTML = string(seedingBody)
 				}
-				if len(nums) >= 2 {
-					if v, convErr := strconv.ParseInt(nums[1], 10, 64); convErr == nil {
-						data.Leeching = v
+			} else if seedingBody, serr := a.client.getLimited(ctx, target, headers.Clone(), maxProbeBodyBytes); serr == nil && !nexusPHPLooksUnauthenticated(seedingBody) {
+				seedingHTML = string(seedingBody)
+			}
+		}
+	}
+	if detailHTML != "" || seedingHTML != "" {
+		data, _ = ParseSiteUserDataHTML(schema, a.base, indexHTML, detailHTML, seedingHTML)
+	}
+
+	// 将数字型 UserID 统一规范为 int，并补充 #info_block 兜底（兼容无详情页/无 AJAX 做种页的站点）。
+	if uidStr, ok := data.UserID.(string); ok {
+		if n, convErr := strconv.Atoi(strings.TrimSpace(uidStr)); convErr == nil {
+			data.UserID = n
+		}
+	}
+	if doc, parseErr := goquery.NewDocumentFromReader(bytes.NewReader(body)); parseErr == nil {
+		infoBlock := doc.Find("#info_block")
+		if infoBlock.Length() == 0 {
+			infoBlock = doc.Selection
+		}
+		userLink := infoBlock.Find("a[href*='userdetails.php?id=']").First()
+		if userLink.Length() > 0 {
+			if data.Username == nil {
+				if username := strings.TrimSpace(userLink.Text()); username != "" {
+					data.Username = &username
+				}
+			}
+			if data.UserID == nil {
+				if uid := nexusPHPExtractID(userLink.AttrOr("href", "")); uid != "" {
+					if n, convErr := strconv.Atoi(uid); convErr == nil {
+						data.UserID = n
+					} else {
+						data.UserID = uid
+					}
+				}
+			}
+			if data.UserLevel == nil {
+				if cls := strings.TrimSpace(userLink.AttrOr("class", "")); cls != "" {
+					level := strings.TrimSuffix(cls, "_Name")
+					if level != "" {
+						data.UserLevel = &level
+					}
+				}
+			}
+		}
+
+		text := strings.Join(strings.Fields(infoBlock.Text()), " ")
+		if data.Ratio == 0 {
+			if m := nexusPHPRatioPattern.FindStringSubmatch(text); len(m) > 1 {
+				v := strings.ToLower(strings.TrimSpace(m[1]))
+				if v != "∞" && v != "inf" && v != "无限" {
+					if parsed, perr := strconv.ParseFloat(v, 64); perr == nil {
+						data.Ratio = parsed
+					}
+				}
+			}
+		}
+		if data.Upload == 0 {
+			if m := nexusPHPUploadPattern.FindStringSubmatch(text); len(m) > 1 {
+				data.Upload = parseSize(m[1])
+			}
+		}
+		if data.Download == 0 {
+			if m := nexusPHPDownPattern.FindStringSubmatch(text); len(m) > 1 {
+				data.Download = parseSize(m[1])
+			}
+		}
+		if data.Bonus == 0 {
+			if m := nexusPHPBonusPattern.FindStringSubmatch(text); len(m) > 1 {
+				clean := strings.ReplaceAll(m[1], ",", "")
+				if parsed, perr := strconv.ParseFloat(clean, 64); perr == nil {
+					data.Bonus = parsed
+				}
+			}
+		}
+		if data.Seeding == 0 {
+			if v, ok := nexusPHPNextSiblingInt(infoBlock.Find("img.arrowup").First()); ok {
+				data.Seeding = v
+			}
+		}
+		if data.Leeching == 0 {
+			if v, ok := nexusPHPNextSiblingInt(infoBlock.Find("img.arrowdown").First()); ok {
+				data.Leeching = v
+			}
+		}
+		if data.MessageUnread == 0 {
+			if msgLink := infoBlock.Find("a[href*='messages.php']").First(); msgLink.Length() > 0 {
+				if m := nexusPHPIntPattern.FindString(msgLink.Text()); m != "" {
+					if v, convErr := strconv.Atoi(m); convErr == nil {
+						data.MessageUnread = v
 					}
 				}
 			}
 		}
 	}
-	if msgLink := infoBlock.Find("a[href*='messages.php']").First(); msgLink.Length() > 0 {
-		if m := nexusPHPIntPattern.FindString(msgLink.Text()); m != "" {
-			if v, convErr := strconv.Atoi(m); convErr == nil {
-				data.MessageUnread = v
-			}
-		}
-	}
 
 	return data, nil
+}
+
+// nexusPHPNextSiblingInt 仅读取图标节点紧随其后的相邻文本/元素中的整数，
+// 避免从父容器整段文本误抓分享率等无关数字。
+func nexusPHPNextSiblingInt(sel *goquery.Selection) (int64, bool) {
+	if sel == nil || sel.Length() == 0 {
+		return 0, false
+	}
+	node := sel.Get(0)
+	if node == nil {
+		return 0, false
+	}
+	for sibling := node.NextSibling; sibling != nil; sibling = sibling.NextSibling {
+		if sibling.Type == html.ElementNode && (strings.EqualFold(sibling.Data, "img") || strings.EqualFold(sibling.Data, "br")) {
+			return 0, false
+		}
+		var raw string
+		if sibling.FirstChild != nil {
+			raw = (&goquery.Selection{Nodes: []*html.Node{sibling}}).Text()
+		} else if sibling.Type == html.TextNode {
+			raw = sibling.Data
+		}
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		clean := strings.ReplaceAll(raw, ",", "")
+		if m := nexusPHPIntPattern.FindString(clean); m != "" {
+			if v, err := strconv.ParseInt(m, 10, 64); err == nil {
+				return v, true
+			}
+		}
+		return 0, false
+	}
+	return 0, false
 }
 
 // RSSCursorKey 返回不暴露凭据的 RSS 游标键；未配置 RSS 时返回空串。
