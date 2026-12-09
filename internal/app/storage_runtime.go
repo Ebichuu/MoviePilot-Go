@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"path/filepath"
@@ -105,30 +106,49 @@ func buildStorageProvider(
 	if storageRoot != "" {
 		registry.Register("local", storage.NewLocalProvider(map[string]string{"local": storageRoot}))
 	}
-	if rcloneURL := strings.TrimSpace(cfg.StorageRcloneURL); rcloneURL != "" {
-		if rclone, err := storage.NewRcloneProvider(storage.RcloneConfig{
-			URL:        rcloneURL,
-			FileSystem: cfg.StorageRcloneFS,
-			Username:   cfg.StorageRcloneUsername,
-			Password:   cfg.StorageRclonePassword,
-		}); err == nil {
-			registry.Register(rclone.Name(), rclone)
-		} else if logger != nil {
-			logger.Warn("初始化 Rclone 存储失败", "error", err)
-		}
-	}
-	if alistURL := strings.TrimSpace(cfg.StorageAlistURL); alistURL != "" {
-		if alist, err := storage.NewAlistProvider(storage.AlistConfig{
-			URL:      alistURL,
-			Username: cfg.StorageAlistUsername,
-			Password: cfg.StorageAlistPassword,
-			Root:     cfg.StorageAlistRoot,
-		}); err == nil {
-			registry.Register(alist.Name(), alist)
-		} else if logger != nil {
-			logger.Warn("初始化 Alist 存储失败", "error", err)
-		}
-	}
+	rcloneDynamic := newDynamicStorageProvider(
+		"rclone",
+		map[string]any{"copy": "复制", "move": "移动"},
+		persister.saveCallback("rclone", "Rclone"),
+		func(conf map[string]any) (storage.Provider, error) {
+			urlVal := firstNonEmpty(mapStr(conf, "url"), mapStr(conf, "rc_url"), cfg.StorageRcloneURL)
+			fsVal := firstNonEmpty(mapStr(conf, "filepath"), mapStr(conf, "filesystem"), mapStr(conf, "remote"), cfg.StorageRcloneFS)
+			userVal := firstNonEmpty(mapStr(conf, "username"), cfg.StorageRcloneUsername)
+			passVal := firstNonEmpty(mapStr(conf, "password"), cfg.StorageRclonePassword)
+			return storage.NewRcloneProvider(storage.RcloneConfig{
+				Name:       "rclone",
+				URL:        urlVal,
+				FileSystem: fsVal,
+				Username:   userVal,
+				Password:   passVal,
+				Timeout:    cfg.RequestTimeout,
+			})
+		},
+	)
+	rcloneDynamic.init(persister.loadConfig(ctx, "rclone"), logger)
+	registry.Register("rclone", rcloneDynamic)
+
+	alistDynamic := newDynamicStorageProvider(
+		"alist",
+		map[string]any{"copy": "复制", "move": "移动"},
+		persister.saveCallback("alist", "AList"),
+		func(conf map[string]any) (storage.Provider, error) {
+			urlVal := firstNonEmpty(mapStr(conf, "url"), mapStr(conf, "host"), cfg.StorageAlistURL)
+			userVal := firstNonEmpty(mapStr(conf, "username"), cfg.StorageAlistUsername)
+			passVal := firstNonEmpty(mapStr(conf, "password"), cfg.StorageAlistPassword)
+			rootVal := firstNonEmpty(mapStr(conf, "root"), cfg.StorageAlistRoot)
+			return storage.NewAlistProvider(storage.AlistConfig{
+				Name:     "alist",
+				URL:      urlVal,
+				Username: userVal,
+				Password: passVal,
+				Root:     rootVal,
+				Timeout:  cfg.RequestTimeout,
+			})
+		},
+	)
+	alistDynamic.init(persister.loadConfig(ctx, "alist"), logger)
+	registry.Register("alist", alistDynamic)
 
 	smbCfg := storage.SMBConfig{
 		Host:           cfg.StorageSMBHost,
@@ -310,3 +330,189 @@ func mapInt64(m map[string]any, key string) int64 {
 		return 0
 	}
 }
+
+// dynamicStorageProvider 让 Rclone / Alist 等存储可在 Web UI「设定→存储」热保存与重载，
+// 无需预先通过环境变量启动配置。
+type dynamicStorageProvider struct {
+	name             string
+	defaultTransType map[string]any
+	onSave           func(context.Context, map[string]any) error
+	build            func(map[string]any) (storage.Provider, error)
+
+	mu    sync.RWMutex
+	inner storage.Provider
+}
+
+func newDynamicStorageProvider(
+	name string,
+	defaultTransType map[string]any,
+	onSave func(context.Context, map[string]any) error,
+	build func(map[string]any) (storage.Provider, error),
+) *dynamicStorageProvider {
+	return &dynamicStorageProvider{
+		name:             name,
+		defaultTransType: defaultTransType,
+		onSave:           onSave,
+		build:            build,
+	}
+}
+
+func (d *dynamicStorageProvider) init(saved map[string]any, logger *slog.Logger) {
+	p, err := d.build(saved)
+	if err == nil && p != nil {
+		d.mu.Lock()
+		d.inner = p
+		d.mu.Unlock()
+	} else if len(saved) > 0 && logger != nil {
+		logger.Warn("加载持久化存储配置失败", "storage", d.name, "error", err)
+	}
+}
+
+func (d *dynamicStorageProvider) current() (storage.Provider, error) {
+	d.mu.RLock()
+	p := d.inner
+	d.mu.RUnlock()
+	if p == nil {
+		return nil, storage.ErrOperationFailed
+	}
+	return p, nil
+}
+
+func (d *dynamicStorageProvider) List(ctx context.Context, name, p, sortKey, kw string) ([]storage.Item, error) {
+	inner, err := d.current()
+	if err != nil {
+		return nil, err
+	}
+	return inner.List(ctx, name, p, sortKey, kw)
+}
+
+func (d *dynamicStorageProvider) Mkdir(ctx context.Context, name, p, dir string) (bool, error) {
+	inner, err := d.current()
+	if err != nil {
+		return false, err
+	}
+	return inner.Mkdir(ctx, name, p, dir)
+}
+
+func (d *dynamicStorageProvider) Delete(ctx context.Context, name, p string) (bool, error) {
+	inner, err := d.current()
+	if err != nil {
+		return false, err
+	}
+	return inner.Delete(ctx, name, p)
+}
+
+func (d *dynamicStorageProvider) Rename(ctx context.Context, name, p, newName string, rec bool) (bool, error) {
+	inner, err := d.current()
+	if err != nil {
+		return false, err
+	}
+	return inner.Rename(ctx, name, p, newName, rec)
+}
+
+func (d *dynamicStorageProvider) Usage(ctx context.Context, name string) (storage.Usage, error) {
+	inner, err := d.current()
+	if err != nil {
+		return storage.Usage{}, nil
+	}
+	return inner.Usage(ctx, name)
+}
+
+func (d *dynamicStorageProvider) TransType(ctx context.Context, name string) (map[string]any, error) {
+	if inner, err := d.current(); err == nil {
+		return inner.TransType(ctx, name)
+	}
+	out := make(map[string]any, len(d.defaultTransType))
+	for k, v := range d.defaultTransType {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (d *dynamicStorageProvider) Open(ctx context.Context, name, p string) (io.ReadCloser, string, error) {
+	inner, err := d.current()
+	if err != nil {
+		return nil, "", err
+	}
+	opener, ok := inner.(storage.FileOpener)
+	if !ok {
+		return nil, "", storage.ErrUnsupportedStorage
+	}
+	return opener.Open(ctx, name, p)
+}
+
+func (d *dynamicStorageProvider) Write(ctx context.Context, name, p string, r io.Reader, size int64) error {
+	inner, err := d.current()
+	if err != nil {
+		return err
+	}
+	writer, ok := inner.(storage.FileWriter)
+	if !ok {
+		return storage.ErrUnsupportedStorage
+	}
+	return writer.Write(ctx, name, p, r, size)
+}
+
+func (d *dynamicStorageProvider) Move(ctx context.Context, name, src, dst string) (bool, error) {
+	inner, err := d.current()
+	if err != nil {
+		return false, err
+	}
+	t, ok := inner.(storage.FileTransferer)
+	if !ok {
+		return false, storage.ErrUnsupportedStorage
+	}
+	return t.Move(ctx, name, src, dst)
+}
+
+func (d *dynamicStorageProvider) Copy(ctx context.Context, name, src, dst string) (bool, error) {
+	inner, err := d.current()
+	if err != nil {
+		return false, err
+	}
+	t, ok := inner.(storage.FileTransferer)
+	if !ok {
+		return false, storage.ErrUnsupportedStorage
+	}
+	return t.Copy(ctx, name, src, dst)
+}
+
+func (d *dynamicStorageProvider) QRCode(context.Context, string) (any, string, error) {
+	return nil, "该存储不支持扫码登录", nil
+}
+
+func (d *dynamicStorageProvider) AuthURL(context.Context, string) (any, string, error) {
+	return nil, "该存储不支持 OAuth 授权", nil
+}
+
+func (d *dynamicStorageProvider) CheckLogin(context.Context, string, string, string) (any, string, error) {
+	return nil, "该存储无需登录确认", nil
+}
+
+func (d *dynamicStorageProvider) SaveConfig(ctx context.Context, _ string, conf map[string]any) error {
+	if p, err := d.build(conf); err == nil && p != nil {
+		d.mu.Lock()
+		d.inner = p
+		d.mu.Unlock()
+	}
+	if d.onSave != nil {
+		return d.onSave(ctx, conf)
+	}
+	return nil
+}
+
+func (d *dynamicStorageProvider) ResetConfig(ctx context.Context, _ string) error {
+	d.mu.Lock()
+	d.inner = nil
+	d.mu.Unlock()
+	if d.onSave != nil {
+		return d.onSave(ctx, map[string]any{})
+	}
+	return nil
+}
+
+var _ storage.Provider = (*dynamicStorageProvider)(nil)
+var _ storage.FileOpener = (*dynamicStorageProvider)(nil)
+var _ storage.FileWriter = (*dynamicStorageProvider)(nil)
+var _ storage.FileTransferer = (*dynamicStorageProvider)(nil)
+var _ storage.AuthManager = (*dynamicStorageProvider)(nil)

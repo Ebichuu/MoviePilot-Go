@@ -542,17 +542,6 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			logger.Warn("插件事件处理失败", "event", ev.Type, "error", dispatchErr)
 		}
 	})
-	workflowRT := newWorkflowRuntime(store, eventBus, searchCoordinator, siteRegistry, logger)
-	workflowRT.SetPluginRegistry(pluginRegistry)
-	workflowRT.SetActionServices(workflowActionServices{
-		Downloads:       downloadRuntime,
-		Subscriptions:   store,
-		Notifications:   notificationRegistry,
-		Discover:        mediaDiscover,
-		DefaultUsername: cfg.BootstrapUsername,
-		ProxyHost:       cfg.ProxyHost,
-	})
-	workflowRT.Start(ctx)
 	var manualScraper httpapi.ManualScraper
 	if scraperService != nil {
 		manualScraper = scraperService
@@ -563,6 +552,22 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		dirMonitor.SetStorage(storageProvider)
 		dirMonitor.Start(ctx)
 	}
+	workflowRT := newWorkflowRuntime(store, eventBus, searchCoordinator, siteRegistry, logger)
+	workflowRT.SetPluginRegistry(pluginRegistry)
+	workflowRT.SetActionServices(workflowActionServices{
+		Downloads:       downloadRuntime,
+		Subscriptions:   store,
+		Notifications:   notificationRegistry,
+		Discover:        mediaDiscover,
+		Metadata:        metadataCoordinator,
+		Scraper:         manualScraper,
+		Storage:         storageProvider,
+		DirMonitor:      dirMonitor,
+		NamingTemplates: namingTemplatesFn,
+		DefaultUsername: cfg.BootstrapUsername,
+		ProxyHost:       cfg.ProxyHost,
+	})
+	workflowRT.Start(ctx)
 	var logReader httpapi.LogReader
 	if buf := defaultLogBuffer.Load(); buf != nil {
 		logReader = buf

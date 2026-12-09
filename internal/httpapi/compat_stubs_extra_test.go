@@ -69,7 +69,6 @@ func TestSystemAndTailStubsFollowV2FailureBranches(t *testing.T) {
 		name    string
 		handler http.HandlerFunc
 	}{
-		{name: "模块列表", handler: systemModuleList},
 		{name: "日志列表", handler: systemLogging},
 		{name: "整理队列", handler: transferQueueList},
 		{name: "当前整理", handler: transferNowList},
@@ -80,6 +79,12 @@ func TestSystemAndTailStubsFollowV2FailureBranches(t *testing.T) {
 		if strings.TrimSpace(recorder.Body.String()) != "[]" {
 			t.Fatalf("%s body = %s", test.name, recorder.Body.String())
 		}
+	}
+
+	modRecorder := httptest.NewRecorder()
+	systemModuleList(modRecorder, httptest.NewRequest(http.MethodGet, "/system/modulelist", nil))
+	if !strings.HasPrefix(strings.TrimSpace(modRecorder.Body.String()), "[") || !strings.Contains(modRecorder.Body.String(), "IndexerModule") {
+		t.Fatalf("模块列表 body = %s", modRecorder.Body.String())
 	}
 
 	recorder := httptest.NewRecorder()

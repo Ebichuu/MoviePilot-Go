@@ -7,11 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,7 +21,9 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/notification"
+	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	"github.com/moviepilot-go/moviepilot-go/internal/pluginengine"
+	"github.com/moviepilot-go/moviepilot-go/internal/storage"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 	"github.com/moviepilot-go/moviepilot-go/internal/workflow"
 )
@@ -53,6 +53,11 @@ type workflowActionServices struct {
 	Subscriptions   *database.Store
 	Notifications   *notification.Registry
 	Discover        *metadata.Discover
+	Metadata        *metadata.Coordinator
+	Scraper         httpapi.ManualScraper
+	Storage         storage.Provider
+	DirMonitor      *directoryMonitor
+	NamingTemplates func() organization.NamingTemplates
 	DefaultUsername string
 	ProxyHost       string
 }
@@ -115,6 +120,18 @@ func newWorkflowRuntime(
 	deps := &workflow.ActionDependencies{
 		FetchMedias: func(env *workflow.ActionEnv) ([]any, error) {
 			return rt.fetchWorkflowMedias(context.Background(), env)
+		},
+		FetchRSS: func(env *workflow.ActionEnv) ([]any, error) {
+			return rt.fetchWorkflowRSS(context.Background(), env)
+		},
+		AddDownloads: func(env *workflow.ActionEnv) ([]any, error) {
+			return rt.addWorkflowDownloads(context.Background(), env, siteRegistry)
+		},
+		TransferFiles: func(env *workflow.ActionEnv) ([]any, error) {
+			return rt.transferWorkflowFiles(context.Background(), env)
+		},
+		ScrapeFiles: func(env *workflow.ActionEnv) ([]any, error) {
+			return rt.scrapeWorkflowFiles(context.Background(), env)
 		},
 		FetchTorrents: func(env *workflow.ActionEnv) ([]any, error) {
 			if search == nil || siteRegistry == nil {
@@ -229,46 +246,7 @@ func newWorkflowRuntime(
 			})
 		},
 		ScanFiles: func(env *workflow.ActionEnv) ([]any, error) {
-			dir := strings.TrimSpace(env.ParamString("directory"))
-			if dir == "" {
-				return nil, errors.New("扫描目录不能为空")
-			}
-			storageType := strings.TrimSpace(env.ParamString("storage"))
-			if storageType == "" {
-				storageType = "local"
-			}
-			if !strings.EqualFold(storageType, "local") {
-				return nil, errors.New("当前工作流仅支持扫描 local 存储目录")
-			}
-			out := make([]any, 0)
-			err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
-				if walkErr != nil {
-					return nil
-				}
-				if d.IsDir() {
-					return nil
-				}
-				if !isWorkflowScannableExt(filepath.Ext(d.Name())) {
-					return nil
-				}
-				info, _ := d.Info()
-				var size int64
-				if info != nil {
-					size = info.Size()
-				}
-				out = append(out, map[string]any{
-					"storage": "local",
-					"type":    "file",
-					"path":    path,
-					"name":    d.Name(),
-					"size":    size,
-				})
-				return nil
-			})
-			if err != nil {
-				return nil, err
-			}
-			return out, nil
+			return rt.scanWorkflowFiles(context.Background(), env)
 		},
 		SendEvent: func(env *workflow.ActionEnv) (*workflow.ActionContext, error) {
 			if bus != nil {

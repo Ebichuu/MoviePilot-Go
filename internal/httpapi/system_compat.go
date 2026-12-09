@@ -24,10 +24,19 @@ func systemProgress(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-// systemModuleList 对应 V2 `GET /system/modulelist`：列出 Python 模块与插件模块。
-// 首版不装载 Python 运行时，返回空列表。
+// systemModuleList 对应 V2 `GET /system/modulelist`：返回 Go 原生运行时的核心系统模块列表。
 func systemModuleList(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, []any{})
+	writeJSON(w, http.StatusOK, []map[string]any{
+		{"id": "IndexerModule", "name": "站点索引器", "type": "System", "subtype": "Indexer"},
+		{"id": "DownloaderModule", "name": "下载器模块 (qBittorrent/Transmission)", "type": "Downloader", "subtype": "Downloader"},
+		{"id": "MediaServerModule", "name": "媒体服务器模块 (Emby/Jellyfin/Plex)", "type": "MediaServer", "subtype": "MediaServer"},
+		{"id": "MetadataModule", "name": "元数据识别模块 (TMDB/豆瓣/Bangumi/AniList)", "type": "System", "subtype": "Metadata"},
+		{"id": "StorageModule", "name": "多存储管理模块 (Local/115/阿里云盘/SMB/AList/Rclone)", "type": "FileManager", "subtype": "Storage"},
+		{"id": "OrganizerModule", "name": "媒体整理与刮削模块", "type": "FileManager", "subtype": "Organizer"},
+		{"id": "NotificationModule", "name": "消息通知模块 (Telegram/WebPush)", "type": "Notification", "subtype": "Notification"},
+		{"id": "SubtitleModule", "name": "字幕检索模块 (OpenSubtitles/射手)", "type": "System", "subtype": "Subtitle"},
+		{"id": "WorkflowModule", "name": "工作流引擎 (15内置动作)", "type": "System", "subtype": "Workflow"},
+	})
 }
 
 // systemModuleTest 对应 V2 `GET /system/moduletest/{moduleid}`：测试模块能否安装。
