@@ -196,7 +196,7 @@ func NewRouter(deps Dependencies) http.Handler {
 	router.Handle("/metrics", promhttp.HandlerFor(registerer, promhttp.HandlerOpts{}))
 
 	debugRouter := chi.NewRouter()
-	debugRouter.Use(authenticate(deps.Auth), deps.requireAdmin)
+	debugRouter.Use(deps.authenticate, deps.requireAdmin)
 	debugRouter.HandleFunc("/", pprof.Index)
 	debugRouter.HandleFunc("/cmdline", pprof.Cmdline)
 	debugRouter.HandleFunc("/profile", pprof.Profile)
@@ -224,6 +224,7 @@ func NewRouter(deps Dependencies) http.Handler {
 
 func (d Dependencies) v1Router() http.Handler {
 	router := chi.NewRouter()
+	router.Use(middleware.StripSlashes)
 	router.Post("/login/access-token", d.login)
 	router.Get("/login/wallpaper", d.loginWallpaper)
 	router.Get("/login/wallpapers", d.loginWallpapersV1)
@@ -233,12 +234,12 @@ func (d Dependencies) v1Router() http.Handler {
 	router.Get("/auth/sso/{provider_id}/authorize", d.ssoAuthorize)
 	router.Get("/auth/sso/{provider_id}/callback", d.ssoCallback)
 	d.registerPublicCompatibility(router)
-	router.With(authenticateResource(d.Auth)).Get("/search/title/stream", d.searchTitleStream)
-	router.With(authenticateResource(d.Auth)).Get("/search/media/{mediaid}/stream", d.searchMediaStream)
-	router.With(authenticateResource(d.Auth)).Get("/resource/download/{siteid}/{resourceid}", d.resolveResourceDownload)
+	router.With(d.authenticateResource).Get("/search/title/stream", d.searchTitleStream)
+	router.With(d.authenticateResource).Get("/search/media/{mediaid}/stream", d.searchMediaStream)
+	router.With(d.authenticateResource).Get("/resource/download/{siteid}/{resourceid}", d.resolveResourceDownload)
 
 	router.Group(func(protected chi.Router) {
-		protected.Use(authenticate(d.Auth))
+		protected.Use(d.authenticate)
 		d.registerProtected(protected)
 	})
 	registerAPIFallback(router)
@@ -247,6 +248,7 @@ func (d Dependencies) v1Router() http.Handler {
 
 func (d Dependencies) v2Router() http.Handler {
 	router := chi.NewRouter()
+	router.Use(middleware.StripSlashes)
 	router.Post("/login/access-token", func(w http.ResponseWriter, r *http.Request) {
 		capture := newCaptureWriter()
 		d.login(capture, r)
@@ -275,11 +277,11 @@ func (d Dependencies) v2Router() http.Handler {
 	router.Get("/auth/sso/{provider_id}/authorize", d.ssoAuthorize)
 	router.Get("/auth/sso/{provider_id}/callback", d.ssoCallback)
 	d.registerPublicCompatibility(router)
-	router.With(authenticateResource(d.Auth)).Get("/search/title/stream", d.searchTitleStream)
-	router.With(authenticateResource(d.Auth)).Get("/search/media/{mediaid}/stream", d.searchMediaStream)
-	router.With(authenticateResource(d.Auth)).Get("/resource/download/{siteid}/{resourceid}", d.resolveResourceDownload)
+	router.With(d.authenticateResource).Get("/search/title/stream", d.searchTitleStream)
+	router.With(d.authenticateResource).Get("/search/media/{mediaid}/stream", d.searchMediaStream)
+	router.With(d.authenticateResource).Get("/resource/download/{siteid}/{resourceid}", d.resolveResourceDownload)
 	router.Group(func(protected chi.Router) {
-		protected.Use(authenticate(d.Auth))
+		protected.Use(d.authenticate)
 		d.registerProtected(protected)
 	})
 	registerAPIFallback(router)
@@ -314,6 +316,7 @@ func (d Dependencies) registerProtected(router chi.Router) {
 	router.With(d.requireSystemEnvSuperuser).Post("/system/env", d.setSystemEnv)
 	router.With(d.requireAdmin).Get("/system/setting/{key}", d.getSetting)
 	router.With(d.requireAdmin).Post("/system/setting/{key}", d.setSetting)
+	router.With(d.requireAdmin).Put("/system/setting/{key}", d.setSetting)
 	router.Get("/plugin", d.listPlugins)
 	router.Get("/plugin/", d.listPlugins)
 	router.Get("/plugin/installed", d.listInstalledPlugins)
@@ -756,6 +759,12 @@ func (d Dependencies) updateUserV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if routeParam != "" {
 		parsedRouteID, parseErr := strconv.ParseInt(routeParam, 10, 64)
+		if (parseErr != nil || parsedRouteID <= 0) && d.Store != nil {
+			if byName, lookupErr := d.Store.UserByName(r.Context(), routeParam); lookupErr == nil && byName.ID > 0 {
+				parsedRouteID = byName.ID
+				parseErr = nil
+			}
+		}
 		if parseErr != nil || parsedRouteID <= 0 {
 			writeJSON(w, http.StatusOK, Response{Success: false, Message: "用户ID无效"})
 			return
@@ -941,6 +950,11 @@ func (d Dependencies) getSetting(w http.ResponseWriter, r *http.Request) {
 	value = d.normalizeLoadedSettingValue(key, value, found)
 	if key == "Storages" && value == nil && d.Storage != nil {
 		value = defaultStoragesSettingValue()
+	}
+	if key == "IndexerSites" && !found {
+		if ids := d.defaultIndexerSiteIDs(r.Context()); len(ids) > 0 {
+			value = ids
+		}
 	}
 	writeSuccess(w, map[string]any{"value": value})
 }

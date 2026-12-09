@@ -47,6 +47,10 @@ type dashboardMediaCounter interface {
 	DashboardMediaCounts(ctx context.Context) (database.DashboardMediaCounts, error)
 }
 
+type dashboardMonthlySnapshotCounter interface {
+	DashboardMonthlySnapshotCounts(ctx context.Context, monthStart time.Time) (int64, int64, int64, error)
+}
+
 type dashboardTransferReader interface {
 	TransferStats(ctx context.Context) (downloader.TransferStats, error)
 }
@@ -55,9 +59,10 @@ type dashboardTransferReader interface {
 // 本机下载器，CPU/内存直接读本机 /proc。所有数据都在本进程可达范围内采集，不依赖
 // 外部网络服务。
 type dashboardRuntime struct {
-	counts  dashboardMediaCounter
-	stats   dashboardTransferReader
-	started time.Time
+	counts   dashboardMediaCounter
+	stats    dashboardTransferReader
+	started  time.Time
+	location *time.Location
 
 	// CPU 使用率按「距上次调用」的 /proc/stat 增量计算，与 V2 `psutil.cpu_percent()`
 	// 的非阻塞语义一致：第一次调用自带一次短采样，之后每次返回上一段区间的均值。
@@ -83,6 +88,14 @@ func newDashboardRuntime(
 	return &dashboardRuntime{counts: counts, stats: stats, started: started}
 }
 
+// SetLocation 注入本地时区，用于按自然月与 `file_facts` 精确统计本月新增电影、剧集和集数。
+func (r *dashboardRuntime) SetLocation(loc *time.Location) {
+	if r == nil {
+		return
+	}
+	r.location = loc
+}
+
 func (r *dashboardRuntime) Statistic(ctx context.Context) (httpapi.DashboardStatistic, error) {
 	if r == nil || r.counts == nil {
 		return httpapi.DashboardStatistic{}, errors.New("仪表盘统计不可用")
@@ -91,14 +104,29 @@ func (r *dashboardRuntime) Statistic(ctx context.Context) (httpapi.DashboardStat
 	if err != nil {
 		return httpapi.DashboardStatistic{}, err
 	}
-	return httpapi.DashboardStatistic{
-		MovieCount:      counts.MovieCount,
-		TVCount:         counts.TVCount,
-		EpisodeCount:    counts.EpisodeCount,
-		UserCount:       counts.UserCount,
-		MovieCountMonth: counts.MovieCountMonth,
-		TVCountMonth:    counts.TVCountMonth,
-	}, nil
+	stat := httpapi.DashboardStatistic{
+		MovieCount:        counts.MovieCount,
+		TVCount:           counts.TVCount,
+		EpisodeCount:      counts.EpisodeCount,
+		UserCount:         counts.UserCount,
+		MovieCountMonth:   counts.MovieCountMonth,
+		TVCountMonth:      counts.TVCountMonth,
+		EpisodeCountMonth: counts.TVCountMonth,
+	}
+	if monthly, ok := r.counts.(dashboardMonthlySnapshotCounter); ok {
+		loc := r.location
+		if loc == nil {
+			loc = time.Local
+		}
+		localNow := time.Now().In(loc)
+		monthStart := time.Date(localNow.Year(), localNow.Month(), 1, 0, 0, 0, 0, loc)
+		if movieMonth, tvSeriesMonth, episodeMonth, qErr := monthly.DashboardMonthlySnapshotCounts(ctx, monthStart); qErr == nil {
+			stat.MovieCountMonth = movieMonth
+			stat.TVCountMonth = tvSeriesMonth
+			stat.EpisodeCountMonth = episodeMonth
+		}
+	}
+	return stat, nil
 }
 
 func (r *dashboardRuntime) Storage(ctx context.Context) (httpapi.DashboardStorage, error) {

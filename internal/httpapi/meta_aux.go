@@ -75,6 +75,9 @@ func (d Dependencies) bangumiCredits(w http.ResponseWriter, r *http.Request) {
 		// 只保留 MediaPerson 里有的字段，避免把 bangumi 的私有结构灌给前端。
 		for _, key := range []string{"id", "name", "type", "images", "relation", "career"} {
 			if value, exists := item[key]; exists {
+				if key == "images" {
+					value = normalizeBangumiImages(value)
+				}
 				person[key] = value
 			}
 		}
@@ -113,8 +116,27 @@ func (d Dependencies) bangumiPerson(w http.ResponseWriter, r *http.Request) {
 		if _, hasSource := obj["source"]; !hasSource {
 			obj["source"] = "bangumi"
 		}
+		if imgs, hasImgs := obj["images"]; hasImgs {
+			obj["images"] = normalizeBangumiImages(imgs)
+		}
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+func normalizeBangumiImages(raw any) any {
+	if raw == nil {
+		return nil
+	}
+	imgMap, ok := raw.(map[string]any)
+	if !ok {
+		return raw
+	}
+	for _, v := range imgMap {
+		if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+			return imgMap
+		}
+	}
+	return nil
 }
 
 // bangumiPersonCredits 对应 V2 `GET /bangumi/person/credits/{person_id}`，返回 `List[MediaInfo]`。

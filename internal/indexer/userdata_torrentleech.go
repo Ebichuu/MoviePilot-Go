@@ -68,7 +68,11 @@ func (a *TorrentLeechAdapter) FetchSiteUserData(ctx context.Context) (SiteUserDa
 func torrentLeechUserDataPage(ctx context.Context, adapter *TorrentLeechAdapter, endpoint string) ([]byte, error) {
 	headers := adapter.headers.Clone()
 	headers.Set("Accept", "text/html,application/xhtml+xml")
-	response, err := adapter.client.getResponseLimited(ctx, endpoint, headers, maxProbeBodyBytes)
+	limit := int64(maxProbeBodyBytes)
+	if adapter != nil && adapter.client != nil && adapter.client.maxBodyBytes > limit {
+		limit = adapter.client.maxBodyBytes
+	}
+	response, err := adapter.client.getResponseLimited(ctx, endpoint, headers, limit)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err

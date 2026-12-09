@@ -104,6 +104,9 @@ func (s Subscription) V2() map[string]any {
 	for key, value := range s.Config {
 		result[key] = value
 	}
+	if s.MediaType == "电视剧" && result["completed_episode"] == nil {
+		result["completed_episode"] = completedSubscriptionEpisode(result)
+	}
 	return result
 }
 

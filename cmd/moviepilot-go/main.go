@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/app"
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
@@ -31,6 +32,9 @@ func main() {
 	if err != nil {
 		logger.Error("配置无效", "error", err)
 		os.Exit(1)
+	}
+	if cfg.Location != nil {
+		time.Local = cfg.Location
 	}
 	if cfg.Environment == "development" && os.Getenv("MOVIEPILOT_JWT_SECRET") == "" {
 		logger.Warn("开发环境正在使用进程级临时密钥，重启后现有令牌会失效")
@@ -74,6 +78,9 @@ func main() {
 					}
 				}
 				cfg = reloaded
+				if cfg.Location != nil {
+					time.Local = cfg.Location
+				}
 			}
 			continue
 		}

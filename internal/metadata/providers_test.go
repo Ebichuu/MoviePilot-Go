@@ -189,3 +189,71 @@ func newMetadataTestHTTPClient(t *testing.T, maxBody int64) *HTTPClient {
 	}
 	return client
 }
+
+func TestDoubanDetailMapsFullFrodoFields(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/movie/36778103":
+			_, _ = w.Write([]byte(`{
+				"id": "36778103",
+				"type": "movie",
+				"title": "007：无暇赴死",
+				"original_title": "No Time to Die",
+				"year": "2021",
+				"release_date": null,
+				"pubdate": ["2026-08-28(重映)", "2021-10-29(中国大陆)"],
+				"durations": ["163分钟"],
+				"genres": ["动作", "惊悚", "冒险"],
+				"countries": ["英国", "美国"],
+				"intro": "剧情简介",
+				"cover_url": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2707553644.webp",
+				"rating": {"value": 6.6, "count": 287365},
+				"directors": [{"name": "凯瑞·福永"}],
+				"actors": [{"name": "丹尼尔·克雷格"}]
+			}`))
+		case "/movie/36778103/celebrities":
+			_, _ = w.Write([]byte(`{
+				"directors": [{
+					"id": "1009531",
+					"name": "凯瑞·福永",
+					"roles": ["导演", "编剧"],
+					"character": "导演",
+					"avatar": {"normal": "https://img.test/dir-normal.jpg", "large": "https://img.test/dir-large.jpg"}
+				}],
+				"actors": [{
+					"id": "1025175",
+					"name": "丹尼尔·克雷格",
+					"roles": ["演员"],
+					"character": "饰 詹姆斯·邦德",
+					"avatar": {"normal": "https://img.test/act-normal.jpg"}
+				}]
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client := NewDouban(newMetadataTestHTTPClient(t, 1<<20), server.URL, "test-key", "secret")
+	client.now = func() time.Time { return time.Date(2026, 8, 10, 0, 0, 0, 0, time.UTC) }
+
+	detail, err := client.Detail(context.Background(), "movie:36778103")
+	if err != nil {
+		t.Fatalf("Detail() error = %v", err)
+	}
+	if detail.ReleaseDate != "2021-10-29" || detail.Runtime != 163 || detail.VoteCount != 287365 {
+		t.Fatalf("detail core numeric/date fields = %+v", detail)
+	}
+	if strings.Join(detail.Genres, ",") != "动作,惊悚,冒险" || strings.Join(detail.ProductionCountries, ",") != "英国,美国" {
+		t.Fatalf("detail genres/countries = %+v", detail)
+	}
+	if len(detail.Directors) != 1 || detail.Directors[0].ID != "1009531" ||
+		detail.Directors[0].Name != "凯瑞·福永" || detail.Directors[0].ProfilePath != "https://img.test/dir-normal.jpg" {
+		t.Fatalf("detail directors = %+v", detail.Directors)
+	}
+	if len(detail.Actors) != 1 || detail.Actors[0].ID != "1025175" ||
+		detail.Actors[0].Character != "饰 詹姆斯·邦德" || detail.Actors[0].ProfilePath != "https://img.test/act-normal.jpg" {
+		t.Fatalf("detail actors = %+v", detail.Actors)
+	}
+}

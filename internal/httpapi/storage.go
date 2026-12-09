@@ -72,8 +72,33 @@ func (d Dependencies) storageList(w http.ResponseWriter, r *http.Request) {
 	}
 	if items == nil {
 		items = []storage.Item{}
+	} else {
+		for i := range items {
+			items[i].Path = normalizeV2StorageItemPath(input.Storage, items[i])
+		}
 	}
 	writeJSON(w, http.StatusOK, items)
+}
+
+func normalizeV2StorageItemPath(requestedStorage string, item storage.Item) string {
+	storageName := strings.TrimSpace(item.Storage)
+	if storageName == "" {
+		storageName = strings.TrimSpace(requestedStorage)
+	}
+	if storageName != "" && !strings.EqualFold(storageName, "local") {
+		return item.Path
+	}
+	cleaned := strings.Trim(strings.ReplaceAll(item.Path, `\`, "/"), "/")
+	if cleaned == "" {
+		cleaned = strings.Trim(strings.ReplaceAll(item.Name, `\`, "/"), "/")
+	}
+	if cleaned == "" || cleaned == "." {
+		return "/"
+	}
+	if strings.EqualFold(strings.TrimSpace(item.Type), "dir") {
+		return "/" + cleaned + "/"
+	}
+	return "/" + cleaned
 }
 
 // storageMkdir 复刻 V2 `/storage/mkdir`（app/api/endpoints/storage.py:117–134）。

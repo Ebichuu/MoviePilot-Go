@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
+	"sort"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -79,7 +81,36 @@ func (d Dependencies) publicSetting(w http.ResponseWriter, r *http.Request) {
 	if key == "Storages" && value == nil && d.Storage != nil {
 		value = defaultStoragesSettingValue()
 	}
+	if key == "IndexerSites" && value == nil {
+		if ids := d.defaultIndexerSiteIDs(r.Context()); len(ids) > 0 {
+			value = ids
+		}
+	}
 	writeSuccess(w, map[string]any{"value": value})
+}
+
+func (d Dependencies) defaultIndexerSiteIDs(ctx context.Context) []int {
+	var siteRepo SiteStore
+	if d.Sites != nil {
+		siteRepo = d.Sites
+	} else if d.Store != nil {
+		siteRepo = d.Store
+	}
+	if siteRepo == nil {
+		return nil
+	}
+	sites, err := siteRepo.ListSites(ctx)
+	if err != nil || len(sites) == 0 {
+		return nil
+	}
+	ids := make([]int, 0, len(sites))
+	for _, s := range sites {
+		if s.Enabled && s.ID > 0 {
+			ids = append(ids, s.ID)
+		}
+	}
+	sort.Ints(ids)
+	return ids
 }
 
 func defaultStoragesSettingValue() []map[string]any {

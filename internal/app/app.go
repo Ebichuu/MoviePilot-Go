@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -30,6 +31,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/scrapeflow"
 	"github.com/moviepilot-go/moviepilot-go/internal/scraper"
 	"github.com/moviepilot-go/moviepilot-go/internal/siteflow"
+	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscriptionflow"
 )
 
@@ -530,11 +532,6 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	if err := rssBinder.Bind(rssHandler); err != nil {
 		return fmt.Errorf("RSS handler bind: %w", err)
 	}
-	// River 周期任务在进程重启后可能丢失；启动期显式补注册一次，
-	// 保证 RSS 增量扫描有稳定节拍（否则轮询游标会长期不动）。
-	if err := jobManager.EnsureRSSSweepSchedule(cfg.SubscribeRSSInterval); err != nil {
-		logger.Warn("注册 RSS 增量扫描周期任务失败", "error", err)
-	}
 	environmentSettings := config.NewEnvironmentSettings(
 		cfg,
 		func(ctx context.Context, interval time.Duration) error {
@@ -545,6 +542,24 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		},
 	)
 	currentEnvironmentSettings.Store(environmentSettings)
+	envSnap := environmentSettings.Snapshot()
+	initialRSSInterval := cfg.SubscribeRSSInterval
+	if rssMin := envAnyInt64(envSnap["SUBSCRIBE_RSS_INTERVAL"], 0); rssMin > 0 {
+		initialRSSInterval = time.Duration(rssMin) * time.Minute
+	}
+	// River 周期任务在进程重启后可能丢失；启动期按系统配置显式补注册一次，
+	// 保证 RSS 增量扫描与站点数据刷新均有真实周期节拍。
+	if err := jobManager.EnsureRSSSweepSchedule(initialRSSInterval); err != nil {
+		logger.Warn("注册 RSS 增量扫描周期任务失败", "error", err)
+	}
+	_ = rssHandler.SetPollInterval(initialRSSInterval)
+	initialSiteRefreshHours := envAnyInt64(envSnap["SITEDATA_REFRESH_INTERVAL"], int64(jobs.DefaultSiteUserDataRefreshHours))
+	if initialSiteRefreshHours <= 0 {
+		initialSiteRefreshHours = int64(jobs.DefaultSiteUserDataRefreshHours)
+	}
+	if err := jobManager.SetSiteUserDataRefreshInterval(time.Duration(initialSiteRefreshHours) * time.Hour); err != nil {
+		logger.Warn("注册站点数据刷新周期任务失败", "error", err)
+	}
 	if err := jobManager.Start(ctx); err != nil {
 		return fmt.Errorf("启动 River: %w", err)
 	}
@@ -592,7 +607,6 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	if dataStore, dsErr := pluginDataStore(store); dsErr == nil {
 		pluginRegistry.SetDataStore(dataStore)
 	}
-	startAutoSubscribeTicker(ctx, pluginRegistry, logger)
 	eventBus.Subscribe("plugin-engine", func(evCtx context.Context, ev events.Event) {
 		for _, dispatchErr := range pluginRegistry.DispatchEvent(evCtx, ev.Type, ev.Username, ev.Payload) {
 			logger.Warn("插件事件处理失败", "event", ev.Type, "error", dispatchErr)
@@ -628,6 +642,10 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	if buf := defaultLogBuffer.Load(); buf != nil {
 		logReader = buf
 	}
+	dashboardRT := newDashboardRuntime(store, downloadRuntime, time.Now())
+	dashboardRT.SetLocation(cfg.Location)
+	schedulerRT := newSchedulerRuntime(jobManager, cookieCloud, mediaServerRuntime, dirMonitor, cfg.Location)
+	var routerHandler atomic.Pointer[http.Handler]
 	handler := httpapi.NewRouter(httpapi.Dependencies{
 		Config: cfg, DB: db, Cache: redisCache, Store: store, Auth: authService, Logger: logger,
 		LogBuffer:              logReader,
@@ -677,8 +695,8 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		Restart:             requestRestart,
 		DownloaderSettings:  store, DownloadRequests: store, DownloadSubmissions: submissionService,
 		DownloadTasks: downloadRuntime, DownloadOwners: store,
-		Dashboard: newDashboardRuntime(store, downloadRuntime, time.Now()),
-		Scheduler: newSchedulerRuntime(jobManager, cookieCloud, mediaServerRuntime, dirMonitor, cfg.Location),
+		Dashboard: dashboardRT,
+		Scheduler: schedulerRT,
 		Plugins:   pluginRegistry,
 		Workflows: workflowRT,
 		Sites:     store, SiteStatistics: store, SiteValidator: validateSite, BuildSiteAdapter: buildSiteAdapter, ReloadSites: siteReloader.Reload,
@@ -729,6 +747,62 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		SystemMessages:             systemMessages,
 		SiteAuth:                   siteAuthVerifier,
 	})
+	routerHandler.Store(&handler)
+	if schedulerRT != nil {
+		schedulerRT.Configure(schedulerRuntimeExtras{
+			EnvSettings: environmentSettings,
+			Plugins:     pluginRegistry,
+			Workflows:   workflowRT,
+			Logger:      logger,
+			WallpaperRefresh: func(refreshCtx context.Context) (int, error) {
+				h := routerHandler.Load()
+				if h == nil || *h == nil {
+					return 0, nil
+				}
+				wallpaperCache.Invalidate()
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/login/wallpapers", nil).WithContext(refreshCtx)
+				rec := httptest.NewRecorder()
+				(*h).ServeHTTP(rec, req)
+				if rec.Code >= 400 {
+					return 0, fmt.Errorf("壁纸预热响应异常: %d", rec.Code)
+				}
+				return wallpaperCache.CachedCount(), nil
+			},
+			ActiveSubscribeSearch: func(searchCtx context.Context) (int, error) {
+				subs, listErr := store.ListSubscriptions(searchCtx, "", true)
+				if listErr != nil {
+					return 0, listErr
+				}
+				pendingCount := 0
+				var activeSubs []database.Subscription
+				for _, sub := range subs {
+					switch sub.InternalState {
+					case subscription.PendingSearch:
+						pendingCount++
+					case subscription.Active:
+						activeSubs = append(activeSubs, sub)
+					}
+				}
+				if pendingCount > 0 {
+					return pendingCount, jobManager.EnqueueSubscriptionSearchSweep(searchCtx)
+				}
+				checked := 0
+				for _, sub := range activeSubs {
+					if searchCtx.Err() != nil {
+						return checked, searchCtx.Err()
+					}
+					owner := strings.TrimSpace(sub.Username)
+					if owner == "" {
+						owner = cfg.BootstrapUsername
+					}
+					_ = subscriptionSearchHandler.SearchSubscriptionByID(searchCtx, owner, sub.ID)
+					checked++
+				}
+				return checked, nil
+			},
+		})
+		schedulerRT.Start(ctx)
+	}
 	telegramMedia := newTelegramMediaServices(
 		metadataCoordinator,
 		mediaServerRuntime,
@@ -871,6 +945,12 @@ func applyMetadataSettings(ctx context.Context, store *database.Store, cfg confi
 		}
 	} else {
 		logger.Warn("读取出口代理设置失败，沿用环境变量配置", "error", err)
+	}
+	if cfg.APIToken == "" {
+		if savedToken, err := loadSettingString(ctx, store, "API_TOKEN"); err == nil && savedToken != "" {
+			cfg.APIToken = savedToken
+			logger.Info("已从系统设置加载 API_TOKEN")
+		}
 	}
 	if cfg.TMDBToken != "" {
 		return cfg

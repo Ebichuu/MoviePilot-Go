@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/notificationconfig"
@@ -56,7 +57,63 @@ func (d Dependencies) getNotificationSettings(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusInternalServerError, "读取消息通知设置失败")
 		return
 	}
-	writeSuccess(w, map[string]any{"value": value})
+	writeSuccess(w, map[string]any{"value": normalizeNotificationSettingsForV2UI(value)})
+}
+
+var legacySwitchToV2Label = map[string]string{
+	"download":    "资源下载",
+	"organize":    "整理入库",
+	"subscribe":   "订阅",
+	"site":        "站点",
+	"mediaserver": "媒体服务器",
+	"manual":      "手动处理",
+	"plugin":      "插件",
+	"agent":       "智能体",
+	"智能助手":        "智能体",
+	"other":       "其它",
+	"system":      "其它",
+	"search":      "其它",
+	"其他":          "其它",
+}
+
+func normalizeNotificationSettingsForV2UI(value any) any {
+	items, ok := value.([]any)
+	if !ok {
+		return value
+	}
+	for _, entry := range items {
+		channel, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		rawSwitches, ok := channel["switchs"].([]any)
+		if !ok || len(rawSwitches) == 0 {
+			continue
+		}
+		normalized := make([]any, 0, len(rawSwitches))
+		seen := make(map[string]struct{}, len(rawSwitches))
+		for _, rawItem := range rawSwitches {
+			str, ok := rawItem.(string)
+			if !ok {
+				normalized = append(normalized, rawItem)
+				continue
+			}
+			trimmed := strings.TrimSpace(str)
+			if trimmed == "" {
+				continue
+			}
+			if mapped, exists := legacySwitchToV2Label[strings.ToLower(trimmed)]; exists {
+				trimmed = mapped
+			}
+			if _, dup := seen[trimmed]; dup {
+				continue
+			}
+			seen[trimmed] = struct{}{}
+			normalized = append(normalized, trimmed)
+		}
+		channel["switchs"] = normalized
+	}
+	return items
 }
 
 func (d Dependencies) setNotificationSettings(w http.ResponseWriter, r *http.Request) {

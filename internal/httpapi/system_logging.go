@@ -118,8 +118,10 @@ func (d Dependencies) systemLoggingDownload(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	name := path.Base(strings.TrimSpace(chi.URLParam(r, "name")))
-	if name == "" || name == "." || name == "/" || !strings.HasSuffix(strings.ToLower(name), ".log") {
+	if name == "" || name == "." || name == "/" || strings.ContainsAny(name, `/\:"<>|*?`) {
 		name = "moviepilot.log"
+	} else if !strings.HasSuffix(strings.ToLower(name), ".log") {
+		name += ".log"
 	}
 	lines := d.LogBuffer.All()
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")

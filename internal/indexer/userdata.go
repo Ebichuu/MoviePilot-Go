@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -89,10 +90,25 @@ func siteUserDataMessagesEnabled(ctx context.Context) bool {
 	return !ok || options.FetchMessages
 }
 
+func siteUserDataLocation() *time.Location {
+	name := strings.TrimSpace(os.Getenv("MOVIEPILOT_TIMEZONE"))
+	if name == "" {
+		name = strings.TrimSpace(os.Getenv("TZ"))
+	}
+	if name == "" {
+		name = "Asia/Shanghai"
+	}
+	if loc, err := time.LoadLocation(name); err == nil {
+		return loc
+	}
+	return time.Local
+}
+
 func newSiteUserData(base *url.URL) SiteUserData {
+	now := time.Now().In(siteUserDataLocation())
 	return SiteUserData{
 		Domain: siteUserDataDomain(base), SeedingInfo: make([][]int64, 0),
-		MessageUnreadContents: make([][]any, 0), UpdatedDay: time.Now().Format("2006-01-02"),
+		MessageUnreadContents: make([][]any, 0), UpdatedDay: now.Format("2006-01-02"),
 	}
 }
 
@@ -183,7 +199,7 @@ func userDataDateTime(value any) *string {
 			timestamp /= 1000
 		}
 		if timestamp > 0 {
-			formatted := time.Unix(timestamp, 0).Format("2006-01-02 15:04:05")
+			formatted := time.Unix(timestamp, 0).In(siteUserDataLocation()).Format("2006-01-02 15:04:05")
 			return &formatted
 		}
 	}

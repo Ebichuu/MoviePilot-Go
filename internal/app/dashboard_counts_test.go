@@ -62,7 +62,8 @@ func TestDashboardRuntimeStatistic(t *testing.T) {
 		t.Fatalf("调用次数 = %d", counter.calls)
 	}
 	if statistic.MovieCount != 11 || statistic.TVCount != 22 || statistic.EpisodeCount != 33 ||
-		statistic.UserCount != 44 || statistic.MovieCountMonth != 5 || statistic.TVCountMonth != 6 {
+		statistic.UserCount != 44 || statistic.MovieCountMonth != 5 || statistic.TVCountMonth != 6 ||
+		statistic.EpisodeCountMonth != 6 {
 		t.Fatalf("统计映射错误: %+v", statistic)
 	}
 

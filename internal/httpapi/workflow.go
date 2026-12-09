@@ -232,7 +232,7 @@ func (d Dependencies) createWorkflow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(wf.AddTime) == "" {
-		wf.AddTime = time.Now().Format(workflowTimeLayout)
+		wf.AddTime = d.workflowNowString()
 	}
 	if strings.TrimSpace(wf.State) == "" {
 		wf.State = workflow.StatePaused
@@ -435,7 +435,7 @@ func (d Dependencies) forkWorkflow(w http.ResponseWriter, r *http.Request) {
 		Actions:         actions,
 		Flows:           flows,
 		Context:         ctxMap,
-		AddTime:         time.Now().Format(workflowTimeLayout),
+		AddTime:         d.workflowNowString(),
 	}
 	id, err := d.Workflows.CreateWorkflow(r.Context(), wf)
 	if err != nil {
@@ -569,6 +569,17 @@ func (d Dependencies) updateWorkflow(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "工作流ID不能为空"})
 		return
 	}
+	if existing, found, getErr := d.Workflows.GetWorkflow(r.Context(), wf.ID); getErr == nil && found {
+		if strings.TrimSpace(wf.LastTime) == "" {
+			wf.LastTime = existing.LastTime
+		}
+		if strings.TrimSpace(wf.AddTime) == "" {
+			wf.AddTime = existing.AddTime
+		}
+		if strings.TrimSpace(wf.State) == "" {
+			wf.State = existing.State
+		}
+	}
 	updated, err := d.Workflows.UpdateWorkflow(r.Context(), wf)
 	if err != nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: err.Error()})
@@ -609,4 +620,12 @@ func parseWorkflowPathID(w http.ResponseWriter, r *http.Request) (int, bool) {
 		return 0, false
 	}
 	return id, true
+}
+
+func (d Dependencies) workflowNowString() string {
+	now := time.Now()
+	if d.Config.Location != nil {
+		now = now.In(d.Config.Location)
+	}
+	return now.Format(workflowTimeLayout)
 }

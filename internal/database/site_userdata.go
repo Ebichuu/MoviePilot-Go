@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -49,7 +50,7 @@ func (s *Store) SaveSiteUserData(
 	name string,
 	payload SiteUserData,
 ) error {
-	now := time.Now()
+	now := time.Now().In(siteStatisticLocation())
 	return s.saveSiteUserDataAt(ctx, domain, name, payload, now)
 }
 
@@ -80,6 +81,9 @@ func (s *Store) saveSiteUserDataAt(
 		if err := s.insertSiteUserData(ctx, payload); err != nil {
 			return err
 		}
+		if errMessage == "" {
+			s.ensureSiteDailyBaseline(ctx, domain, payload)
+		}
 		return nil
 	}
 	if err != nil {
@@ -88,10 +92,51 @@ func (s *Store) saveSiteUserDataAt(
 	if errMessage != "" {
 		return nil
 	}
+	s.ensureSiteDailyBaseline(ctx, domain, payload)
 	if err := s.updateSiteUserData(ctx, id, payload); err != nil {
 		return err
 	}
 	return nil
+}
+
+type persistedSiteDailyBaseline struct {
+	Upload    float64 `json:"upload"`
+	Download  float64 `json:"download"`
+	FirstTime string  `json:"first_time"`
+}
+
+const persistedSiteDailyBaselinesKey = "PluginData:site_statistic:daily_baselines"
+
+func (s *Store) ensureSiteDailyBaseline(ctx context.Context, domain string, payload SiteUserData) {
+	domainKey := strings.ToLower(strings.TrimSpace(domain))
+	if domainKey == "" || payload.UpdatedDay == "" {
+		return
+	}
+	var up, dn float64
+	if payload.Upload != nil {
+		up = *payload.Upload
+	}
+	if payload.Download != nil {
+		dn = *payload.Download
+	}
+	if up <= 0 && dn <= 0 {
+		return
+	}
+	baselines := map[string]persistedSiteDailyBaseline{}
+	_, _ = s.GetSetting(ctx, persistedSiteDailyBaselinesKey, &baselines)
+	if baselines == nil {
+		baselines = map[string]persistedSiteDailyBaseline{}
+	}
+	baseKey := domainKey + "|" + payload.UpdatedDay
+	if _, exists := baselines[baseKey]; exists {
+		return
+	}
+	baselines[baseKey] = persistedSiteDailyBaseline{
+		Upload:    up,
+		Download:  dn,
+		FirstTime: payload.UpdatedTime,
+	}
+	_ = s.SetSetting(ctx, persistedSiteDailyBaselinesKey, baselines, false)
 }
 
 func (s *Store) insertSiteUserData(ctx context.Context, payload SiteUserData) error {

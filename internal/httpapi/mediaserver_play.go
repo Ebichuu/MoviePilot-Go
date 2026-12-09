@@ -24,6 +24,7 @@ func (d Dependencies) mediaServerPlay(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "未找到播放地址"})
 		return
 	}
+	playback.URL = rewriteContainerBrowserURL(playback.URL, r)
 	writeSuccess(w, playback)
 }
 

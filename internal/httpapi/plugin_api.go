@@ -117,6 +117,16 @@ func pluginID(r *http.Request) string {
 	return strings.TrimSpace(chi.URLParam(r, "plugin_id"))
 }
 
+func resolvedPluginID(registry *pluginengine.Registry, r *http.Request) string {
+	raw := pluginID(r)
+	if registry != nil {
+		if resolved, ok := registry.ResolveID(raw); ok {
+			return resolved
+		}
+	}
+	return raw
+}
+
 // decodePluginBody 读取插件相关的 JSON 请求体，限制体积避免把超大 JSON 灌进注册表。
 func decodePluginBody(r *http.Request, target any) error {
 	if r == nil || r.Body == nil {
@@ -169,7 +179,7 @@ func (d Dependencies) getPlugin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	snapshot, err := registry.Get(pluginID(r))
+	snapshot, err := registry.Get(resolvedPluginID(registry, r))
 	if err != nil {
 		pluginFailure(w, err)
 		return
@@ -186,7 +196,7 @@ func (d Dependencies) installPlugin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id := pluginID(r)
+	id := resolvedPluginID(registry, r)
 	ctx := r.Context()
 	if err := registry.Install(ctx, id); err != nil {
 		pluginFailure(w, err)
@@ -205,7 +215,7 @@ func (d Dependencies) uninstallPlugin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := registry.Uninstall(r.Context(), pluginID(r)); err != nil {
+	if err := registry.Uninstall(r.Context(), resolvedPluginID(registry, r)); err != nil {
 		pluginFailure(w, err)
 		return
 	}
@@ -219,7 +229,7 @@ func (d Dependencies) resetPlugin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id := pluginID(r)
+	id := resolvedPluginID(registry, r)
 	if err := registry.UpdateConfig(r.Context(), id, map[string]any{}); err != nil {
 		pluginFailure(w, err)
 		return
@@ -251,10 +261,7 @@ func (d Dependencies) savePluginConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "参数错误：" + err.Error()})
 		return
 	}
-	id := pluginID(r)
-	if resolved, found := registry.ResolveID(id); found {
-		id = resolved
-	}
+	id := resolvedPluginID(registry, r)
 	if config == nil {
 		config = map[string]any{}
 	}
@@ -263,6 +270,18 @@ func (d Dependencies) savePluginConfig(w http.ResponseWriter, r *http.Request) {
 			rawCopy := make(map[string]any, len(config))
 			for k, v := range config {
 				rawCopy[k] = v
+			}
+			if globalCfg, ok := rawCopy["global"].(map[string]any); ok {
+				if rawEnabled, exists := globalCfg["enabled"]; exists {
+					switch typed := rawEnabled.(type) {
+					case bool:
+						config["enabled"] = typed
+					case string:
+						if parsed, parseErr := strconv.ParseBool(strings.TrimSpace(typed)); parseErr == nil {
+							config["enabled"] = parsed
+						}
+					}
+				}
 			}
 			allowed := make(map[string]struct{}, len(snap.Fields))
 			for _, f := range snap.Fields {
@@ -275,8 +294,18 @@ func (d Dependencies) savePluginConfig(w http.ResponseWriter, r *http.Request) {
 					extraCount++
 				}
 			}
-			if extraCount > 0 && snap.Enabled {
-				_, _ = registry.InvokeAPI(r.Context(), id, http.MethodPost, "config", nil, rawCopy)
+			if extraCount > 0 && snap.Installed {
+				resp, apiErr := registry.InvokeAPI(r.Context(), id, http.MethodPost, "config", nil, rawCopy)
+				if apiErr != nil {
+					pluginFailure(w, apiErr)
+					return
+				}
+				if respMap, ok := resp.Data.(map[string]any); ok {
+					if failed, msg := pluginAPIBusinessFailure(respMap); failed {
+						writeJSON(w, http.StatusOK, Response{Success: false, Message: msg})
+						return
+					}
+				}
 			}
 		}
 		sanitizePluginFormConfig(snap.Fields, config)
@@ -295,6 +324,38 @@ func (d Dependencies) savePluginConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, Response{Success: true, Message: "配置已保存"})
+}
+
+func pluginAPIBusinessFailure(respMap map[string]any) (bool, string) {
+	if respMap == nil {
+		return false, ""
+	}
+	if okVal, hasSuccess := respMap["success"].(bool); hasSuccess && !okVal {
+		msg, _ := respMap["message"].(string)
+		if strings.TrimSpace(msg) == "" {
+			msg = "保存插件配置失败"
+		}
+		return true, msg
+	}
+	if rawCode, hasCode := respMap["code"]; hasCode {
+		code := 0
+		switch typed := rawCode.(type) {
+		case int:
+			code = typed
+		case int64:
+			code = int(typed)
+		case float64:
+			code = int(typed)
+		}
+		if code != 0 {
+			msg, _ := respMap["message"].(string)
+			if strings.TrimSpace(msg) == "" {
+				msg = "保存插件配置失败"
+			}
+			return true, msg
+		}
+	}
+	return false, ""
 }
 
 func sanitizePluginFormConfig(fields []pluginengine.Field, config map[string]any) {
@@ -329,15 +390,42 @@ func (d Dependencies) pluginForm(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	snapshot, err := registry.Get(pluginID(r))
+	id := resolvedPluginID(registry, r)
+	snapshot, err := registry.Get(id)
 	if err != nil {
 		pluginFailure(w, err)
 		return
 	}
 	if strings.EqualFold(snapshot.RenderMode, "vue") {
+		model := make(map[string]any, len(snapshot.Config)+2)
+		for k, v := range snapshot.Config {
+			model[k] = v
+		}
+		if snapshot.Installed {
+			if resp, apiErr := registry.InvokeAPI(r.Context(), id, http.MethodGet, "config", nil, nil); apiErr == nil {
+				if dataMap, ok := resp.Data.(map[string]any); ok {
+					cfgMap := dataMap
+					if inner, hasInner := dataMap["config"].(map[string]any); hasInner && inner != nil {
+						cfgMap = inner
+					}
+					for k, v := range cfgMap {
+						model[k] = v
+					}
+				}
+			}
+		}
+		if globalCfg, ok := model["global"].(map[string]any); ok && globalCfg != nil {
+			clonedGlobal := make(map[string]any, len(globalCfg)+1)
+			for k, v := range globalCfg {
+				clonedGlobal[k] = v
+			}
+			clonedGlobal["enabled"] = snapshot.Enabled
+			model["global"] = clonedGlobal
+		}
+		model["enabled"] = snapshot.Enabled
 		writeJSON(w, http.StatusOK, map[string]any{
 			"render_mode": "vue",
-			"model":       snapshot.Config,
+			"model":       model,
 			"conf":        nil,
 		})
 		return
@@ -422,7 +510,7 @@ func (d Dependencies) reloadPlugin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := registry.Get(pluginID(r)); err != nil {
+	if _, err := registry.Get(resolvedPluginID(registry, r)); err != nil {
 		pluginFailure(w, err)
 		return
 	}
@@ -452,7 +540,7 @@ func (d Dependencies) runPluginAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	result, err := registry.Run(r.Context(), pluginID(r), action, args)
+	result, err := registry.Run(r.Context(), resolvedPluginID(registry, r), action, args)
 	if err != nil {
 		pluginFailure(w, err)
 		return
@@ -483,7 +571,7 @@ func (d Dependencies) pluginDashboard(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "插件体系未启用"})
 		return
 	}
-	id := pluginID(r)
+	id := resolvedPluginID(d.Plugins, r)
 	key := strings.TrimSpace(chi.URLParam(r, "key"))
 	widget, err := d.Plugins.Dashboard(r.Context(), id, key, r.UserAgent())
 	if err != nil {
@@ -507,10 +595,10 @@ func (d Dependencies) pluginPage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "插件体系未启用"})
 		return
 	}
-	id := pluginID(r)
+	id := resolvedPluginID(d.Plugins, r)
 	if snap, snapErr := d.Plugins.Get(id); snapErr == nil && strings.EqualFold(snap.RenderMode, "vue") {
-		if !snap.Installed || !snap.Enabled {
-			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "插件未启用"})
+		if !snap.Installed {
+			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "插件未安装"})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -607,7 +695,7 @@ func (d Dependencies) pluginData(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	data, err := registry.ListData(r.Context(), pluginID(r))
+	data, err := registry.ListData(r.Context(), resolvedPluginID(registry, r))
 	if err != nil {
 		pluginFailure(w, err)
 		return
@@ -624,7 +712,7 @@ func (d Dependencies) deletePluginData(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := registry.ClearData(r.Context(), pluginID(r)); err != nil {
+	if err := registry.ClearData(r.Context(), resolvedPluginID(registry, r)); err != nil {
 		pluginFailure(w, err)
 		return
 	}

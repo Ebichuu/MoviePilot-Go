@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -248,4 +249,27 @@ func (d Dependencies) systemGlobalUser(w http.ResponseWriter, r *http.Request) {
 // 首版不装载 Python 插件联邦组件，返回空列表。
 func pluginRemotes(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, []any{})
+}
+
+// Invalidate 清空内存中的登录壁纸缓存，使下次壁纸预热请求强制拉取最新壁纸列表。
+func (c *WallpaperCache) Invalidate() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.key = ""
+	c.urls = nil
+	c.expires = time.Time{}
+	c.mu.Unlock()
+}
+
+// CachedCount 返回当前内存壁纸缓存中的图片 URL 数量。
+func (c *WallpaperCache) CachedCount() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.RLock()
+	n := len(c.urls)
+	c.mu.RUnlock()
+	return n
 }

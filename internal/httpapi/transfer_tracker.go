@@ -485,6 +485,61 @@ func (d Dependencies) removeTransferQueueItem(w http.ResponseWriter, r *http.Req
 
 func (d Dependencies) systemProgress(w http.ResponseWriter, r *http.Request) {
 	processType := strings.TrimSpace(chi.URLParam(r, "process_type"))
+	snapshot := func() map[string]any {
+		if d.TransferTracker != nil {
+			if pct, text, active := d.TransferTracker.Progress(processType); active {
+				return map[string]any{
+					"enable": true,
+					"value":  pct,
+					"text":   text,
+					"data":   map[string]any{},
+				}
+			}
+		}
+		return map[string]any{
+			"enable": false,
+			"value":  0,
+			"text":   "",
+			"data":   map[string]any{},
+		}
+	}
+
+	if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream") {
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.WriteHeader(http.StatusOK)
+		flusher, canFlush := w.(http.Flusher)
+		writeFrame := func() bool {
+			payload, err := json.Marshal(snapshot())
+			if err != nil {
+				return false
+			}
+			if _, err := w.Write([]byte("data: " + string(payload) + "\n\n")); err != nil {
+				return false
+			}
+			if canFlush {
+				flusher.Flush()
+			}
+			return true
+		}
+		if !writeFrame() {
+			return
+		}
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-ticker.C:
+				if !writeFrame() {
+					return
+				}
+			}
+		}
+	}
+
 	if d.TransferTracker != nil {
 		if pct, text, active := d.TransferTracker.Progress(processType); active {
 			writeJSON(w, http.StatusOK, Response{

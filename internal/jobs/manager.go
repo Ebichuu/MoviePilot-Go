@@ -91,6 +91,12 @@ type Manager struct {
 	backupPeriodicHandle       rivertype.PeriodicJobHandle
 	backupPeriodicInterval     time.Duration
 
+	siteUserDataPeriodicJobs       periodicJobBundle
+	siteUserDataPeriodicMu         sync.Mutex
+	siteUserDataPeriodicHandle     rivertype.PeriodicJobHandle
+	siteUserDataPeriodicRegistered bool
+	siteUserDataPeriodicInterval   time.Duration
+
 	mediaServerPeriodicJobs    periodicJobBundle
 	mediaServerPeriodicMu      sync.Mutex
 	mediaServerPeriodicHandles []rivertype.PeriodicJobHandle
@@ -249,7 +255,6 @@ func NewManagerWithConfig(pool *pgxpool.Pool, logger *slog.Logger, config Manage
 	}
 	if siteUserDataRefreshEnabled {
 		queues[queueSiteUserDataRefresh] = river.QueueConfig{MaxWorkers: 1}
-		periodicJobs = append(periodicJobs, siteUserDataRefreshPeriodicJob())
 	}
 	if downloadReconcileEnabled {
 		queues[queueDownloadReconcile] = river.QueueConfig{MaxWorkers: 1}
@@ -299,31 +304,41 @@ func NewManagerWithConfig(pool *pgxpool.Pool, logger *slog.Logger, config Manage
 		return nil, fmt.Errorf("创建 River 客户端: %w", err)
 	}
 	manager := &Manager{
-		client:                     client,
-		startedAt:                  time.Now().UTC(),
-		progress:                   progress,
-		downloadEnabled:            downloadMaxWorkers > 0,
-		downloadReconcileEnabled:   downloadReconcileEnabled,
-		organizationEnabled:        organizationMaxWorkers > 0,
-		organizationSweepEnabled:   organizationSweepEnabled,
-		mediaIndexEnabled:          mediaIndexMaxWorkers > 0,
-		mediaIndexSweepEnabled:     mediaIndexSweepEnabled,
-		scrapeEnabled:              scrapeMaxWorkers > 0,
-		scrapeSweepEnabled:         scrapeSweepEnabled,
-		notificationEnabled:        notificationMaxWorkers > 0,
-		notificationSweepEnabled:   notificationSweepEnabled,
-		siteUserDataRefreshEnabled: siteUserDataRefreshEnabled,
-		rssSweepEnabled:            rssSweepEnabled,
-		rssPollEnabled:             rssPollEnabled,
-		rssMatchEnabled:            rssMatchEnabled,
-		mediaServerSyncEnabled:     mediaServerSyncEnabled,
-		siteSigninSweepEnabled:     siteSigninSweepEnabled,
-		backupSweepEnabled:         backupSweepEnabled,
-		cleanupSweepEnabled:        cleanupSweepEnabled,
-		subscriptionSearchEnabled:  subscriptionSearchEnabled,
-		rssPeriodicInterval:        normalizeRSSSweepInterval(config.RSSSweepInterval),
-		siteSigninPeriodicInterval: siteSigninSweepInterval,
-		backupPeriodicInterval:     backupSweepInterval,
+		client:                       client,
+		startedAt:                    time.Now().UTC(),
+		progress:                     progress,
+		downloadEnabled:              downloadMaxWorkers > 0,
+		downloadReconcileEnabled:     downloadReconcileEnabled,
+		organizationEnabled:          organizationMaxWorkers > 0,
+		organizationSweepEnabled:     organizationSweepEnabled,
+		mediaIndexEnabled:            mediaIndexMaxWorkers > 0,
+		mediaIndexSweepEnabled:       mediaIndexSweepEnabled,
+		scrapeEnabled:                scrapeMaxWorkers > 0,
+		scrapeSweepEnabled:           scrapeSweepEnabled,
+		notificationEnabled:          notificationMaxWorkers > 0,
+		notificationSweepEnabled:     notificationSweepEnabled,
+		siteUserDataRefreshEnabled:   siteUserDataRefreshEnabled,
+		rssSweepEnabled:              rssSweepEnabled,
+		rssPollEnabled:               rssPollEnabled,
+		rssMatchEnabled:              rssMatchEnabled,
+		mediaServerSyncEnabled:       mediaServerSyncEnabled,
+		siteSigninSweepEnabled:       siteSigninSweepEnabled,
+		backupSweepEnabled:           backupSweepEnabled,
+		cleanupSweepEnabled:          cleanupSweepEnabled,
+		subscriptionSearchEnabled:    subscriptionSearchEnabled,
+		rssPeriodicInterval:          normalizeRSSSweepInterval(config.RSSSweepInterval),
+		siteSigninPeriodicInterval:   siteSigninSweepInterval,
+		backupPeriodicInterval:       backupSweepInterval,
+		siteUserDataPeriodicInterval: siteUserDataRefreshInterval,
+	}
+	if siteUserDataRefreshEnabled {
+		manager.siteUserDataPeriodicJobs = client.PeriodicJobs()
+		handle, err := manager.siteUserDataPeriodicJobs.AddSafely(siteUserDataRefreshPeriodicJob())
+		if err != nil {
+			return nil, fmt.Errorf("注册站点数据刷新周期任务: %w", err)
+		}
+		manager.siteUserDataPeriodicHandle = handle
+		manager.siteUserDataPeriodicRegistered = true
 	}
 	if rssSweepEnabled {
 		manager.rssPeriodicJobs = client.PeriodicJobs()

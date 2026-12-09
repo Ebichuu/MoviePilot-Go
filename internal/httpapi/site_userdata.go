@@ -210,6 +210,13 @@ func (d Dependencies) refreshSiteUserData(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
+	if d.Plugins != nil {
+		_ = d.Plugins.DispatchEvent(r.Context(), "site.refreshed", "", map[string]any{
+			"site_id": site.ID,
+			"name":    site.Name,
+			"domain":  site.Domain,
+		})
+	}
 	d.writeSiteUserDataRefreshSuccess(w, userData)
 }
 

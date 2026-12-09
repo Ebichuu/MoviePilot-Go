@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/PuerkitoBio/goquery"
@@ -147,7 +148,7 @@ func ParseSiteUserDataHTML(schema SiteSchema, base *url.URL, indexHTML, detailHT
 	if data.Ratio == 0 && data.Download > 0 {
 		data.Ratio = math.Round(float64(data.Upload)/float64(data.Download)*1000) / 1000
 	}
-	now := time.Now().Format("15:04:05")
+	now := time.Now().In(siteUserDataLocation()).Format("15:04:05")
 	data.UpdatedTime = &now
 	return data, pages
 }
@@ -184,8 +185,8 @@ func (a *DeclarativeAdapter) FetchSiteUserData(ctx context.Context) (SiteUserDat
 				if body, serr := a.client.postJSON(ctx, target, h, pages.SeedingPayload); serr == nil {
 					seedingHTML = string(body)
 				}
-			} else if body, serr := a.client.get(ctx, target, headers); serr == nil {
-				seedingHTML = string(body)
+			} else {
+				seedingHTML = fetchPaginatedSeedingHTML(ctx, a.client, a.base, headers, pages.SeedingPath, false)
 			}
 		}
 	}
@@ -244,7 +245,11 @@ var (
 	reSizeValue        = regexp.MustCompile(`(?i)([\d,.]+)\s*(Ti?B|Gi?B|Mi?B|Ki?B|TB|GB|MB|KB|B)`)
 	reBitptBonus       = regexp.MustCompile(`累计([\d.]+)`)
 	reBitptSeedSummary = regexp.MustCompile(`当前上传的种子\((\d+)个,\s*共([\d.]+\s*[KMGT]B)\)`)
+	reNexusSeedSummary = regexp.MustCompile(`(?is)(?:<b>\s*)?(\d[\d,]*)(?:\s*</b>)?\s*(?:条记录|个种子|records?)\s*[|｜,，/]\s*(?:总大小|总体积|总容量|共|Total\s*size)\s*[:：]?\s*([\d,.]+\s*(?:[KMGTPE]i?B|B))`)
+	reSeedingPageParam = regexp.MustCompile(`[?&]page=(\d+)\b`)
 )
+
+const maxPaginatedSeedingPages = 50
 
 func parseNexusPhp(data *SiteUserData, pages *ParsedSitePages, indexHTML, detailHTML, seedingHTML string, isProject bool) {
 	if m := reNexusUserID.FindStringSubmatch(indexHTML); len(m) == 2 {
@@ -808,17 +813,226 @@ func parseChineseTraffic(data *SiteUserData, htmlText string) {
 	}
 }
 
-func parseGenericSeedingTable(data *SiteUserData, htmlText string, sizeIdx, seedersIdx int) {
+func fetchPaginatedSeedingHTML(
+	ctx context.Context,
+	client *HTTPClient,
+	base *url.URL,
+	headers http.Header,
+	seedingPath string,
+	checkNexusAuth bool,
+) string {
+	target := resolveRelativeURL(base, seedingPath)
+	if target == "" || client == nil {
+		return ""
+	}
+	firstBody, err := client.get(ctx, target, headers.Clone())
+	if err != nil || (checkNexusAuth && nexusPHPLooksUnauthenticated(firstBody)) {
+		return ""
+	}
+	firstHTML := string(firstBody)
+	lowerPath := strings.ToLower(seedingPath)
+	if !strings.Contains(lowerPath, "getusertorrentlistajax.php") &&
+		!strings.Contains(lowerPath, "viewusertorrents.php") {
+		return firstHTML
+	}
+
+	scriptName := "getusertorrentlistajax.php"
+	if strings.Contains(lowerPath, "viewusertorrents.php") {
+		scriptName = "viewusertorrents.php"
+	}
+	maxPage := detectMaxSeedingPage(firstHTML, scriptName)
+	if maxPage <= 0 {
+		return firstHTML
+	}
+	if maxPage > maxPaginatedSeedingPages {
+		maxPage = maxPaginatedSeedingPages
+	}
+
+	pageBodies := make([]string, maxPage+1)
+	pageBodies[0] = firstHTML
+
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for page := 1; page <= maxPage; page++ {
+		if ctx.Err() != nil {
+			break
+		}
+		pageURL := buildSeedingPageURL(target, page)
+		if pageURL == "" {
+			continue
+		}
+		wg.Add(1)
+		go func(p int, u string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			body, ferr := client.get(ctx, u, headers.Clone())
+			if ferr != nil || (checkNexusAuth && nexusPHPLooksUnauthenticated(body)) {
+				return
+			}
+			pageBodies[p] = string(body)
+		}(page, pageURL)
+	}
+	wg.Wait()
+
+	// 若最后一页仍暴露了更大的页码（滑动分页窗口场景），顺序补抓至上限。
+	for nextMax := detectMaxSeedingPage(pageBodies[len(pageBodies)-1], scriptName); nextMax >= len(pageBodies) && len(pageBodies) <= maxPaginatedSeedingPages; nextMax = detectMaxSeedingPage(pageBodies[len(pageBodies)-1], scriptName) {
+		if ctx.Err() != nil {
+			break
+		}
+		nextPage := len(pageBodies)
+		pageURL := buildSeedingPageURL(target, nextPage)
+		if pageURL == "" {
+			break
+		}
+		body, ferr := client.get(ctx, pageURL, headers.Clone())
+		if ferr != nil || (checkNexusAuth && nexusPHPLooksUnauthenticated(body)) {
+			break
+		}
+		pageBodies = append(pageBodies, string(body))
+	}
+
+	var b strings.Builder
+	for _, part := range pageBodies {
+		if strings.TrimSpace(part) == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(part)
+	}
+	return b.String()
+}
+
+func detectMaxSeedingPage(htmlText, scriptName string) int {
+	if strings.TrimSpace(htmlText) == "" {
+		return 0
+	}
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(htmlText))
 	if err != nil {
-		return
+		return 0
 	}
-	var count, total int64
-	doc.Find("tr").Each(func(i int, tr *goquery.Selection) {
-		if i == 0 {
+	maxPage := 0
+	doc.Find("a[href]").Each(func(_ int, a *goquery.Selection) {
+		href, ok := a.Attr("href")
+		if !ok {
 			return
 		}
-		tds := tr.Find("td")
+		if scriptName != "" && !strings.Contains(strings.ToLower(href), scriptName) && !strings.HasPrefix(strings.TrimSpace(href), "?") {
+			return
+		}
+		if m := reSeedingPageParam.FindStringSubmatch(href); len(m) == 2 {
+			if p, convErr := strconv.Atoi(m[1]); convErr == nil && p > maxPage {
+				maxPage = p
+			}
+		}
+	})
+	return maxPage
+}
+
+func buildSeedingPageURL(baseTarget string, page int) string {
+	parsed, err := url.Parse(baseTarget)
+	if err != nil {
+		return ""
+	}
+	q := parsed.Query()
+	q.Set("page", strconv.Itoa(page))
+	parsed.RawQuery = q.Encode()
+	return parsed.String()
+}
+
+func parseGenericSeedingTable(data *SiteUserData, htmlText string, defaultSizeIdx, defaultSeedersIdx int) {
+	var summaryCount, summarySize int64
+	if m := reNexusSeedSummary.FindStringSubmatch(htmlText); len(m) == 3 {
+		summaryCount = userDataInt64(m[1])
+		summarySize = parseHumanFileSize(m[2])
+	}
+
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(htmlText))
+	if err != nil {
+		if summaryCount > 0 {
+			data.Seeding = max(data.Seeding, summaryCount)
+		}
+		if summarySize > 0 {
+			data.SeedingSize = max(data.SeedingSize, summarySize)
+		}
+		return
+	}
+
+	var count, total int64
+	tables := doc.Find("table")
+	if tables.Length() == 0 {
+		parseSeedingRowsSelection(data, doc.Find("tr"), defaultSizeIdx, defaultSeedersIdx, &count, &total)
+	} else {
+		tables.Each(func(_ int, table *goquery.Selection) {
+			rows := directTableRows(table)
+			if rows.Length() == 0 {
+				return
+			}
+			parseSeedingRowsSelection(data, rows, defaultSizeIdx, defaultSeedersIdx, &count, &total)
+		})
+	}
+
+	if count > 0 {
+		data.Seeding = count
+		data.SeedingSize = total
+	}
+	if summaryCount > data.Seeding {
+		data.Seeding = summaryCount
+	}
+	if summarySize > 0 && (data.SeedingSize == 0 || (summaryCount > count && summarySize > data.SeedingSize)) {
+		data.SeedingSize = summarySize
+	}
+}
+
+func directTableRows(table *goquery.Selection) *goquery.Selection {
+	direct := table.ChildrenFiltered("tr")
+	sectioned := table.ChildrenFiltered("thead, tbody").ChildrenFiltered("tr")
+	if direct.Length() == 0 {
+		return sectioned
+	}
+	if sectioned.Length() == 0 {
+		return direct
+	}
+	return direct.AddSelection(sectioned)
+}
+
+func parseSeedingRowsSelection(
+	data *SiteUserData,
+	rows *goquery.Selection,
+	defaultSizeIdx, defaultSeedersIdx int,
+	count, total *int64,
+) {
+	sizeIdx, seedersIdx := defaultSizeIdx, defaultSeedersIdx
+	headerDetected := false
+	rows.Each(func(i int, tr *goquery.Selection) {
+		headerCells := tr.ChildrenFiltered("th, td.colhead")
+		if headerCells.Length() > 0 {
+			allCells := tr.ChildrenFiltered("th, td")
+			if sIdx, sdIdx, ok := detectSeedingHeaderColumns(allCells, defaultSizeIdx, defaultSeedersIdx); ok {
+				sizeIdx, seedersIdx = sIdx, sdIdx
+				headerDetected = true
+			}
+			return
+		}
+		tds := tr.ChildrenFiltered("td")
+		if tds.Length() == 0 {
+			return
+		}
+		if i == 0 && !headerDetected {
+			if sIdx, sdIdx, ok := detectSeedingHeaderColumns(tds, defaultSizeIdx, defaultSeedersIdx); ok {
+				sizeIdx, seedersIdx = sIdx, sdIdx
+				headerDetected = true
+				return
+			}
+			// 兼容无 th/td.colhead 标记的首行表头。
+			return
+		}
 		if tds.Length() <= sizeIdx || tds.Length() <= seedersIdx {
 			return
 		}
@@ -827,14 +1041,57 @@ func parseGenericSeedingTable(data *SiteUserData, htmlText string, sizeIdx, seed
 			return
 		}
 		seeders := userDataInt64(tds.Eq(seedersIdx).Text())
-		count++
-		total += sz
+		*count++
+		*total += sz
 		data.SeedingInfo = append(data.SeedingInfo, []int64{seeders, sz})
 	})
-	if count > 0 {
-		data.Seeding = count
-		data.SeedingSize = total
+}
+
+func detectSeedingHeaderColumns(cells *goquery.Selection, defaultSizeIdx, defaultSeedersIdx int) (int, int, bool) {
+	foundSize := -1
+	foundSeeders := -1
+	cells.Each(func(idx int, cell *goquery.Selection) {
+		txt := strings.ToLower(strings.TrimSpace(cell.Text()))
+		hasSizeImg := false
+		hasSeedersImg := false
+		cell.Find("img").Each(func(_ int, img *goquery.Selection) {
+			cls := strings.ToLower(img.AttrOr("class", ""))
+			alt := strings.ToLower(img.AttrOr("alt", ""))
+			title := strings.ToLower(img.AttrOr("title", ""))
+			src := strings.ToLower(img.AttrOr("src", ""))
+			if cls == "size" || strings.Contains(cls, "c_size") || alt == "size" ||
+				strings.Contains(title, "大小") || strings.Contains(title, "体积") || title == "size" {
+				hasSizeImg = true
+			}
+			if cls == "seeders" || strings.Contains(cls, "seeder") || strings.Contains(alt, "seeder") ||
+				strings.Contains(title, "种子") || strings.Contains(title, "做种") || strings.Contains(title, "顺种") ||
+				strings.Contains(title, "seeder") || strings.Contains(src, "seeders") {
+				hasSeedersImg = true
+			}
+		})
+		if foundSize < 0 && (hasSizeImg || txt == "大小" || txt == "体积" || txt == "容量" || txt == "size") {
+			foundSize = idx
+		}
+		if foundSeeders < 0 && (hasSeedersImg || txt == "种子" || txt == "种子数" || txt == "做种" ||
+			txt == "做种数" || txt == "顺种" || txt == "保种" || txt == "seeders" || txt == "seeding") {
+			foundSeeders = idx
+		}
+	})
+	if foundSize < 0 && foundSeeders < 0 {
+		return defaultSizeIdx, defaultSeedersIdx, false
 	}
+	sizeIdx := defaultSizeIdx
+	seedersIdx := defaultSeedersIdx
+	if foundSize >= 0 {
+		sizeIdx = foundSize
+		if foundSeeders < 0 && defaultSeedersIdx == defaultSizeIdx+1 {
+			seedersIdx = foundSize + 1
+		}
+	}
+	if foundSeeders >= 0 {
+		seedersIdx = foundSeeders
+	}
+	return sizeIdx, seedersIdx, true
 }
 
 func parseFloatComma(raw string) float64 {

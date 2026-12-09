@@ -80,7 +80,22 @@ func clampProgressValue(v float64) float64 {
 	return math.Round(v*10) / 10
 }
 
+func canonicalProgressID(jobID string) string {
+	trimmed := strings.TrimSpace(jobID)
+	switch strings.ToLower(trimmed) {
+	case "sitedata_refresh", "site_userdata", "userdata_refresh":
+		return "site_refresh"
+	case "clear_cache", "cleanup":
+		return "cleanup_sweep"
+	case "cloud_backup", "backup":
+		return "backup_sweep"
+	default:
+		return trimmed
+	}
+}
+
 func (p *progressTracker) entryLocked(jobID string) *progressEntry {
+	jobID = canonicalProgressID(jobID)
 	entry, ok := p.entries[jobID]
 	if !ok {
 		entry = &progressEntry{}
@@ -124,7 +139,6 @@ func (p *progressTracker) begin(jobID string, value float64, text string) {
 	defer p.mu.Unlock()
 	entry := p.entryLocked(id)
 	entry.runningCount++
-	entry.triggeredUntil = time.Time{}
 	if value <= 0 {
 		value = 10
 	}
@@ -203,7 +217,6 @@ func (p *progressTracker) finish(jobID, text string) {
 		entry.runningCount--
 	}
 	if entry.runningCount == 0 {
-		entry.triggeredUntil = time.Time{}
 		entry.value = 100
 	}
 	if trimmed := strings.TrimSpace(text); trimmed != "" {
@@ -216,7 +229,7 @@ func (p *progressTracker) snapshot(jobID string, now time.Time) (JobProgress, bo
 	if p == nil {
 		return JobProgress{}, false
 	}
-	id := strings.TrimSpace(jobID)
+	id := canonicalProgressID(jobID)
 	if id == "" {
 		return JobProgress{}, false
 	}
@@ -285,7 +298,7 @@ func (m *Manager) JobProgress(jobID string, now time.Time) (JobProgress, bool) {
 	if m == nil {
 		return JobProgress{}, false
 	}
-	id := strings.TrimSpace(jobID)
+	id := canonicalProgressID(jobID)
 	if id == "" {
 		return JobProgress{}, false
 	}
@@ -308,7 +321,7 @@ func (m *Manager) HasScheduledJob(jobID string) bool {
 	if m == nil {
 		return false
 	}
-	id := strings.TrimSpace(jobID)
+	id := canonicalProgressID(jobID)
 	if id == "" {
 		return false
 	}

@@ -57,7 +57,11 @@ func (a *HDDolbyAdapter) FetchSiteUserData(ctx context.Context) (SiteUserData, e
 }
 
 func hddolbyUserDataPage(ctx context.Context, client *HTTPClient, endpoint string, headers http.Header) ([]byte, error) {
-	response, err := client.getResponseLimited(ctx, endpoint, headers, maxProbeBodyBytes)
+	limit := int64(maxProbeBodyBytes)
+	if client != nil && client.maxBodyBytes > limit {
+		limit = client.maxBodyBytes
+	}
+	response, err := client.getResponseLimited(ctx, endpoint, headers, limit)
 	if err != nil {
 		return nil, err
 	}

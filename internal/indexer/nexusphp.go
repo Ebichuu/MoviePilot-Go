@@ -449,7 +449,7 @@ func (a *NexusPHPAdapter) FetchSiteUserData(ctx context.Context) (SiteUserData, 
 		return SiteUserData{}, err
 	}
 	headers := a.headers.Clone()
-	body, err := a.client.getLimited(ctx, endpoint, headers, maxProbeBodyBytes)
+	body, err := a.client.get(ctx, endpoint, headers)
 	if err != nil {
 		return SiteUserData{}, err
 	}
@@ -464,7 +464,7 @@ func (a *NexusPHPAdapter) FetchSiteUserData(ctx context.Context) (SiteUserData, 
 	var detailHTML, seedingHTML string
 	if pages.DetailPath != "" {
 		if target := resolveRelativeURL(a.base, pages.DetailPath); target != "" {
-			if detailBody, derr := a.client.getLimited(ctx, target, headers.Clone(), maxProbeBodyBytes); derr == nil && !nexusPHPLooksUnauthenticated(detailBody) {
+			if detailBody, derr := a.client.get(ctx, target, headers.Clone()); derr == nil && !nexusPHPLooksUnauthenticated(detailBody) {
 				detailHTML = string(detailBody)
 			}
 		}
@@ -478,8 +478,8 @@ func (a *NexusPHPAdapter) FetchSiteUserData(ctx context.Context) (SiteUserData, 
 				if seedingBody, serr := a.client.postJSON(ctx, target, h, pages.SeedingPayload); serr == nil {
 					seedingHTML = string(seedingBody)
 				}
-			} else if seedingBody, serr := a.client.getLimited(ctx, target, headers.Clone(), maxProbeBodyBytes); serr == nil && !nexusPHPLooksUnauthenticated(seedingBody) {
-				seedingHTML = string(seedingBody)
+			} else {
+				seedingHTML = fetchPaginatedSeedingHTML(ctx, a.client, a.base, headers, pages.SeedingPath, true)
 			}
 		}
 	}
@@ -981,13 +981,13 @@ func nexusPHPExtractRowMetrics(row *goquery.Selection) (sizeBytes int64, seeders
 		}
 		if publishedAt.IsZero() {
 			if span := cell.Find("span[title]").First(); span.Length() > 0 {
-				if t := parseTime(span.AttrOr("title", "")); !t.IsZero() {
+				if t := parseNexusPHPTime(span.AttrOr("title", "")); !t.IsZero() {
 					publishedAt = t
 				}
 			}
 			if publishedAt.IsZero() {
 				if m := nexusPHPDateTimeRegexp.FindString(cell.Text()); m != "" {
-					if t := parseTime(m); !t.IsZero() {
+					if t := parseNexusPHPTime(m); !t.IsZero() {
 						publishedAt = t
 					}
 				}
@@ -1016,6 +1016,20 @@ func nexusPHPExtractRowMetrics(row *goquery.Selection) (sizeBytes int64, seeders
 		}
 	}
 	return
+}
+
+func parseNexusPHPTime(value string) time.Time {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return time.Time{}
+	}
+	loc := siteUserDataLocation()
+	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02"} {
+		if parsed, err := time.ParseInLocation(layout, value, loc); err == nil {
+			return parsed
+		}
+	}
+	return parseTime(value)
 }
 
 func parseCommaInt(raw string) int {

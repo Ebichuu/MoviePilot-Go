@@ -2,10 +2,13 @@ package httpapi
 
 import (
 	"context"
+	"html"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 
@@ -45,6 +48,7 @@ func (d Dependencies) listTorrentCache(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "读取种子缓存失败")
 		return
 	}
+	posterByTitleYear, posterByTitle := d.cachedTMDBPosters(r.Context())
 	domains := make(map[string]struct{})
 	data := make([]map[string]any, 0, len(items))
 	for _, item := range items {
@@ -59,11 +63,12 @@ func (d Dependencies) listTorrentCache(w http.ResponseWriter, r *http.Request) {
 		if !item.PublishedAt.IsZero() {
 			pubdate = formatTorrentCacheTime(item.PublishedAt, d.Config.Location)
 		}
+		posterPath := lookupCachedTMDBPoster(posterByTitleYear, posterByTitle, mediaName, strings.TrimSpace(parsed.Year))
 		data = append(data, map[string]any{
 			"hash":           item.Hash,
 			"domain":         item.Domain,
 			"title":          item.Title,
-			"description":    item.Description,
+			"description":    cleanTorrentCacheDescription(item.Description),
 			"size":           item.SizeBytes,
 			"pubdate":        pubdate,
 			"site_name":      item.SiteName,
@@ -74,7 +79,7 @@ func (d Dependencies) listTorrentCache(w http.ResponseWriter, r *http.Request) {
 			"resource_term":  strings.TrimSpace(parsed.Resolution),
 			"enclosure":      item.Enclosure,
 			"page_url":       item.PageURL,
-			"poster_path":    "",
+			"poster_path":    posterPath,
 			"backdrop_path":  "",
 		})
 	}
@@ -288,4 +293,105 @@ func formatTorrentCacheTime(t time.Time, loc *time.Location) string {
 		loc = time.UTC
 	}
 	return t.In(loc).Format("2006-01-02 15:04:05")
+}
+
+var (
+	torrentDescBreakTagRe  = regexp.MustCompile(`(?i)<\s*(?:br\s*/?|/p|/div|/li|/tr|/h[1-6])\s*>`)
+	torrentDescBlockDropRe = regexp.MustCompile(`(?is)<\s*(?:script|style)\b[^>]*>.*?<\s*/\s*(?:script|style)\s*>`)
+	torrentDescAnyTagRe    = regexp.MustCompile(`<[^>]+>`)
+	torrentDescSpaceRe     = regexp.MustCompile(`[\t\x0b\f\r \x{3000}]+`)
+)
+
+func cleanTorrentCacheDescription(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if !strings.Contains(trimmed, "<") && !strings.Contains(trimmed, "&") {
+		collapsed := strings.TrimSpace(torrentDescSpaceRe.ReplaceAllString(strings.ReplaceAll(trimmed, "\n", " "), " "))
+		return truncateRunes(collapsed, 160)
+	}
+	s := torrentDescBlockDropRe.ReplaceAllString(trimmed, " ")
+	s = torrentDescBreakTagRe.ReplaceAllString(s, "\n")
+	s = torrentDescAnyTagRe.ReplaceAllString(s, " ")
+	s = html.UnescapeString(s)
+
+	lines := make([]string, 0, 2)
+	for _, rawLine := range strings.Split(s, "\n") {
+		line := strings.TrimSpace(torrentDescSpaceRe.ReplaceAllString(rawLine, " "))
+		if line == "" {
+			continue
+		}
+		if strings.Trim(line, "-=_*~·•|/:") == "" {
+			continue
+		}
+		lines = append(lines, line)
+		if len(lines) >= 2 {
+			break
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return truncateRunes(strings.Join(lines, " / "), 140)
+}
+
+func truncateRunes(value string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(value) <= maxRunes {
+		return value
+	}
+	runes := []rune(value)
+	return strings.TrimSpace(string(runes[:maxRunes])) + "..."
+}
+
+func (d Dependencies) cachedTMDBPosters(ctx context.Context) (map[string]string, map[string]string) {
+	if d.Metadata == nil {
+		return nil, nil
+	}
+	snap := d.Metadata.ListTMDBCache()
+	if len(snap.Data) == 0 {
+		return nil, nil
+	}
+	domain := d.effectiveTMDBImageDomain(ctx)
+	byTitleYear := make(map[string]string, len(snap.Data))
+	byTitle := make(map[string]string, len(snap.Data))
+	for _, entry := range snap.Data {
+		title := strings.ToLower(strings.TrimSpace(entry.Title))
+		poster := strings.TrimSpace(entry.PosterPath)
+		if title == "" || poster == "" {
+			continue
+		}
+		resolved := resolveTMDBArtworkURL(poster, domain)
+		if resolved == "" {
+			continue
+		}
+		if year := strings.TrimSpace(entry.Year); year != "" {
+			key := title + "|" + year
+			if _, exists := byTitleYear[key]; !exists {
+				byTitleYear[key] = resolved
+			}
+		}
+		if _, exists := byTitle[title]; !exists {
+			byTitle[title] = resolved
+		}
+	}
+	return byTitleYear, byTitle
+}
+
+func lookupCachedTMDBPoster(byTitleYear, byTitle map[string]string, mediaName, year string) string {
+	keyTitle := strings.ToLower(strings.TrimSpace(mediaName))
+	if keyTitle == "" {
+		return ""
+	}
+	if year != "" && len(byTitleYear) > 0 {
+		if poster, ok := byTitleYear[keyTitle+"|"+year]; ok {
+			return poster
+		}
+	}
+	if len(byTitle) > 0 {
+		if poster, ok := byTitle[keyTitle]; ok {
+			return poster
+		}
+	}
+	return ""
 }

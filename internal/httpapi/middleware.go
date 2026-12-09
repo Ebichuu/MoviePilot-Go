@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -101,26 +102,164 @@ func observe(m *metrics) func(http.Handler) http.Handler {
 	}
 }
 
-func authenticate(service *auth.Service) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			header := strings.TrimSpace(r.Header.Get("Authorization"))
-			parts := strings.Fields(header)
-			if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
-				w.Header().Set("WWW-Authenticate", "Bearer")
-				writeError(w, http.StatusUnauthorized, "Not authenticated")
+// effectiveAPIToken 优先读取系统环境设置中的实时 API_TOKEN（支持 /system/env 热更新与清空），
+// 未装配 EnvironmentSettings 或快照未包含该键时回退到启动期 Config.APIToken。
+func (d Dependencies) effectiveAPIToken() string {
+	if d.EnvironmentSettings != nil {
+		snap := d.EnvironmentSettings.Snapshot()
+		if raw, exists := snap["API_TOKEN"]; exists {
+			if raw == nil {
+				return ""
+			}
+			if s, ok := raw.(string); ok {
+				return strings.TrimSpace(s)
+			}
+			return strings.TrimSpace(fmt.Sprint(raw))
+		}
+	}
+	return strings.TrimSpace(d.Config.APIToken)
+}
+
+// extractRequestAPIToken 按 V2 外部集成惯例提取请求中的 API_TOKEN：
+// 支持 `?token=`、`?apikey=`、`?api_key=`、`X-API-KEY` 请求头以及 `Authorization: [Bearer ]<token>`。
+func extractRequestAPIToken(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if r.URL != nil {
+		q := r.URL.Query()
+		for _, key := range []string{"token", "apikey", "api_key"} {
+			if val := strings.TrimSpace(q.Get(key)); val != "" {
+				return val
+			}
+		}
+	}
+	if headerKey := strings.TrimSpace(r.Header.Get("X-API-KEY")); headerKey != "" {
+		return headerKey
+	}
+	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+	if authHeader != "" {
+		parts := strings.Fields(authHeader)
+		if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
+			return strings.TrimSpace(parts[1])
+		}
+		return authHeader
+	}
+	return ""
+}
+
+// extractExplicitAPIKey 仅提取显式 API Key（`X-API-KEY` 请求头或 `?apikey=` / `?api_key=` 查询参数），
+// 供常规 `/api/v1/*` 与 `/api/v2/*` 鉴权路由区分「未携带凭据(401)」与「API Key 错误(403)」。
+func extractExplicitAPIKey(r *http.Request) (string, bool) {
+	if r == nil {
+		return "", false
+	}
+	if raw := r.Header.Get("X-API-KEY"); raw != "" || len(r.Header.Values("X-API-KEY")) > 0 {
+		return strings.TrimSpace(raw), true
+	}
+	if r.URL != nil {
+		q := r.URL.Query()
+		if q.Has("apikey") {
+			return strings.TrimSpace(q.Get("apikey")), true
+		}
+		if q.Has("api_key") {
+			return strings.TrimSpace(q.Get("api_key")), true
+		}
+	}
+	return "", false
+}
+
+func (d Dependencies) matchesAPIToken(provided string) bool {
+	expected := d.effectiveAPIToken()
+	provided = strings.TrimSpace(provided)
+	return expected != "" && provided != "" &&
+		subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) == 1
+}
+
+func (d Dependencies) resolveAPITokenClaims(ctx context.Context) auth.Claims {
+	superuser := strings.TrimSpace(d.Config.BootstrapUsername)
+	if d.EnvironmentSettings != nil {
+		if raw, ok := d.EnvironmentSettings.Snapshot()["SUPERUSER"].(string); ok && strings.TrimSpace(raw) != "" {
+			superuser = strings.TrimSpace(raw)
+		}
+	}
+	if superuser == "" {
+		superuser = "admin"
+	}
+	if d.Store != nil {
+		if u, err := d.Store.UserByName(ctx, superuser); err == nil && u.ID > 0 {
+			return auth.Claims{
+				Username:         u.Username,
+				SuperUser:        true,
+				RegisteredClaims: jwt.RegisteredClaims{Subject: strconv.FormatInt(u.ID, 10)},
+			}
+		}
+		if users, err := d.Store.ListUsers(ctx); err == nil {
+			for _, u := range users {
+				if u.SuperUser && u.ID > 0 {
+					return auth.Claims{
+						Username:         u.Username,
+						SuperUser:        true,
+						RegisteredClaims: jwt.RegisteredClaims{Subject: strconv.FormatInt(u.ID, 10)},
+					}
+				}
+			}
+		}
+	}
+	if d.Users != nil {
+		if u, err := d.Users.UserByID(ctx, 1); err == nil && u.ID > 0 {
+			return auth.Claims{
+				Username:         u.Username,
+				SuperUser:        true,
+				RegisteredClaims: jwt.RegisteredClaims{Subject: strconv.FormatInt(u.ID, 10)},
+			}
+		}
+	}
+	return auth.Claims{
+		Username:         superuser,
+		SuperUser:        true,
+		RegisteredClaims: jwt.RegisteredClaims{Subject: "1"},
+	}
+}
+
+func (d Dependencies) authenticate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		header := strings.TrimSpace(r.Header.Get("Authorization"))
+		parts := strings.Fields(header)
+		if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
+			if d.matchesAPIToken(parts[1]) {
+				claims := d.resolveAPITokenClaims(r.Context())
+				ctx := context.WithValue(r.Context(), claimsContextKey, claims)
+				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
-			claims, err := service.VerifyAccessToken(parts[1])
+			if d.Auth == nil {
+				writeError(w, http.StatusForbidden, "token校验不通过")
+				return
+			}
+			claims, err := d.Auth.VerifyAccessToken(parts[1])
 			if err != nil {
 				writeError(w, http.StatusForbidden, "token校验不通过")
 				return
 			}
-			refreshResourceCookie(service, w, r, claims)
+			refreshResourceCookie(d.Auth, w, r, claims)
 			ctx := context.WithValue(r.Context(), claimsContextKey, claims)
 			next.ServeHTTP(w, r.WithContext(ctx))
-		})
-	}
+			return
+		}
+		if apiKey, hasAPIKey := extractExplicitAPIKey(r); hasAPIKey {
+			if d.matchesAPIToken(apiKey) {
+				claims := d.resolveAPITokenClaims(r.Context())
+				ctx := context.WithValue(r.Context(), claimsContextKey, claims)
+				next.ServeHTTP(w, r.WithContext(ctx))
+				return
+			}
+			writeError(w, http.StatusForbidden, "API_TOKEN 校验失败")
+			return
+		}
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		writeError(w, http.StatusUnauthorized, "Not authenticated")
+	})
 }
 
 // resourceCookieName 是资源令牌 Cookie 名，V2 取 `settings.PROJECT_NAME`（默认 MoviePilot）。
@@ -156,23 +295,71 @@ func refreshResourceCookie(service *auth.Service, w http.ResponseWriter, r *http
 	})
 }
 
-func authenticateResource(service *auth.Service) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			cookie, err := r.Cookie(resourceCookieName)
-			if err != nil || cookie.Value == "" {
-				writeError(w, http.StatusForbidden, "resource token not found")
+// authenticateResource 对齐 V2 `verify_resource_token`：
+// 优先校验浏览器 `<img src>` / `<a href>` / `EventSource` 自动携带的 `MoviePilot` 资源 Cookie，
+// 同时兼容 `Authorization: Bearer <jwt>`、`?token=<resource_or_access_jwt>` 以及合法 `API_TOKEN`。
+func (d Dependencies) authenticateResource(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if cookie, err := r.Cookie(resourceCookieName); err == nil && cookie.Value != "" {
+			if d.Auth == nil {
+				writeError(w, http.StatusForbidden, "token校验不通过")
 				return
 			}
-			claims, err := service.VerifyResourceToken(cookie.Value)
-			if err != nil {
+			claims, verifyErr := d.Auth.VerifyResourceToken(cookie.Value)
+			if verifyErr != nil {
 				writeError(w, http.StatusForbidden, "token校验不通过")
 				return
 			}
 			ctx := context.WithValue(r.Context(), claimsContextKey, claims)
 			next.ServeHTTP(w, r.WithContext(ctx))
-		})
-	}
+			return
+		}
+		if d.matchesAPIToken(extractRequestAPIToken(r)) {
+			claims := d.resolveAPITokenClaims(r.Context())
+			ctx := context.WithValue(r.Context(), claimsContextKey, claims)
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+		header := strings.TrimSpace(r.Header.Get("Authorization"))
+		parts := strings.Fields(header)
+		if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
+			if d.Auth == nil {
+				writeError(w, http.StatusForbidden, "token校验不通过")
+				return
+			}
+			claims, verifyErr := d.Auth.VerifyAccessToken(parts[1])
+			if verifyErr != nil {
+				claims, verifyErr = d.Auth.VerifyResourceToken(parts[1])
+			}
+			if verifyErr != nil {
+				writeError(w, http.StatusForbidden, "token校验不通过")
+				return
+			}
+			ctx := context.WithValue(r.Context(), claimsContextKey, claims)
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+		if queryToken := strings.TrimSpace(r.URL.Query().Get("token")); queryToken != "" {
+			if d.Auth != nil {
+				claims, verifyErr := d.Auth.VerifyResourceToken(queryToken)
+				if verifyErr != nil {
+					claims, verifyErr = d.Auth.VerifyAccessToken(queryToken)
+				}
+				if verifyErr == nil {
+					ctx := context.WithValue(r.Context(), claimsContextKey, claims)
+					next.ServeHTTP(w, r.WithContext(ctx))
+					return
+				}
+			}
+			writeError(w, http.StatusForbidden, "token校验不通过")
+			return
+		}
+		if _, hasAPIKey := extractExplicitAPIKey(r); hasAPIKey {
+			writeError(w, http.StatusForbidden, "API_TOKEN 校验失败")
+			return
+		}
+		writeError(w, http.StatusForbidden, "resource token not found")
+	})
 }
 
 // authenticateLoggingSuperuser 对齐 V2 `_verify_log_resource_superuser`：
@@ -222,14 +409,11 @@ func (d Dependencies) authenticateLoggingSuperuser(next http.Handler) http.Handl
 	})
 }
 
-// requireAPIToken 复刻 V2 `verify_apitoken`：`?token=` 必须等于配置的 API_TOKEN。
+// requireAPIToken 复刻 V2 `verify_apitoken`：支持 `?token=`、`?apikey=`、`X-API-KEY` 请求头与 `Authorization` 头。
 // 没有配置 API_TOKEN 时一律拒绝——V2 用空串比较同样匹配不到任何令牌。
 func (d Dependencies) requireAPIToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		expected := strings.TrimSpace(d.Config.APIToken)
-		provided := strings.TrimSpace(r.URL.Query().Get("token"))
-		if expected == "" || provided == "" ||
-			subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+		if !d.matchesAPIToken(extractRequestAPIToken(r)) {
 			writeError(w, http.StatusForbidden, "API_TOKEN 校验失败")
 			return
 		}
@@ -237,14 +421,11 @@ func (d Dependencies) requireAPIToken(next http.Handler) http.Handler {
 	})
 }
 
-// requireAPITokenOrBearer 同时接受外部媒体服务器常用的 `?token=API_TOKEN`
+// requireAPITokenOrBearer 同时接受外部媒体服务器常用的 `?token=` / `?apikey=` / `X-API-KEY`
 // 与已登录用户的 `Authorization: Bearer <jwt>`。
 func (d Dependencies) requireAPITokenOrBearer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		expected := strings.TrimSpace(d.Config.APIToken)
-		provided := strings.TrimSpace(r.URL.Query().Get("token"))
-		if expected != "" && provided != "" &&
-			subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) == 1 {
+		if d.matchesAPIToken(extractRequestAPIToken(r)) {
 			next.ServeHTTP(w, r)
 			return
 		}

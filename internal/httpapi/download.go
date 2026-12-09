@@ -646,7 +646,7 @@ func (d Dependencies) submitDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	siteID, locator, err := parseDownloadEnclosure(request.TorrentIn.Enclosure)
+	siteID, locator, err := parseDownloadEnclosure(normalizeSameHostEnclosure(r, request.TorrentIn.Enclosure))
 	if err != nil || request.TorrentIn.Site <= 0 || request.TorrentIn.Site != siteID {
 		writeDownloadFailure(w, "下载来源无效")
 		return
@@ -954,6 +954,31 @@ func decodeDownloadRequest(r *http.Request, maxBytes int64) (downloadRequest, er
 		return downloadRequest{}, errors.New("下载请求包含多个 JSON 值")
 	}
 	return request, nil
+}
+
+func normalizeSameHostEnclosure(r *http.Request, value string) string {
+	trimmed := strings.TrimSpace(value)
+	if !strings.HasPrefix(trimmed, "http://") && !strings.HasPrefix(trimmed, "https://") {
+		return value
+	}
+	if r == nil {
+		return value
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Host == "" {
+		return value
+	}
+	reqHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if idx := strings.Index(reqHost, ","); idx >= 0 {
+		reqHost = strings.TrimSpace(reqHost[:idx])
+	}
+	if reqHost == "" {
+		reqHost = strings.TrimSpace(r.Host)
+	}
+	if reqHost == "" || !strings.EqualFold(parsed.Host, reqHost) {
+		return value
+	}
+	return parsed.EscapedPath()
 }
 
 func parseDownloadEnclosure(value string) (int, string, error) {

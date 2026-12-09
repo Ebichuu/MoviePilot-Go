@@ -328,7 +328,7 @@ func (r *Registry) Remotes() []PluginRemote {
 	remotes := make([]PluginRemote, 0)
 	for _, id := range r.order {
 		rec := r.records[id]
-		if rec == nil || !rec.installed || !rec.enabled {
+		if rec == nil || !rec.installed {
 			continue
 		}
 		if !strings.EqualFold(strings.TrimSpace(rec.manifest.RenderMode), "vue") {
@@ -950,7 +950,7 @@ func (r *Registry) InvokeAPI(
 		r.mu.RUnlock()
 		return APIResponse{}, fmt.Errorf("%w: %s", ErrPluginNotInstalled, pluginID)
 	}
-	if !rec.enabled {
+	if !rec.enabled && !strings.EqualFold(strings.TrimSpace(rec.manifest.RenderMode), "vue") {
 		r.mu.RUnlock()
 		return APIResponse{}, fmt.Errorf("%w: %s", ErrPluginDisabled, pluginID)
 	}

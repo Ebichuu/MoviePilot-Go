@@ -56,7 +56,8 @@ func (a *MTorrentAdapter) FetchSiteUserData(ctx context.Context) (SiteUserData, 
 	if err != nil {
 		return result, err
 	}
-	for pageNumber := 1; ; pageNumber++ {
+	const maxMTorrentSeedingPages = 500
+	for pageNumber := 1; pageNumber <= maxMTorrentSeedingPages; pageNumber++ {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
@@ -97,7 +98,17 @@ func (a *MTorrentAdapter) FetchSiteUserData(ctx context.Context) (SiteUserData, 
 				continue
 			}
 			size := userDataInt64(torrent["size"])
-			seeders := userDataInt64(torrent["source"])
+			if size == 0 {
+				size = userDataInt64(item["size"])
+			}
+			var seeders int64
+			if status, statusOK := torrent["status"].(map[string]any); statusOK && status["seeders"] != nil {
+				seeders = userDataInt64(status["seeders"])
+			} else if torrent["seeders"] != nil {
+				seeders = userDataInt64(torrent["seeders"])
+			} else {
+				seeders = userDataInt64(torrent["source"])
+			}
 			result.Seeding++
 			result.SeedingSize += size
 			result.SeedingInfo = append(result.SeedingInfo, []int64{seeders, size})
@@ -117,11 +128,26 @@ func (a *MTorrentAdapter) FetchSiteUserData(ctx context.Context) (SiteUserData, 
 			return result, nil
 		}
 		trackerData, _ := tracker["data"].(map[string]any)
+		if result.Leeching == 0 && trackerData != nil && trackerData["leecher"] != nil {
+			result.Leeching = userDataInt64(trackerData["leecher"])
+		}
 		total := userDataInt64(trackerData["seeder"])
+		if len(items) == 0 {
+			if result.Seeding == 0 && total > 0 {
+				result.Seeding = total
+			}
+			if result.SeedingSize == 0 && trackerData != nil {
+				if sz := userDataInt64(trackerData["seedSize"]); sz > 0 {
+					result.SeedingSize = sz
+				}
+			}
+			return result, nil
+		}
 		if total == 0 || result.Seeding >= total {
 			return result, nil
 		}
 	}
+	return result, nil
 }
 
 func (a *MTorrentAdapter) fetchMTorrentUserDataMessages(ctx context.Context, result *SiteUserData) error {

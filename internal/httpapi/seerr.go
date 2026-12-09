@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -152,24 +151,12 @@ func (d Dependencies) seerrSubscribe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d Dependencies) authorizeSeerr(r *http.Request) bool {
-	// 1. 兼容 V2 Overseerr/Jellyseerr：Authorization 头直接放 API_TOKEN，或 Bearer <API_TOKEN>，或 ?token=。
-	expected := strings.TrimSpace(d.Config.APIToken)
-	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
-	if expected != "" {
-		candidates := []string{
-			authHeader,
-			strings.TrimSpace(r.URL.Query().Get("token")),
-		}
-		if strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
-			candidates = append(candidates, strings.TrimSpace(authHeader[7:]))
-		}
-		for _, candidate := range candidates {
-			if candidate != "" && subtle.ConstantTimeCompare([]byte(candidate), []byte(expected)) == 1 {
-				return true
-			}
-		}
+	// 1. 兼容 V2 Overseerr/Jellyseerr：Authorization 头直接放 API_TOKEN，或 Bearer <API_TOKEN>，或 X-API-KEY / ?token= / ?apikey=。
+	if d.matchesAPIToken(extractRequestAPIToken(r)) {
+		return true
 	}
 	// 2. 也支持已登录用户的 Bearer JWT。
+	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 	if d.Auth != nil && strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
 		token := strings.TrimSpace(authHeader[7:])
 		if _, err := d.Auth.VerifyAccessToken(token); err == nil {

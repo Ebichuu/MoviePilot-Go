@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -11,12 +12,14 @@ import (
 )
 
 const (
-	queueSiteUserDataRefresh      = "site_userdata_refresh"
-	siteUserDataRefreshKind       = "site_userdata_refresh"
-	siteUserDataRefreshPeriodicID = "site-userdata-refresh-v1"
-	siteUserDataRefreshKey        = "all"
-	siteUserDataRefreshInterval   = 24 * time.Hour
-	siteUserDataRefreshTimeout    = 30 * time.Minute
+	queueSiteUserDataRefresh        = "site_userdata_refresh"
+	siteUserDataRefreshKind         = "site_userdata_refresh"
+	siteUserDataRefreshPeriodicID   = "site-userdata-refresh-v1"
+	siteUserDataRefreshKey          = "all"
+	siteUserDataRefreshInterval     = 6 * time.Hour
+	siteUserDataRefreshMinInterval  = time.Hour
+	siteUserDataRefreshTimeout      = 30 * time.Minute
+	DefaultSiteUserDataRefreshHours = 6
 )
 
 var (
@@ -126,6 +129,62 @@ func siteUserDataRefreshPeriodicArgs() (river.JobArgs, *river.InsertOpts) {
 	args := SiteUserDataRefreshArgs{Key: siteUserDataRefreshKey}
 	opts := args.InsertOpts()
 	return args, &opts
+}
+
+func normalizeSiteUserDataRefreshInterval(configured time.Duration) time.Duration {
+	if configured <= 0 {
+		return siteUserDataRefreshInterval
+	}
+	if configured < siteUserDataRefreshMinInterval {
+		return siteUserDataRefreshMinInterval
+	}
+	return configured
+}
+
+func siteUserDataRefreshRuntimePeriodicJob(interval time.Duration) *river.PeriodicJob {
+	return river.NewPeriodicJob(
+		river.PeriodicInterval(normalizeSiteUserDataRefreshInterval(interval)),
+		siteUserDataRefreshPeriodicArgs,
+		&river.PeriodicJobOpts{RunOnStart: false},
+	)
+}
+
+// SetSiteUserDataRefreshInterval 热更新站点用户数据刷新周期任务间隔，对齐 V2 `SITEDATA_REFRESH_INTERVAL`。
+func (m *Manager) SetSiteUserDataRefreshInterval(interval time.Duration) error {
+	if m == nil || !m.siteUserDataRefreshEnabled || m.siteUserDataPeriodicJobs == nil {
+		return ErrSiteUserDataRefreshUnavailable
+	}
+	normalized := normalizeSiteUserDataRefreshInterval(interval)
+	m.siteUserDataPeriodicMu.Lock()
+	defer m.siteUserDataPeriodicMu.Unlock()
+	if m.siteUserDataPeriodicRegistered && m.siteUserDataPeriodicInterval == normalized {
+		return nil
+	}
+	newHandle, err := m.siteUserDataPeriodicJobs.AddSafely(siteUserDataRefreshRuntimePeriodicJob(normalized))
+	if err != nil {
+		return fmt.Errorf("更新站点用户数据刷新周期任务: %w", err)
+	}
+	if m.siteUserDataPeriodicRegistered {
+		m.siteUserDataPeriodicJobs.Remove(m.siteUserDataPeriodicHandle)
+	}
+	m.siteUserDataPeriodicHandle = newHandle
+	m.siteUserDataPeriodicRegistered = true
+	m.siteUserDataPeriodicInterval = normalized
+	return nil
+}
+
+// SiteUserDataRefreshInterval 返回当前生效的站点用户数据刷新周期。
+func (m *Manager) SiteUserDataRefreshInterval() time.Duration {
+	if m == nil {
+		return siteUserDataRefreshInterval
+	}
+	m.siteUserDataPeriodicMu.Lock()
+	interval := m.siteUserDataPeriodicInterval
+	m.siteUserDataPeriodicMu.Unlock()
+	if interval <= 0 {
+		return siteUserDataRefreshInterval
+	}
+	return interval
 }
 
 // EnqueueSiteUserDataRefresh 触发一次即时的批量刷新。

@@ -149,6 +149,7 @@ func (d Dependencies) syncSystemEnvRuntime(
 	snap := d.EnvironmentSettings.Snapshot()
 	if settingStore := d.userConfigStore(); settingStore != nil {
 		for _, key := range []string{
+			"API_TOKEN",
 			"TMDB_API_KEY",
 			"TMDB_API_DOMAIN",
 			"TMDB_LOCALE",

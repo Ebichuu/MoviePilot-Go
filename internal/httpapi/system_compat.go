@@ -190,9 +190,21 @@ func (d Dependencies) normalizeLoadedSettingValue(key string, value any, found b
 			return out
 		}
 		return value
-	case "SearchFilterRuleGroups", "SubscribeFilterRuleGroups", "BestVersionFilterRuleGroups":
+	case "SearchFilterRuleGroups",
+		"SubscribeFilterRuleGroups",
+		"BestVersionFilterRuleGroups",
+		"UserFilterRuleGroups",
+		"CustomFilterRules",
+		"RssSites",
+		"IndexerSites",
+		"Directories",
+		"CustomIdentifiers",
+		"CustomReleaseGroups",
+		"Customization",
+		"TransferExcludeWords",
+		"EpisodeFormatRuleTable":
 		if !found || value == nil {
-			return []string{}
+			return []any{}
 		}
 		return value
 	case "NotificationSwitchs":

@@ -381,10 +381,19 @@ func siteView(site database.Site) map[string]any {
 		publicConfig[key] = value
 	}
 	ua, _ := configValue(site.Config, "ua")
+	if uaStr, ok := ua.(string); !ok || strings.TrimSpace(uaStr) == "" {
+		if legacyUA := configString(site.Config, "user_agent"); legacyUA != "" {
+			ua = legacyUA
+		}
+	}
+	pri := configInt(site.Config, "pri", 1)
+	if pri <= 0 {
+		pri = 1
+	}
 	return map[string]any{
 		"id": site.ID, "name": site.Name, "url": site.URL, "domain": domain,
 		"adapter": site.Adapter, "parser": site.Adapter, "enabled": site.Enabled, "is_active": site.Enabled,
-		"pri": configInt(site.Config, "pri", 0), "rss": configOrNil(site.Config, "rss"),
+		"pri": pri, "rss": configOrNil(site.Config, "rss"),
 		"cookie": nil, "ua": ua, "apikey": nil, "token": nil,
 		"proxy": configInt(site.Config, "proxy", 0), "filter": configOrNil(site.Config, "filter"),
 		"render": configInt(site.Config, "render", 0), "public": configInt(site.Config, "public", 0),
@@ -402,6 +411,13 @@ func applySiteConfigFields(config map[string]any, input siteRequest) {
 	}
 	applySiteString(config, "rss", input.RSS)
 	applySiteString(config, "ua", input.UA)
+	if input.UA != nil {
+		if *input.UA == "" {
+			deleteSiteConfigKey(config, "user_agent")
+		} else if _, hasLegacy := configValue(config, "user_agent"); hasLegacy {
+			applySiteString(config, "user_agent", input.UA)
+		}
+	}
 	applySiteString(config, "cookie", input.Cookie)
 	applySiteString(config, "apikey", input.APIKey)
 	applySiteString(config, "token", input.Token)

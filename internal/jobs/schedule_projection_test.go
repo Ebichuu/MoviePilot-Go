@@ -55,4 +55,33 @@ func TestScheduledJobsProjection(t *testing.T) {
 	if emby.Interval != 2*time.Hour {
 		t.Fatalf("emby interval = %v, want 2h", emby.Interval)
 	}
+
+	siteRefresh, ok := byID["site_refresh"]
+	if !ok || siteRefresh.Interval != 6*time.Hour {
+		t.Fatalf("default site_refresh = %+v, want 6h interval", siteRefresh)
+	}
+}
+
+func TestSetSiteUserDataRefreshIntervalHotUpdate(t *testing.T) {
+	t.Parallel()
+
+	bundle := newFakePeriodicJobBundle(11)
+	manager := &Manager{
+		siteUserDataRefreshEnabled:     true,
+		siteUserDataPeriodicJobs:       bundle,
+		siteUserDataPeriodicHandle:     11,
+		siteUserDataPeriodicRegistered: true,
+		siteUserDataPeriodicInterval:   6 * time.Hour,
+	}
+
+	if err := manager.SetSiteUserDataRefreshInterval(12 * time.Hour); err != nil {
+		t.Fatalf("SetSiteUserDataRefreshInterval() error = %v", err)
+	}
+	if got := manager.SiteUserDataRefreshInterval(); got != 12*time.Hour {
+		t.Fatalf("SiteUserDataRefreshInterval() = %v, want 12h", got)
+	}
+	active, removed := bundle.snapshot()
+	if len(removed) != 1 || removed[0] != 11 || len(active) != 1 {
+		t.Fatalf("bundle active=%v removed=%v", active, removed)
+	}
 }

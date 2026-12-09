@@ -76,3 +76,35 @@ func TestListCompletedSubscriptionsByTypeRejectsInvalidPaging(t *testing.T) {
 		})
 	}
 }
+
+func TestActiveSubscriptionV2PopulatesCompletedEpisode(t *testing.T) {
+	created := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	activeTV := Subscription{
+		ID:        17,
+		Username:  "admin",
+		Name:      "此刻的生活",
+		MediaType: "电视剧",
+		V2State:   "R",
+		CreatedAt: created,
+		UpdatedAt: created,
+		Config: map[string]any{
+			"total_episode": 30,
+			"start_episode": 15,
+			"lack_episode":  15,
+			"note":          []any{15},
+		},
+	}.V2()
+	if got := activeTV["completed_episode"]; got != 15 {
+		t.Fatalf("active TV V2 completed_episode = %#v, want 15", got)
+	}
+
+	emptyTV := Subscription{
+		ID:        18,
+		MediaType: "电视剧",
+		CreatedAt: created,
+		UpdatedAt: created,
+	}.V2()
+	if got := emptyTV["completed_episode"]; got != nil {
+		t.Fatalf("zero-total TV V2 completed_episode = %#v, want nil", got)
+	}
+}

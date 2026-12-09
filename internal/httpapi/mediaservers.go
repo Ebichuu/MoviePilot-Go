@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -56,6 +58,7 @@ type MediaServerLibrary struct {
 	Path       []string `json:"path,omitempty"`
 	Image      string   `json:"image,omitempty"`
 	Link       string   `json:"link,omitempty"`
+	ItemCount  *int     `json:"item_count,omitempty"`
 }
 
 type MediaServerPlayItem struct {
@@ -380,6 +383,10 @@ func (d Dependencies) mediaServerLatest(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadGateway, "媒体服务器请求失败")
 		return
 	}
+	for i := range result {
+		result[i].Link = rewriteContainerBrowserURL(result[i].Link, r)
+		result[i].URL = rewriteContainerBrowserURL(result[i].URL, r)
+	}
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -395,6 +402,10 @@ func (d Dependencies) mediaServerPlaying(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "媒体服务器请求失败")
 		return
+	}
+	for i := range result {
+		result[i].Link = rewriteContainerBrowserURL(result[i].Link, r)
+		result[i].URL = rewriteContainerBrowserURL(result[i].URL, r)
 	}
 	writeJSON(w, http.StatusOK, result)
 }
@@ -417,7 +428,56 @@ func (d Dependencies) mediaServerLibrary(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadGateway, "媒体服务器请求失败")
 		return
 	}
+	if d.Store != nil {
+		for i := range result {
+			if result[i].ItemCount != nil {
+				continue
+			}
+			locs := make([]string, 0, len(result[i].Locations)+len(result[i].Path))
+			locs = append(locs, result[i].Locations...)
+			locs = append(locs, result[i].Path...)
+			if count, ok := d.Store.CountMediaServerLibraryItems(ctx, result[i].Server, result[i].ID, result[i].ItemID, locs); ok {
+				result[i].ItemCount = &count
+			}
+		}
+	}
+	for i := range result {
+		result[i].Link = rewriteContainerBrowserURL(result[i].Link, r)
+	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+// rewriteContainerBrowserURL 在未显式配置外部 play_host 时，把形如 `http://emby:8096/...`
+// 的单标签 Docker 容器服务名替换为当前浏览器访问 MoviePilot 的宿主主机名（如 `localhost:8096`
+// 或局域网 IP `:8096`），确保前端 `window.open` 能在浏览器侧正常跳转。
+func rewriteContainerBrowserURL(rawURL string, r *http.Request) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" || r == nil {
+		return rawURL
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || (!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https")) {
+		return rawURL
+	}
+	port := parsed.Port()
+	targetHost := parsed.Hostname()
+	if port == "" || targetHost == "" || strings.EqualFold(targetHost, "localhost") ||
+		strings.Contains(targetHost, ".") || net.ParseIP(targetHost) != nil {
+		return rawURL
+	}
+	reqHost := strings.TrimSpace(r.Host)
+	if reqHost == "" {
+		return rawURL
+	}
+	if h, _, splitErr := net.SplitHostPort(reqHost); splitErr == nil {
+		reqHost = h
+	}
+	reqHost = strings.Trim(reqHost, "[]")
+	if reqHost == "" || strings.EqualFold(reqHost, "example.com") {
+		return rawURL
+	}
+	parsed.Host = net.JoinHostPort(reqHost, port)
+	return parsed.String()
 }
 
 func mediaServerCount(r *http.Request, fallback, max int) int {

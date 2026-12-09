@@ -84,7 +84,7 @@ func (m *Manager) ScheduledJobs(now time.Time) []ScheduledJob {
 		add("notification_sweep", "通知漏投恢复", "系统", notificationSweepInterval)
 	}
 	if m.siteUserDataRefreshEnabled {
-		add("site_refresh", "站点数据刷新", "系统", siteUserDataRefreshInterval)
+		add("site_refresh", "站点数据刷新", "系统", m.SiteUserDataRefreshInterval())
 	}
 	if m.siteSigninSweepEnabled {
 		m.siteSigninPeriodicMu.Lock()

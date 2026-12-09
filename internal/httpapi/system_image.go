@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -59,12 +60,15 @@ func (d Dependencies) serveProxiedImage(w http.ResponseWriter, r *http.Request, 
 	}
 
 	host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+	isConfiguredMediaServer := d.isConfiguredMediaServerImageURL(r.Context(), parsed)
 	proxyHost := d.effectiveProxyHost(r.Context())
-	useOutboundProxy := proxyHost != "" && (explicitProxy || shouldProxyMediaImageHost(host)) && !isDomesticDirectImageHost(host)
+	useOutboundProxy := !isConfiguredMediaServer && proxyHost != "" && (explicitProxy || shouldProxyMediaImageHost(host)) && !isDomesticDirectImageHost(host)
 
 	// 当走外部代理访问已知公共媒体图床（如 image.tmdb.org）时，交由代理远端解析 DNS，
-	// 避免宿主本地 DNS 污染（返回 127.0.0.1 / 0.0.0.0 / 解析失败）误触发 403；其余域名与所有字面量 IP 仍强制执行公网校验。
-	if !(useOutboundProxy && isTrustedMediaImageDomain(host)) {
+	// 避免宿主本地 DNS 污染（返回 127.0.0.1 / 0.0.0.0 / 解析失败）误触发 403；
+	// 已启用并由管理员显式配置的媒体服务器（如内网 Emby/Jellyfin/Plex）按精确协议与主机端口白名单放行；
+	// 其余域名与所有字面量 IP 仍强制执行公网校验。
+	if !isConfiguredMediaServer && !(useOutboundProxy && isTrustedMediaImageDomain(host)) {
 		if err := ensurePublicImageHost(host); err != nil {
 			writeError(w, http.StatusForbidden, "图片地址不允许访问")
 			return
@@ -88,6 +92,18 @@ func (d Dependencies) serveProxiedImage(w http.ResponseWriter, r *http.Request, 
 	}
 
 	content, contentType, err := d.fetchImageWithProxy(r, rawURL, useOutboundProxy)
+	if err != nil && isConfiguredMediaServer {
+		if fallbackURL := d.fallbackMediaServerPosterURL(r.Context(), parsed); fallbackURL != "" {
+			fbURL := rewriteTMDBImageHost(fallbackURL, d.effectiveTMDBImageDomain(r.Context()))
+			if fbParsed, fbErr := url.Parse(fbURL); fbErr == nil && fbParsed.Host != "" {
+				fbHost := strings.ToLower(strings.TrimSpace(fbParsed.Hostname()))
+				fbUseProxy := proxyHost != "" && shouldProxyMediaImageHost(fbHost) && !isDomesticDirectImageHost(fbHost)
+				if (fbUseProxy && isTrustedMediaImageDomain(fbHost)) || ensurePublicImageHost(fbHost) == nil {
+					content, contentType, err = d.fetchImageWithProxy(r, fbURL, fbUseProxy)
+				}
+			}
+		}
+	}
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "图片下载失败")
 		return
@@ -273,4 +289,56 @@ func (d Dependencies) imageCachePath(rawURL string) (string, bool) {
 	sum := sha256.Sum256([]byte(rawURL))
 	name := hex.EncodeToString(sum[:]) + ".img"
 	return filepath.Join(dir, "cache", "images", name), true
+}
+
+func (d Dependencies) isConfiguredMediaServerImageURL(ctx context.Context, target *url.URL) bool {
+	if target == nil || target.Host == "" {
+		return false
+	}
+	store, err := d.mediaServerSettingStore()
+	if err != nil || store == nil {
+		return false
+	}
+	snapshot, ok, err := store.LoadMediaServers(ctx)
+	if err != nil || !ok {
+		return false
+	}
+	for _, srv := range snapshot.Servers {
+		if !srv.Enabled {
+			continue
+		}
+		for _, candidate := range []string{srv.Config.Host, srv.Config.PlayHost} {
+			raw := strings.TrimSpace(candidate)
+			if raw == "" {
+				continue
+			}
+			if !strings.Contains(raw, "://") {
+				raw = "http://" + raw
+			}
+			srvURL, parseErr := url.Parse(raw)
+			if parseErr != nil || srvURL.Host == "" {
+				continue
+			}
+			if strings.EqualFold(srvURL.Scheme, target.Scheme) && strings.EqualFold(srvURL.Host, target.Host) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (d Dependencies) fallbackMediaServerPosterURL(ctx context.Context, target *url.URL) string {
+	if d.Store == nil || target == nil {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(target.Path, "/"), "/")
+	for i := 0; i+2 < len(parts); i++ {
+		if strings.EqualFold(parts[i], "Items") && strings.EqualFold(parts[i+2], "Images") {
+			itemID := strings.TrimSpace(parts[i+1])
+			if itemID != "" {
+				return d.Store.MediaServerPosterFallback(ctx, itemID)
+			}
+		}
+	}
+	return ""
 }

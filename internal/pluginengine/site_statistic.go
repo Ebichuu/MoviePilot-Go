@@ -290,20 +290,24 @@ func buildSiteStatisticElements(summary SiteStatisticSummary, dashboard string) 
 
 		for _, row := range summary.Sites {
 			if row.HasUploadDelta && row.TodayUploadDelta > 0 {
-				label := row.Name
-				if row.UploadApproximate {
-					label = "≈ " + label
+				if gb := bytesToGB2(row.TodayUploadDelta); gb > 0 {
+					label := row.Name
+					if row.UploadApproximate {
+						label = "≈ " + label
+					}
+					uploadSites = append(uploadSites, label)
+					uploadDatas = append(uploadDatas, gb)
 				}
-				uploadSites = append(uploadSites, label)
-				uploadDatas = append(uploadDatas, bytesToGB1(row.TodayUploadDelta))
 			}
 			if row.HasDownloadDelta && row.TodayDownloadDelta > 0 {
-				label := row.Name
-				if row.DownloadApproximate {
-					label = "≈ " + label
+				if gb := bytesToGB2(row.TodayDownloadDelta); gb > 0 {
+					label := row.Name
+					if row.DownloadApproximate {
+						label = "≈ " + label
+					}
+					downloadSites = append(downloadSites, label)
+					downloadDatas = append(downloadDatas, gb)
 				}
-				downloadSites = append(downloadSites, label)
-				downloadDatas = append(downloadDatas, bytesToGB1(row.TodayDownloadDelta))
 			}
 		}
 
@@ -612,11 +616,11 @@ func formatCommaString(digits string) string {
 	return b.String()
 }
 
-func bytesToGB1(b float64) float64 {
+func bytesToGB2(b float64) float64 {
 	if b <= 0 {
 		return 0
 	}
-	return math.Round(b/(1024*1024*1024)*10) / 10
+	return math.Round(b/(1024*1024*1024)*100) / 100
 }
 
 func round2(v float64) float64 {

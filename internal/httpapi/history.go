@@ -140,7 +140,7 @@ func (d Dependencies) transferHistory(w http.ResponseWriter, r *http.Request) {
 		items := make([]transferHistoryItem, 0, len(entries))
 		for index, entry := range entries {
 			id := transferHistoryStableID(entry, (page-1)*count+index+1)
-			item := newTransferHistoryItem(entry, id)
+			item := newTransferHistoryItemInLocation(entry, id, d.Config.Location)
 			d.enrichTransferHistoryItem(r.Context(), entry, &item)
 			items = append(items, item)
 		}
@@ -161,7 +161,7 @@ func (d Dependencies) transferHistory(w http.ResponseWriter, r *http.Request) {
 	visible := make([]transferHistoryItem, 0, len(entries))
 	for index, entry := range entries {
 		id := transferHistoryStableID(entry, index+1)
-		item := newTransferHistoryItem(entry, id)
+		item := newTransferHistoryItemInLocation(entry, id, d.Config.Location)
 		d.enrichTransferHistoryItem(r.Context(), entry, &item)
 		if isTransferEntryHidden(entry, item, hidden) {
 			continue
@@ -237,6 +237,10 @@ func (d Dependencies) loadTransferHistoryHidden(ctx context.Context) persistedTr
 }
 
 func newTransferHistoryItem(entry database.TransferHistoryEntry, id int) transferHistoryItem {
+	return newTransferHistoryItemInLocation(entry, id, nil)
+}
+
+func newTransferHistoryItemInLocation(entry database.TransferHistoryEntry, id int, loc *time.Location) transferHistoryItem {
 	rawTitle := strings.TrimSpace(entry.TitleYear)
 	mediaType := normalizeV2MediaTypeLabel(entry.MediaType)
 	if entry.Failed && rawTitle == entry.SourcePath && entry.SourcePath != "" {
@@ -280,6 +284,9 @@ func newTransferHistoryItem(entry database.TransferHistoryEntry, id int) transfe
 		}
 	}
 	title, year := splitTitleYear(rawTitle)
+	if year == "" {
+		year = inferTransferHistoryYear(entry)
+	}
 
 	var totalSize int64
 	for _, fact := range entry.FileFacts {
@@ -290,6 +297,10 @@ func newTransferHistoryItem(entry database.TransferHistoryEntry, id int) transfe
 	srcStorage, srcClean := splitTransferStorageAndPath(entry.SourcePath)
 	destStorage, destClean := splitTransferStorageAndPath(entry.TargetPath)
 
+	createdAt := entry.CreatedAt
+	if loc != nil && !createdAt.IsZero() {
+		createdAt = createdAt.In(loc)
+	}
 	item := transferHistoryItem{
 		ID:           id,
 		Src:          nullableNonEmptyString(entry.SourcePath),
@@ -310,7 +321,7 @@ func newTransferHistoryItem(entry database.TransferHistoryEntry, id int) transfe
 		Image:        entry.PosterURL,
 		Status:       !entry.Failed,
 		ErrMsg:       nullableNonEmptyString(entry.ErrMsg),
-		Date:         entry.CreatedAt.Format("2006-01-02 15:04:05"),
+		Date:         createdAt.Format("2006-01-02 15:04:05"),
 		Username:     entry.Username,
 	}
 	if entry.MediaSource == "themoviedb" {
@@ -419,6 +430,33 @@ func splitTitleYear(value string) (string, string) {
 		return value, ""
 	}
 	return strings.TrimSpace(value[:open]), year
+}
+
+func inferTransferHistoryYear(entry database.TransferHistoryEntry) string {
+	for _, rawPath := range []string{entry.TargetPath, entry.SourcePath} {
+		_, cleanPath := splitTransferStorageAndPath(rawPath)
+		slashed := strings.Trim(strings.ReplaceAll(cleanPath, `\`, "/"), "/")
+		if slashed == "" {
+			continue
+		}
+		segments := strings.Split(slashed, "/")
+		for i := len(segments) - 1; i >= 0; i-- {
+			seg := strings.TrimSpace(segments[i])
+			if seg == "" || seg == "." {
+				continue
+			}
+			if _, y := splitTitleYear(seg); len(y) == 4 {
+				return y
+			}
+			parsed := media.Parse(seg, media.Options{})
+			if y := strings.TrimSpace(parsed.Year); len(y) == 4 {
+				if _, err := strconv.Atoi(y); err == nil {
+					return y
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func transferHistorySeasons(entry database.TransferHistoryEntry) string {

@@ -981,7 +981,9 @@ func (d Dependencies) subscribeFileList(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusOK, []any{})
 		return
 	}
-	files, listErr := d.Store.ListSubscriptionDownloadFiles(r.Context(), subscribeID)
+	files, libFiles, listErr := d.Store.ListSubscriptionResolvedFiles(
+		r.Context(), subscribeID, matched.MediaSource, matched.MediaID, matched.Name,
+	)
 	if listErr != nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "读取订阅文件失败：" + listErr.Error()})
 		return
@@ -990,6 +992,10 @@ func (d Dependencies) subscribeFileList(w http.ResponseWriter, r *http.Request) 
 	subType, _ := subView["type"].(string)
 	subDesc, _ := subView["description"].(string)
 	subBackdrop, _ := subView["backdrop"].(string)
+	subSeason := 0
+	if matched.Season != nil && *matched.Season > 0 {
+		subSeason = *matched.Season
+	}
 
 	type episodeBucket struct {
 		title       string
@@ -1048,8 +1054,8 @@ func (d Dependencies) subscribeFileList(w http.ResponseWriter, r *http.Request) 
 			"file_path":     file.Path,
 			"torrent_title": baseName,
 			"hash":          file.TorrentHash,
-			"downloader":    "",
-			"site_name":     "",
+			"downloader":    file.Downloader,
+			"site_name":     file.SiteName,
 			"size":          file.SizeBytes,
 			"selected":      file.Selected,
 			"state":         file.IntentState,
@@ -1060,6 +1066,9 @@ func (d Dependencies) subscribeFileList(w http.ResponseWriter, r *http.Request) 
 			continue
 		}
 		parsed := media.Parse(baseName, media.Options{})
+		if subSeason > 0 && parsed.BeginSeason > 0 && parsed.BeginSeason != subSeason {
+			continue
+		}
 		if parsed.BeginEpisode > 0 {
 			endEp := parsed.EndEpisode
 			if endEp < parsed.BeginEpisode || endEp-parsed.BeginEpisode > 100 {
@@ -1072,6 +1081,42 @@ func (d Dependencies) subscribeFileList(w http.ResponseWriter, r *http.Request) 
 		} else {
 			b := ensureBucket(1)
 			b.download = append(b.download, dlEntry)
+		}
+	}
+
+	for _, lib := range libFiles {
+		baseName := filepath.Base(strings.ReplaceAll(lib.FilePath, "\\", "/"))
+		if baseName == "." || baseName == "/" {
+			baseName = lib.FilePath
+		}
+		libEntry := map[string]any{
+			"file_path":   lib.FilePath,
+			"storage":     lib.Storage,
+			"server":      lib.Server,
+			"itemid":      lib.ItemID,
+			"server_type": lib.ServerType,
+		}
+		if subType == "电影" {
+			b := ensureBucket(1)
+			b.library = append(b.library, libEntry)
+			continue
+		}
+		parsed := media.Parse(baseName, media.Options{})
+		if subSeason > 0 && parsed.BeginSeason > 0 && parsed.BeginSeason != subSeason {
+			continue
+		}
+		if parsed.BeginEpisode > 0 {
+			endEp := parsed.EndEpisode
+			if endEp < parsed.BeginEpisode || endEp-parsed.BeginEpisode > 100 {
+				endEp = parsed.BeginEpisode
+			}
+			for ep := parsed.BeginEpisode; ep <= endEp; ep++ {
+				b := ensureBucket(ep)
+				b.library = append(b.library, libEntry)
+			}
+		} else {
+			b := ensureBucket(1)
+			b.library = append(b.library, libEntry)
 		}
 	}
 

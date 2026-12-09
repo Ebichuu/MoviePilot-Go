@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/mediaserver"
 )
@@ -59,4 +60,29 @@ func (s *Store) DashboardMediaCounts(ctx context.Context) (DashboardMediaCounts,
 		return DashboardMediaCounts{}, err
 	}
 	return counts, nil
+}
+
+// DashboardMonthlySnapshotCounts 按指定自然月起点与 `file_facts` 精确统计本月新增电影数、剧集部数与总集数。
+func (s *Store) DashboardMonthlySnapshotCounts(ctx context.Context, monthStart time.Time) (movieMonth, tvSeriesMonth, episodeMonth int64, err error) {
+	if s == nil || s.db == nil || s.db.Pool == nil {
+		return 0, 0, 0, errors.New("仪表盘统计不可用")
+	}
+	if ctx == nil {
+		return 0, 0, 0, errors.New("仪表盘统计不可用")
+	}
+	err = s.db.Pool.QueryRow(ctx, `
+		SELECT
+			count(*) FILTER (WHERE media_type IN ('电影', 'movie')),
+			count(DISTINCT COALESCE(NULLIF(trim(title_year), ''), batch_id::text)) FILTER (WHERE media_type IN ('电视剧', 'tv')),
+			COALESCE(sum(CASE WHEN media_type IN ('电视剧', 'tv') THEN (
+				SELECT COALESCE(sum(GREATEST(
+					CASE WHEN jsonb_typeof(elem->'episodes') = 'array' THEN jsonb_array_length(elem->'episodes') ELSE 0 END,
+					1
+				)), 1)
+				FROM jsonb_array_elements(CASE WHEN jsonb_typeof(file_facts) = 'array' THEN file_facts ELSE '[]'::jsonb END) AS elem
+				WHERE elem->>'role' = 'video'
+			) ELSE 0 END), 0)
+		FROM organization_success_snapshots
+		WHERE created_at >= $1`, monthStart).Scan(&movieMonth, &tvSeriesMonth, &episodeMonth)
+	return movieMonth, tvSeriesMonth, episodeMonth, err
 }

@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -79,7 +81,35 @@ func (c *Douban) Detail(ctx context.Context, id string) (Media, error) {
 	if response.ID == "" {
 		response.ID = flexibleString(subjectID)
 	}
+	if needsDoubanCelebrities(response.Directors, response.Actors) {
+		var celebs struct {
+			Directors []doubanCelebrity `json:"directors"`
+			Actors    []doubanCelebrity `json:"actors"`
+		}
+		if err := c.get(ctx, "/"+mediaType+"/"+url.PathEscape(subjectID)+"/celebrities", nil, &celebs); err == nil {
+			if len(celebs.Directors) > 0 {
+				response.Directors = celebs.Directors
+			}
+			if len(celebs.Actors) > 0 {
+				response.Actors = celebs.Actors
+			}
+		}
+	}
 	return response.media(mediaType), nil
+}
+
+func needsDoubanCelebrities(directors, actors []doubanCelebrity) bool {
+	for _, d := range directors {
+		if strings.TrimSpace(string(d.ID)) == "" && firstNonEmpty(strings.TrimSpace(d.Name), strings.TrimSpace(d.Title)) != "" {
+			return true
+		}
+	}
+	for _, a := range actors {
+		if strings.TrimSpace(string(a.ID)) == "" && firstNonEmpty(strings.TrimSpace(a.Name), strings.TrimSpace(a.Title)) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Douban) get(ctx context.Context, path string, query url.Values, target any) error {
@@ -114,6 +144,11 @@ func (c *Douban) signature(path, timestamp string) string {
 type flexibleString string
 
 func (s *flexibleString) UnmarshalJSON(value []byte) error {
+	trimmed := strings.TrimSpace(string(value))
+	if trimmed == "" || trimmed == "null" {
+		*s = ""
+		return nil
+	}
 	var text string
 	if len(value) > 0 && value[0] == '"' {
 		if err := json.Unmarshal(value, &text); err != nil {
@@ -122,19 +157,64 @@ func (s *flexibleString) UnmarshalJSON(value []byte) error {
 		*s = flexibleString(text)
 		return nil
 	}
-	*s = flexibleString(strings.TrimSpace(string(value)))
+	*s = flexibleString(trimmed)
 	return nil
 }
 
+type doubanAvatar string
+
+func (a *doubanAvatar) UnmarshalJSON(value []byte) error {
+	trimmed := strings.TrimSpace(string(value))
+	if trimmed == "" || trimmed == "null" {
+		*a = ""
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var text string
+		if err := json.Unmarshal(value, &text); err != nil {
+			return err
+		}
+		*a = doubanAvatar(strings.TrimSpace(text))
+		return nil
+	}
+	var obj struct {
+		Normal string `json:"normal"`
+		Large  string `json:"large"`
+		Small  string `json:"small"`
+	}
+	if err := json.Unmarshal(value, &obj); err != nil {
+		*a = ""
+		return nil
+	}
+	*a = doubanAvatar(firstNonEmpty(obj.Normal, obj.Large, obj.Small))
+	return nil
+}
+
+type doubanCelebrity struct {
+	ID        flexibleString `json:"id"`
+	Name      string         `json:"name"`
+	Title     string         `json:"title"`
+	Character string         `json:"character"`
+	Roles     []string       `json:"roles"`
+	Avatar    doubanAvatar   `json:"avatar"`
+}
+
 type doubanSubject struct {
-	ID            flexibleString `json:"id"`
-	Type          string         `json:"type"`
-	Title         string         `json:"title"`
-	OriginalTitle string         `json:"original_title"`
-	Year          flexibleString `json:"year"`
-	Intro         string         `json:"intro"`
-	CoverURL      string         `json:"cover_url"`
-	AKA           []string       `json:"aka"`
+	ID            flexibleString    `json:"id"`
+	Type          string            `json:"type"`
+	Title         string            `json:"title"`
+	OriginalTitle string            `json:"original_title"`
+	Year          flexibleString    `json:"year"`
+	Intro         string            `json:"intro"`
+	CoverURL      string            `json:"cover_url"`
+	AKA           []string          `json:"aka"`
+	Genres        []string          `json:"genres"`
+	Countries     []string          `json:"countries"`
+	Pubdate       []string          `json:"pubdate"`
+	ReleaseDate   flexibleString    `json:"release_date"`
+	Durations     []string          `json:"durations"`
+	Directors     []doubanCelebrity `json:"directors"`
+	Actors        []doubanCelebrity `json:"actors"`
 	Pic           struct {
 		Large  string `json:"large"`
 		Normal string `json:"normal"`
@@ -144,22 +224,169 @@ type doubanSubject struct {
 	} `json:"cover"`
 	Rating struct {
 		Value float64 `json:"value"`
+		Count int     `json:"count"`
 	} `json:"rating"`
 	EpisodesCount int `json:"episodes_count"`
 }
 
+var (
+	doubanFullDateRe     = regexp.MustCompile(`\d{4}-\d{2}-\d{2}`)
+	doubanYearMonthRe    = regexp.MustCompile(`\d{4}-\d{2}`)
+	doubanDurationMinRe  = regexp.MustCompile(`(\d+)\s*(?:分钟|分|min|m\b)`)
+	doubanLeadingDigitRe = regexp.MustCompile(`^\d+$`)
+)
+
 func (s doubanSubject) media(mediaType string) Media {
 	year := yearFromDate(string(s.Year))
+	releaseDate := doubanExtractReleaseDate(string(s.ReleaseDate), s.Pubdate, year)
+	if year == 0 && releaseDate != "" {
+		year = yearFromDate(releaseDate)
+	}
+	runtime := doubanExtractRuntime(s.Durations)
+	var episodeRunTime []int
+	if mediaType == "tv" && runtime > 0 {
+		episodeRunTime = []int{runtime}
+	}
+	countries := cleanNonEmptyStrings(s.Countries)
+	genres := cleanNonEmptyStrings(s.Genres)
+	directors := make([]MediaPerson, 0, len(s.Directors))
+	for _, person := range s.Directors {
+		name := firstNonEmpty(strings.TrimSpace(person.Name), strings.TrimSpace(person.Title))
+		if name == "" {
+			continue
+		}
+		role := strings.TrimSpace(person.Character)
+		if role == "" && len(person.Roles) > 0 {
+			role = strings.TrimSpace(person.Roles[0])
+		}
+		if role == "" {
+			role = "导演"
+		}
+		directors = append(directors, MediaPerson{
+			Source:      "douban",
+			ID:          strings.TrimSpace(string(person.ID)),
+			Name:        name,
+			Character:   role,
+			ProfilePath: string(person.Avatar),
+		})
+	}
+	actors := make([]MediaPerson, 0, len(s.Actors))
+	for _, person := range s.Actors {
+		name := firstNonEmpty(strings.TrimSpace(person.Name), strings.TrimSpace(person.Title))
+		if name == "" {
+			continue
+		}
+		role := strings.TrimSpace(person.Character)
+		if role == "" && len(person.Roles) > 0 {
+			role = strings.TrimSpace(person.Roles[0])
+		}
+		actors = append(actors, MediaPerson{
+			Source:      "douban",
+			ID:          strings.TrimSpace(string(person.ID)),
+			Name:        name,
+			Character:   role,
+			ProfilePath: string(person.Avatar),
+		})
+	}
 	aliases := append([]string(nil), s.AKA...)
 	aliases = append(aliases, s.OriginalTitle)
 	return Media{
-		Source: "douban", ID: string(s.ID), Type: mediaType, Title: s.Title,
-		OriginalTitle: s.OriginalTitle, Year: year, Overview: s.Intro,
-		PosterURL:    firstNonEmpty(s.CoverURL, s.Pic.Large, s.Pic.Normal, s.Cover.URL),
-		VoteAverage:  s.Rating.Value,
-		Aliases:      uniqueAliases(aliases...),
-		EpisodeCount: s.EpisodesCount,
+		Source:              "douban",
+		ID:                  string(s.ID),
+		Type:                mediaType,
+		Title:               s.Title,
+		OriginalTitle:       s.OriginalTitle,
+		Year:                year,
+		ReleaseDate:         releaseDate,
+		Runtime:             runtime,
+		EpisodeRunTime:      episodeRunTime,
+		Overview:            s.Intro,
+		PosterURL:           firstNonEmpty(s.CoverURL, s.Pic.Large, s.Pic.Normal, s.Cover.URL),
+		VoteAverage:         s.Rating.Value,
+		VoteCount:           s.Rating.Count,
+		Genres:              genres,
+		OriginCountries:     countries,
+		ProductionCountries: countries,
+		Directors:           directors,
+		Actors:              actors,
+		Aliases:             uniqueAliases(aliases...),
+		EpisodeCount:        s.EpisodesCount,
 	}
+}
+
+func doubanExtractReleaseDate(releaseDate string, pubdates []string, subjectYear int) string {
+	candidates := make([]string, 0, 1+len(pubdates))
+	if trimmed := strings.TrimSpace(releaseDate); trimmed != "" {
+		candidates = append(candidates, trimmed)
+	}
+	candidates = append(candidates, pubdates...)
+	yearPrefix := ""
+	if subjectYear > 0 {
+		yearPrefix = strconv.Itoa(subjectYear) + "-"
+	}
+	var earliestAny, earliestMatchingYear string
+	for _, raw := range candidates {
+		m := doubanFullDateRe.FindString(raw)
+		if m == "" {
+			continue
+		}
+		if earliestAny == "" || m < earliestAny {
+			earliestAny = m
+		}
+		if yearPrefix != "" && strings.HasPrefix(m, yearPrefix) {
+			if earliestMatchingYear == "" || m < earliestMatchingYear {
+				earliestMatchingYear = m
+			}
+		}
+	}
+	if earliestMatchingYear != "" {
+		return earliestMatchingYear
+	}
+	if earliestAny != "" {
+		return earliestAny
+	}
+	for _, raw := range candidates {
+		if m := doubanYearMonthRe.FindString(raw); m != "" {
+			return m
+		}
+	}
+	return ""
+}
+
+func doubanExtractRuntime(durations []string) int {
+	for _, raw := range durations {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if m := doubanDurationMinRe.FindStringSubmatch(trimmed); len(m) == 2 {
+			if minutes, err := strconv.Atoi(m[1]); err == nil && minutes > 0 {
+				return minutes
+			}
+		}
+		if doubanLeadingDigitRe.MatchString(trimmed) {
+			if minutes, err := strconv.Atoi(trimmed); err == nil && minutes > 0 {
+				return minutes
+			}
+		}
+	}
+	return 0
+}
+
+func cleanNonEmptyStrings(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(values))
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func doubanMediaType(typeName, subjectType string) string {

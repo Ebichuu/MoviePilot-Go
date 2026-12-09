@@ -28,9 +28,11 @@ var switchAliases = map[string]string{
 	"媒体服务器": SwitchMediaServer,
 	"手动处理":  SwitchManual,
 	"插件":    SwitchPlugin,
+	"智能体":   SwitchAgent,
 	"智能助手":  SwitchAgent,
 	"系统":    SwitchSystem,
 	"搜索":    SwitchSearch,
+	"其它":    SwitchOther,
 	"其他":    SwitchOther,
 }
 

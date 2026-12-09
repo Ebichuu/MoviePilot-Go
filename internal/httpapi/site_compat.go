@@ -37,6 +37,7 @@ func (d Dependencies) registerSiteCompatibility(router chi.Router) {
 	router.Get("/site/auth", d.listSiteAuth)
 	router.With(d.requireAdmin).Post("/site/auth", d.updateSiteAuth)
 	router.With(d.requireAdmin).Get("/site/cookiecloud", d.cookieCloudSync)
+	router.With(d.requireAdmin).Post("/site/cookiecloud", d.cookieCloudSync)
 	router.With(d.requireAdmin).Get("/site/reset", d.resetSites)
 	router.With(d.requireManage).Post("/site/priorities", d.updateSitePriorities)
 	router.With(d.requireManage).Get("/site/cookie/{site_id}", d.updateSiteCookie)
@@ -177,10 +178,35 @@ func (d Dependencies) siteCategories(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, fmt.Sprintf("站点 %s 不支持", domain))
 		return
 	}
+	if len(categories) == 0 {
+		categories = defaultSiteCategoriesForAdapter(site.Adapter)
+	}
 	if categories == nil {
 		categories = []map[string]any{}
 	}
 	writeJSON(w, http.StatusOK, categories)
+}
+
+func defaultSiteCategoriesForAdapter(adapter string) []map[string]any {
+	switch strings.ToLower(strings.TrimSpace(adapter)) {
+	case "nexusphp", "nexusphpspider", "nexus", "mtorrent", "mtorrentspider", "mteam",
+		"hddolby", "hddolbyspider", "rousi", "rousispider", "rousipro",
+		"sunnypt", "sunnyptspider", "tnode", "tnodespider",
+		"yema", "yemaspider", "haidan", "haidanspider",
+		"torrentleech", "torrentleechspider", "torznab", "jackett", "prowlarr":
+		return []map[string]any{
+			{"id": "movie", "cat": "电影", "desc": "电影 / Movies"},
+			{"id": "tv", "cat": "电视剧", "desc": "电视剧 / TV Series"},
+			{"id": "anime", "cat": "动漫", "desc": "动漫 / Anime"},
+			{"id": "variety", "cat": "综艺", "desc": "综艺 / TV Shows"},
+			{"id": "doc", "cat": "纪录片", "desc": "纪录片 / Documentary"},
+			{"id": "music", "cat": "音乐", "desc": "音乐 / Music"},
+			{"id": "sport", "cat": "体育", "desc": "体育 / Sports"},
+			{"id": "other", "cat": "其他", "desc": "其他 / Other"},
+		}
+	default:
+		return nil
+	}
 }
 
 type siteIconDiscoverer interface {
@@ -569,10 +595,11 @@ func (d Dependencies) siteResources(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var siteDomain string
+	var siteDomain, siteAdapter string
 	if store := d.siteStore(); store != nil {
 		if site, siteErr := store.RuntimeSiteByID(r.Context(), siteID); siteErr == nil {
 			siteDomain = siteStatisticDomain(site)
+			siteAdapter = site.Adapter
 			if len(adapters) == 0 && d.BuildSiteAdapter != nil {
 				if built, buildErr := d.BuildSiteAdapter(site); buildErr == nil && built != nil {
 					adapters = []indexer.Adapter{built}
@@ -594,19 +621,53 @@ func (d Dependencies) siteResources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rawCat := strings.TrimSpace(r.URL.Query().Get("cat")); rawCat != "" {
-		resources = d.filterSiteResourcesByCategory(r.Context(), siteDomain, rawCat, resources)
+		resources = d.filterSiteResourcesByCategory(r.Context(), siteDomain, siteAdapter, rawCat, resources)
 	}
 	contexts := searchContexts(resources, d.Config.Location)
+	origin := siteResourceRequestOrigin(r)
 	result := make([]map[string]any, 0, len(contexts))
 	for _, item := range contexts {
 		if torrent, ok := item["torrent_info"].(map[string]any); ok {
+			if origin != "" {
+				if enc, encOK := torrent["enclosure"].(string); encOK && strings.HasPrefix(enc, "/") {
+					torrent["enclosure"] = origin + enc
+				}
+			}
 			result = append(result, torrent)
 		}
 	}
 	writeJSON(w, http.StatusOK, result)
 }
 
-func (d Dependencies) filterSiteResourcesByCategory(ctx context.Context, domain, rawCat string, resources []indexer.Resource) []indexer.Resource {
+func siteResourceRequestOrigin(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if idx := strings.Index(host, ","); idx >= 0 {
+		host = strings.TrimSpace(host[:idx])
+	}
+	if host == "" {
+		host = strings.TrimSpace(r.Host)
+	}
+	if host == "" || strings.ContainsAny(host, " /\r\n\t") {
+		return ""
+	}
+	scheme := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")))
+	if idx := strings.Index(scheme, ","); idx >= 0 {
+		scheme = strings.TrimSpace(scheme[:idx])
+	}
+	if scheme != "http" && scheme != "https" {
+		if r.TLS != nil {
+			scheme = "https"
+		} else {
+			scheme = "http"
+		}
+	}
+	return scheme + "://" + host
+}
+
+func (d Dependencies) filterSiteResourcesByCategory(ctx context.Context, domain, adapter, rawCat string, resources []indexer.Resource) []indexer.Resource {
 	allowed := map[string]struct{}{}
 	selectedIDs := map[string]struct{}{}
 	for _, part := range strings.Split(rawCat, ",") {
@@ -619,18 +680,23 @@ func (d Dependencies) filterSiteResourcesByCategory(ctx context.Context, domain,
 	if len(allowed) == 0 {
 		return resources
 	}
+	var catalogCats []map[string]any
 	if d.SiteCatalog != nil && domain != "" {
 		if cats, supported, err := d.SiteCatalog.SiteCategories(ctx, domain); err == nil && supported {
-			for _, cat := range cats {
-				idStr := strings.ToLower(anyToTrimmedString(cat["id"]))
-				if _, match := selectedIDs[idStr]; !match {
-					continue
-				}
-				for _, field := range []string{"cat", "desc"} {
-					if label := strings.ToLower(anyToTrimmedString(cat[field])); label != "" {
-						allowed[label] = struct{}{}
-					}
-				}
+			catalogCats = cats
+		}
+	}
+	if len(catalogCats) == 0 {
+		catalogCats = defaultSiteCategoriesForAdapter(adapter)
+	}
+	for _, cat := range catalogCats {
+		idStr := strings.ToLower(anyToTrimmedString(cat["id"]))
+		if _, match := selectedIDs[idStr]; !match {
+			continue
+		}
+		for _, field := range []string{"cat", "desc"} {
+			if label := strings.ToLower(anyToTrimmedString(cat[field])); label != "" {
+				allowed[label] = struct{}{}
 			}
 		}
 	}

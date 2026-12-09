@@ -105,3 +105,39 @@ func TestWorkerReportsContextProgressDuringWork(t *testing.T) {
 		t.Fatalf("post-execution snapshot=(%+v, %v)", finalSnap, finalOK)
 	}
 }
+
+func TestProgressTrackerPreservesTriggeredHoldAndAliases(t *testing.T) {
+	t.Parallel()
+
+	manager := &Manager{
+		startedAt:                  time.Now().Add(-10 * time.Minute),
+		siteUserDataRefreshEnabled: true,
+		cleanupSweepEnabled:        true,
+	}
+
+	// V2 前端别名应映射到同一份进度状态。
+	if prog, ok := manager.JobProgress("sitedata_refresh", time.Now()); !ok || prog.Enable {
+		t.Fatalf("idle sitedata_refresh progress=(%+v, %v)", prog, ok)
+	}
+	if prog, ok := manager.JobProgress("clear_cache", time.Now()); !ok || prog.Enable {
+		t.Fatalf("idle clear_cache progress=(%+v, %v)", prog, ok)
+	}
+
+	// 手工触发后即使任务瞬间完成，3 秒窗口内仍应保持 Enable=true 且进度 100%，供前端 1s 轮询感知状态切换。
+	tracker := manager.ensureProgressTracker()
+	tracker.markTriggered("clear_cache", "正在准备清理缓存...")
+	manager.BeginJobProgress("cleanup_sweep", 30, "正在清理缓存...")
+	manager.FinishJobProgress("cleanup_sweep", "缓存清理完成")
+
+	withinHold := time.Now().Add(1 * time.Second)
+	snap, ok := manager.JobProgress("clear_cache", withinHold)
+	if !ok || !snap.Enable || snap.Value != 100 || snap.Text != "缓存清理完成" {
+		t.Fatalf("within hold progress=(%+v, %v), want Enable=true Value=100", snap, ok)
+	}
+
+	afterHold := time.Now().Add(defaultTriggeredHoldDuration + time.Second)
+	snapAfter, okAfter := manager.JobProgress("clear_cache", afterHold)
+	if !okAfter || snapAfter.Enable || snapAfter.Value != 100 {
+		t.Fatalf("after hold progress=(%+v, %v), want Enable=false Value=100", snapAfter, okAfter)
+	}
+}
