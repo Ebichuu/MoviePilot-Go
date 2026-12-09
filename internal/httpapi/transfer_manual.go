@@ -274,12 +274,15 @@ func (d Dependencies) executeCrossStorageTransfer(
 	taskCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	providerSource := d.normalizeLocalProviderPath(srcStorage, source)
+	providerTarget := d.normalizeLocalProviderPath(dstStorage, target)
+
 	var (
 		rc         io.ReadCloser
 		totalBytes int64 = -1
 		err        error
 	)
-	rc, _, err = opener.Open(taskCtx, srcStorage, source)
+	rc, _, err = opener.Open(taskCtx, srcStorage, providerSource)
 	if err != nil && strings.EqualFold(srcStorage, "local") {
 		if f, openErr := os.Open(d.resolveLocalStoragePath(source)); openErr == nil {
 			if info, statErr := f.Stat(); statErr == nil && info.Mode().IsRegular() {
@@ -312,16 +315,39 @@ func (d Dependencies) executeCrossStorageTransfer(
 		stream = &progressReader{reader: rc, tracker: d.TransferTracker, taskID: taskID}
 	}
 
-	if err := writer.Write(taskCtx, dstStorage, target, stream, totalBytes); err != nil {
+	if err := writer.Write(taskCtx, dstStorage, providerTarget, stream, totalBytes); err != nil {
 		return err
 	}
 	if strings.EqualFold(mode, "move") {
 		_ = rc.Close()
-		if _, delErr := provider.Delete(taskCtx, srcStorage, source); delErr != nil && strings.EqualFold(srcStorage, "local") {
+		if _, delErr := provider.Delete(taskCtx, srcStorage, providerSource); delErr != nil && strings.EqualFold(srcStorage, "local") {
 			_ = os.Remove(d.resolveLocalStoragePath(source))
 		}
 	}
 	return nil
+}
+
+// normalizeLocalProviderPath 对 local 存储剥离 V2 前端传入的单斜杠虚拟根前缀（保留 "//" UNC 拦截），
+// 或将已落在 StorageLocalPath 下的绝对路径还原为存储内相对路径，避免在 Linux 下被 LocalProvider 拒绝。
+func (d Dependencies) normalizeLocalProviderPath(storageName, rawPath string) string {
+	trimmedStorage := strings.TrimSpace(storageName)
+	trimmedPath := strings.TrimSpace(rawPath)
+	if trimmedStorage != "" && !strings.EqualFold(trimmedStorage, "local") {
+		return trimmedPath
+	}
+	if root := strings.TrimSpace(d.Config.StorageLocalPath); root != "" && trimmedPath != "" {
+		cleanRoot := filepath.Clean(root)
+		cleanPath := filepath.Clean(trimmedPath)
+		if cleanPath != cleanRoot && strings.HasPrefix(cleanPath, cleanRoot+string(filepath.Separator)) {
+			if rel, err := filepath.Rel(cleanRoot, cleanPath); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+				return filepath.ToSlash(rel)
+			}
+		}
+	}
+	if strings.HasPrefix(trimmedPath, "/") && !strings.HasPrefix(trimmedPath, "//") {
+		return strings.TrimLeft(trimmedPath, "/")
+	}
+	return trimmedPath
 }
 
 func (d Dependencies) recordManualTransferFailure(r *http.Request, source, target, mode, errMsg string) {
@@ -446,7 +472,7 @@ func (d Dependencies) namingTemplates() organization.NamingTemplates {
 	return templates
 }
 
-// resolveLocalStoragePath 将前端文件管理器或手动整理传入的本地路径（可能不带前导 `/` 或相对于 StorageLocalPath）解析为真实文件系统路径。
+// resolveLocalStoragePath 将前端文件管理器或手动整理传入的本地路径（可能带单前导 `/` 虚拟根、不带前导 `/` 或相对于 StorageLocalPath）解析为真实文件系统路径。
 func (d Dependencies) resolveLocalStoragePath(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -465,10 +491,16 @@ func (d Dependencies) resolveLocalStoragePath(raw string) string {
 	}
 	root := strings.TrimSpace(d.Config.StorageLocalPath)
 	relPart := strings.TrimLeft(strings.ReplaceAll(trimmed, `\`, "/"), "/")
-	if root != "" && relPart != "" && !filepath.IsAbs(trimmed) {
-		joined := filepath.Join(filepath.Clean(root), filepath.FromSlash(relPart))
-		if _, err := os.Stat(joined); err == nil {
-			return joined
+	canJoinRoot := !filepath.IsAbs(trimmed) || (strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "//"))
+	if root != "" && relPart != "" && canJoinRoot {
+		cleanRoot := filepath.Clean(root)
+		cleanTrimmed := filepath.Clean(trimmed)
+		alreadyUnderRoot := cleanTrimmed == cleanRoot || strings.HasPrefix(cleanTrimmed, cleanRoot+string(filepath.Separator))
+		if !alreadyUnderRoot {
+			joined := filepath.Join(cleanRoot, filepath.FromSlash(relPart))
+			if _, err := os.Stat(joined); err == nil {
+				return joined
+			}
 		}
 	}
 	if !strings.HasPrefix(trimmed, "/") && !filepath.IsAbs(trimmed) && relPart != "" {
@@ -477,8 +509,13 @@ func (d Dependencies) resolveLocalStoragePath(raw string) string {
 			return prefixed
 		}
 	}
-	if root != "" && relPart != "" && !filepath.IsAbs(trimmed) {
-		return filepath.Join(filepath.Clean(root), filepath.FromSlash(relPart))
+	if root != "" && relPart != "" && canJoinRoot {
+		cleanRoot := filepath.Clean(root)
+		cleanTrimmed := filepath.Clean(trimmed)
+		alreadyUnderRoot := cleanTrimmed == cleanRoot || strings.HasPrefix(cleanTrimmed, cleanRoot+string(filepath.Separator))
+		if !alreadyUnderRoot {
+			return filepath.Join(cleanRoot, filepath.FromSlash(relPart))
+		}
 	}
 	return trimmed
 }

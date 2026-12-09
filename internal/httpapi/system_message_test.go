@@ -7,11 +7,69 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/auth"
 )
+
+type safeSSERecorder struct {
+	mu      sync.Mutex
+	header  http.Header
+	code    int
+	body    strings.Builder
+	flushes int
+}
+
+func newSafeSSERecorder() *safeSSERecorder {
+	return &safeSSERecorder{header: make(http.Header)}
+}
+
+func (r *safeSSERecorder) Header() http.Header {
+	return r.header
+}
+
+func (r *safeSSERecorder) WriteHeader(statusCode int) {
+	r.mu.Lock()
+	if r.code == 0 {
+		r.code = statusCode
+	}
+	r.mu.Unlock()
+}
+
+func (r *safeSSERecorder) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	if r.code == 0 {
+		r.code = http.StatusOK
+	}
+	n, err := r.body.Write(p)
+	r.mu.Unlock()
+	return n, err
+}
+
+func (r *safeSSERecorder) WriteString(s string) (int, error) {
+	r.mu.Lock()
+	if r.code == 0 {
+		r.code = http.StatusOK
+	}
+	n, err := r.body.WriteString(s)
+	r.mu.Unlock()
+	return n, err
+}
+
+func (r *safeSSERecorder) Flush() {
+	r.mu.Lock()
+	r.flushes++
+	r.mu.Unlock()
+}
+
+func (r *safeSSERecorder) BodyString() string {
+	r.mu.Lock()
+	s := r.body.String()
+	r.mu.Unlock()
+	return s
+}
 
 func TestSystemMessageHubDedupAndOfflineBacklog(t *testing.T) {
 	hub := NewSystemMessageHub()
@@ -35,7 +93,7 @@ func TestSystemMessageHubDedupAndOfflineBacklog(t *testing.T) {
 	deps := Dependencies{SystemMessages: hub}
 	ctx, cancel := context.WithCancel(context.Background())
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/system/message?role=notification", nil).WithContext(ctx)
-	rec := httptest.NewRecorder()
+	rec := newSafeSSERecorder()
 
 	done := make(chan struct{})
 	go func() {
@@ -45,7 +103,7 @@ func TestSystemMessageHubDedupAndOfflineBacklog(t *testing.T) {
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if strings.Count(rec.Body.String(), "\n\n") >= 2 {
+		if strings.Count(rec.BodyString(), "\n\n") >= 2 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -53,9 +111,10 @@ func TestSystemMessageHubDedupAndOfflineBacklog(t *testing.T) {
 	cancel()
 	<-done
 
-	frames := strings.Split(strings.TrimSpace(rec.Body.String()), "\n\n")
+	rawBody := rec.BodyString()
+	frames := strings.Split(strings.TrimSpace(rawBody), "\n\n")
 	if len(frames) < 2 {
-		t.Fatalf("期望至少收到 2 条离线缓冲 SSE 帧，实际 = %q", rec.Body.String())
+		t.Fatalf("期望至少收到 2 条离线缓冲 SSE 帧，实际 = %q", rawBody)
 	}
 	var first SystemMessage
 	if err := json.Unmarshal([]byte(strings.TrimPrefix(frames[0], "data: ")), &first); err != nil {

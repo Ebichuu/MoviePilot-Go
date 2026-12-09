@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +17,7 @@ import (
 func TestFileWritersAcrossProviders(t *testing.T) {
 	ctx := context.Background()
 
-	// 1. LocalProvider Write
+	// 1. LocalProvider Write (supports V2 single-slash virtual root while rejecting escapes/root)
 	localRoot := t.TempDir()
 	local := NewLocalProvider(map[string]string{"local": localRoot})
 	if err := local.Write(ctx, "local", "/Movies/Demo/demo.mkv", strings.NewReader("local-video"), 11); err != nil {
@@ -25,6 +26,17 @@ func TestFileWritersAcrossProviders(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(localRoot, "Movies", "Demo", "demo.mkv"))
 	if err != nil || string(got) != "local-video" {
 		t.Fatalf("local content = %q err=%v", string(got), err)
+	}
+	if err := local.Write(ctx, "local", "/", strings.NewReader("x"), 1); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("local Write virtual root '/' err = %v, want ErrInvalidRequest", err)
+	}
+	if err := local.Write(ctx, "local", ".", strings.NewReader("x"), 1); !errors.Is(err, ErrPathRejected) {
+		t.Fatalf("local Write '.' err = %v, want ErrPathRejected", err)
+	}
+	for _, bad := range []string{"/../escape.mkv", "//server/share/a.mkv"} {
+		if err := local.Write(ctx, "local", bad, strings.NewReader("x"), 1); !errors.Is(err, ErrPathRejected) {
+			t.Fatalf("local Write(%q) err = %v, want ErrPathRejected", bad, err)
+		}
 	}
 
 	// 2. SMBProvider Write
@@ -143,14 +155,14 @@ func TestU115MoveCopyAndOSSUpload(t *testing.T) {
 	ctx := context.Background()
 
 	var (
-		movedToCID   string
-		copiedToPID  string
-		renamedTo    string
-		initCalls    int
-		gotSignVal   string
-		gotOSSAuth   string
-		gotOSSCB     string
-		gotOSSBody   []byte
+		movedToCID  string
+		copiedToPID string
+		renamedTo   string
+		initCalls   int
+		gotSignVal  string
+		gotOSSAuth  string
+		gotOSSCB    string
+		gotOSSBody  []byte
 	)
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

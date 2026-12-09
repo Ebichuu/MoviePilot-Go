@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	alipanUploadChunkSize = 10 << 20 // 10 MiB per part
+	alipanUploadChunkSize = 10 << 20  // 10 MiB per part
 	u115PreHashSize       = 128 << 10 // 115 Open API preid 为前 128 KiB 的 SHA1（对齐 V2 u115.py）
 )
 
@@ -47,9 +47,19 @@ func (p *LocalProvider) Write(ctx context.Context, storageName, requested string
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	requested = strings.TrimSpace(requested)
+	if strings.HasPrefix(requested, "/") && !strings.HasPrefix(requested, "//") {
+		requested = strings.TrimLeft(requested, "/")
+	}
+	if requested == "" {
+		return ErrInvalidRequest
+	}
 	target, err := resolvePath(root, requested)
 	if err != nil {
 		return err
+	}
+	if target == root {
+		return ErrPathRejected
 	}
 	parent := filepath.Dir(target)
 	if err := os.MkdirAll(parent, 0o755); err != nil {

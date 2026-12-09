@@ -124,24 +124,24 @@ type v2PreviewItem struct {
 }
 
 type plannedManualItem struct {
-	srcStorage            string
-	dstStorage            string
-	source                string
-	target                string
-	mode                  string
-	overwriteMode         string
-	scrape                bool
-	refreshMediaServer    bool
-	mediaType             string
-	title                 string
-	year                  string
-	poster                string
-	mediaSource           string
-	mediaID               string
-	season                int
-	episodes              []int
-	tmdbID                int
-	planErr               string
+	srcStorage         string
+	dstStorage         string
+	source             string
+	target             string
+	mode               string
+	overwriteMode      string
+	scrape             bool
+	refreshMediaServer bool
+	mediaType          string
+	title              string
+	year               string
+	poster             string
+	mediaSource        string
+	mediaID            string
+	season             int
+	episodes           []int
+	tmdbID             int
+	planErr            string
 }
 
 func (d Dependencies) handleV2ManualTransferHistory(w http.ResponseWriter, r *http.Request, req v2ManualHistoryRequest) {

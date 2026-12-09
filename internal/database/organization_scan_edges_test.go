@@ -3,6 +3,7 @@ package database
 import (
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -67,8 +68,11 @@ func organizationBatchScanValues(state OrganizationBatchState, sourceRoot, targe
 }
 
 func TestScanOrganizationBatchRejectsMalformedPayload(t *testing.T) {
+	base := t.TempDir()
+	sourceRoot := filepath.Join(base, "downloads")
+	targetRoot := filepath.Join(base, "media", "lib")
 	row := orgBatchScanRow{values: organizationBatchScanValues(
-		OrganizationBatchPlanned, `C:\downloads`, `C:\media\lib`, []byte("{"),
+		OrganizationBatchPlanned, sourceRoot, targetRoot, []byte("{"),
 	)}
 	if _, err := scanOrganizationBatch(row); !errors.Is(err, ErrOrganizationPersistence) {
 		t.Fatalf("非法计划载荷 error = %v", err)
@@ -76,9 +80,12 @@ func TestScanOrganizationBatchRejectsMalformedPayload(t *testing.T) {
 }
 
 func TestScanOrganizationBatchRejectsSourceOutsideRoot(t *testing.T) {
+	base := t.TempDir()
+	sourceRoot := filepath.Join(base, "downloads")
+	targetRoot := filepath.Join(base, "media", "lib")
 	operations := []organizer.Operation{{
-		Source:         `C:\elsewhere\a.mkv`,
-		Target:         `C:\media\lib\a.mkv`,
+		Source:         filepath.Join(base, "elsewhere", "a.mkv"),
+		Target:         filepath.Join(targetRoot, "a.mkv"),
 		Mode:           organizer.Copy,
 		ExpectedSize:   1,
 		ExpectedSHA256: strings.Repeat("a", 64),
@@ -88,7 +95,7 @@ func TestScanOrganizationBatchRejectsSourceOutsideRoot(t *testing.T) {
 		t.Fatalf("编码计划: %v", err)
 	}
 	row := orgBatchScanRow{values: organizationBatchScanValues(
-		OrganizationBatchPlanned, `C:\downloads`, `C:\media\lib`, encoded,
+		OrganizationBatchPlanned, sourceRoot, targetRoot, encoded,
 	)}
 	if _, err := scanOrganizationBatch(row); !errors.Is(err, ErrOrganizationPersistence) {
 		t.Fatalf("源文件越界 error = %v", err)
@@ -96,9 +103,12 @@ func TestScanOrganizationBatchRejectsSourceOutsideRoot(t *testing.T) {
 }
 
 func TestScanOrganizationBatchAcceptsValidBatch(t *testing.T) {
+	base := t.TempDir()
+	sourceRoot := filepath.Join(base, "downloads")
+	targetRoot := filepath.Join(base, "media", "lib")
 	operations := []organizer.Operation{{
-		Source:         `C:\downloads\a.mkv`,
-		Target:         `C:\media\lib\a.mkv`,
+		Source:         filepath.Join(sourceRoot, "a.mkv"),
+		Target:         filepath.Join(targetRoot, "a.mkv"),
 		Mode:           organizer.Copy,
 		ExpectedSize:   1,
 		ExpectedSHA256: strings.Repeat("b", 64),
@@ -108,7 +118,7 @@ func TestScanOrganizationBatchAcceptsValidBatch(t *testing.T) {
 		t.Fatalf("编码计划: %v", err)
 	}
 	row := orgBatchScanRow{values: organizationBatchScanValues(
-		OrganizationBatchPlanned, `C:\downloads`, `C:\media\lib`, encoded,
+		OrganizationBatchPlanned, sourceRoot, targetRoot, encoded,
 	)}
 	batch, err := scanOrganizationBatch(row)
 	if err != nil {

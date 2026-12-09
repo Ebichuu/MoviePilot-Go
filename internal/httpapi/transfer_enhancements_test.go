@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/moviepilot-go/moviepilot-go/internal/config"
 	"github.com/moviepilot-go/moviepilot-go/internal/storage"
 )
 
@@ -124,6 +125,44 @@ func TestCrossStorageManualTransferAndTracker(t *testing.T) {
 	backBytes, err := os.ReadFile(filepath.Join(localRoot, "Downloaded", "Dune.mkv"))
 	if err != nil || string(backBytes) != "cross-storage-movie-data" {
 		t.Fatalf("downloaded local file mismatch: %q err=%v", string(backBytes), err)
+	}
+
+	// 2b. Leading single-slash "/" virtual root path move local -> smb & resolveLocalStoragePath across Linux/Windows
+	depsWithRoot := Dependencies{
+		Config:          config.Config{StorageLocalPath: localRoot},
+		Storage:         reg,
+		TransferTracker: tracker,
+	}
+	wantResolved := filepath.Join(localRoot, "Downloaded", "Dune.mkv")
+	if got := depsWithRoot.resolveLocalStoragePath("/Downloaded/Dune.mkv"); got != wantResolved {
+		t.Fatalf("resolveLocalStoragePath(/Downloaded/Dune.mkv) = %q, want %q", got, wantResolved)
+	}
+	if got := depsWithRoot.resolveLocalStoragePath("local:/Downloaded/Nested/Future.mkv"); got != filepath.Join(localRoot, "Downloaded", "Nested", "Future.mkv") {
+		t.Fatalf("resolveLocalStoragePath(local:/Downloaded/Nested/Future.mkv) = %q", got)
+	}
+	if got := depsWithRoot.resolveLocalStoragePath("//unc-host/share/Dune.mkv"); got != "//unc-host/share/Dune.mkv" {
+		t.Fatalf("resolveLocalStoragePath should keep double-slash UNC untouched, got %q", got)
+	}
+
+	moveLocalToRemote, _ := json.Marshal(map[string]any{
+		"source_path":    "/Downloaded/Dune.mkv",
+		"target_path":    "/Archive/Dune.mkv",
+		"storage":        "local",
+		"target_storage": "smb",
+		"transfer_type":  "move",
+	})
+	moveLocalRec := httptest.NewRecorder()
+	depsWithRoot.manualTransfer(moveLocalRec, httptest.NewRequest(http.MethodPost, "/transfer/manual", bytes.NewReader(moveLocalToRemote)))
+	var moveLocalResp Response
+	_ = json.Unmarshal(moveLocalRec.Body.Bytes(), &moveLocalResp)
+	if !moveLocalResp.Success {
+		t.Fatalf("expected local->smb virtual root move success, got %+v", moveLocalResp)
+	}
+	if _, statErr := os.Stat(wantResolved); !os.IsNotExist(statErr) {
+		t.Fatalf("expected local virtual root source deleted on move, statErr=%v", statErr)
+	}
+	if string(remote.files["/Archive/Dune.mkv"]) != "cross-storage-movie-data" {
+		t.Fatalf("remote archive file mismatch: %q", string(remote.files["/Archive/Dune.mkv"]))
 	}
 
 	// 3. Tracker live progress & cancel endpoints
