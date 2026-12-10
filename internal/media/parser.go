@@ -185,8 +185,9 @@ func effectiveOptions(options Options) Options {
 }
 
 var (
-	seasonEpisodeRE      = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S(\d{1,3})(?:\s*-\s*S?(\d{1,3}))?(?:\s*E(\d{1,4})(?:\s*-\s*(?:E|S?\d{1,3}\s*E)?(\d{1,4}))?)?`)
+	seasonEpisodeRE      = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S(\d{1,3})(?:\s*-\s*S?(\d{1,3}))?(?:\s*EP?(\d{1,4})(?:\s*-\s*(?:EP?|S?\d{1,3}\s*EP?)?(\d{1,4}))?)?`)
 	seasonRE             = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S(\d{1,3})(?:\s*-\s*S?(\d{1,3}))?(?:[^A-Za-z0-9]|$)`)
+	standaloneEpisodeRE  = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])EP?(\d{1,4})(?:v\d+)?(?:\s*-\s*(?:EP?)?(\d{1,4})(?:v\d+)?)?(?:[^A-Za-z0-9]|$)`)
 	yearRE               = regexp.MustCompile(`(?:^|[^0-9])(19\d{2}|20\d{2})(?:[^0-9]|$)`)
 	resolutionRE         = regexp.MustCompile(`(?i)(?:^|[^0-9])(2160|1440|1080|720|576|480)(?:[pi]|)(?:[^0-9A-Za-z]|$)`)
 	fourKRE              = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:4K|UHD)(?:[^A-Za-z0-9]|$)`)
@@ -255,6 +256,19 @@ func Parse(title string, options Options) ParseResult {
 	if match := chineseEpisodeRE.FindStringSubmatch(working); match != nil && result.BeginEpisode == 0 {
 		result.BeginEpisode = parseNumber(match[1])
 		result.Type = TypeTV
+	}
+	if result.BeginEpisode == 0 {
+		if match := standaloneEpisodeRE.FindStringSubmatchIndex(working); match != nil {
+			begin := numberFromMatch(working, match, 1)
+			end := numberFromMatch(working, match, 2)
+			if begin > 0 {
+				result.BeginEpisode = begin
+				if end >= begin && !(end >= 1900 && end <= 2155) {
+					result.EndEpisode = end
+				}
+				result.Type = TypeTV
+			}
+		}
 	}
 	bracketCount := max(len(bracketRE.FindAllString(working, -1)), len(bracketRE.FindAllString(rawWorking, -1)))
 	if result.BeginEpisode == 0 && result.Type != TypeMovie && (result.Type == TypeTV || bracketCount >= 2) {
@@ -394,7 +408,7 @@ func extractChineseTitleFromSubtitle(sub string) string {
 			continue
 		}
 		// 截断季集描述及其后续部分（如 "午夜规则 第01季 第08集"、"古乐风华录 全20集"）
-		for _, re := range []*regexp.Regexp{chineseSeasonRE, chineseEpisodeRE, subtitleTotalEp, seasonEpisodeRE} {
+		for _, re := range []*regexp.Regexp{chineseSeasonRE, chineseEpisodeRE, subtitleTotalEp, seasonEpisodeRE, standaloneEpisodeRE} {
 			if loc := re.FindStringIndex(seg); loc != nil {
 				seg = strings.TrimSpace(seg[:loc[0]])
 			}
@@ -563,7 +577,7 @@ func stripBracketsStopAtTechnical(input string, isReleaseOrCustomTag func(string
 
 func firstTechnicalIndex(value string) int {
 	best := len(value)
-	patterns := []*regexp.Regexp{seasonEpisodeRE, seasonRE, chineseSeasonRE, chineseEpisodeRE, animeHyphenEpisodeRE, yearRE, resolutionRE, fourKRE, codecRE, audioRE, fpsRE}
+	patterns := []*regexp.Regexp{seasonEpisodeRE, seasonRE, standaloneEpisodeRE, chineseSeasonRE, chineseEpisodeRE, animeHyphenEpisodeRE, yearRE, resolutionRE, fourKRE, codecRE, audioRE, fpsRE}
 	for _, pattern := range patterns {
 		if loc := pattern.FindStringIndex(value); loc != nil && loc[0] < best {
 			best = loc[0]
@@ -1050,6 +1064,7 @@ func isTechnical(value string) bool {
 		codecRE.MatchString(padded) ||
 		seasonEpisodeRE.MatchString(padded) ||
 		seasonRE.MatchString(padded) ||
+		standaloneEpisodeRE.MatchString(padded) ||
 		strings.Contains(upper, "WEB") ||
 		strings.Contains(upper, "BLURAY")
 }

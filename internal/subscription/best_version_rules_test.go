@@ -7,60 +7,68 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 )
 
-func TestExtendedBuiltinFilterRules(t *testing.T) {
+func TestV2BuiltinFilterRulesStrictParity(t *testing.T) {
 	zero := 0.0
 	half := 0.5
 	two := 2.0
 	now := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
 
-	groups := []V2FilterRuleGroup{
-		{Name: "ext", RuleString: "2XFREE & AV1 & !HR > H50 & IMAX & !HR > WEB & DV & HDR10P"},
+	// V2 v2.15.6 BUILTIN_RULE_SET rules work as expected.
+	v2Groups := []V2FilterRuleGroup{
+		{Name: "v2", RuleString: "FREE & 4K & H265 > WEBDL & DOLBY & HDR"},
 	}
-
-	c1 := Candidate{
-		Key: "1",
+	cFree4K := Candidate{
+		Key: "free4k",
 		Resource: indexer.Resource{
-			Title:                "Dune.2021.2160p.AV1.BluRay",
+			Title:                "Dune.2021.2160p.HEVC.BluRay",
 			DownloadVolumeFactor: &zero,
 			UploadVolumeFactor:   &two,
-			HitAndRun:            false,
 		},
 	}
-	c2 := Candidate{
-		Key: "2",
-		Resource: indexer.Resource{
-			Title:                "Dune.2021.2160p.IMAX.WEB-DL",
-			DownloadVolumeFactor: &half,
-			HitAndRun:            false,
-		},
-	}
-	c3HR := Candidate{
-		Key: "3",
-		Resource: indexer.Resource{
-			Title:                "Dune.2021.2160p.AV1.BluRay",
-			DownloadVolumeFactor: &zero,
-			UploadVolumeFactor:   &two,
-			HitAndRun:            true, // excluded by !HR
-		},
-	}
-	c4 := Candidate{
-		Key: "4",
+	cWebDVHDR := Candidate{
+		Key: "webdvhdr",
 		Resource: indexer.Resource{
 			Title: "Dune.2021.2160p.WEB-DL.DV.HDR10+",
 		},
 	}
-
-	got, err := FilterV2Candidates([]Candidate{c1, c2, c3HR, c4}, []string{"ext"}, groups, nil, V2FilterMedia{}, now)
+	got, err := FilterV2Candidates([]Candidate{cFree4K, cWebDVHDR}, []string{"v2"}, v2Groups, nil, V2FilterMedia{}, now)
 	if err != nil {
-		t.Fatalf("FilterV2Candidates: %v", err)
+		t.Fatalf("FilterV2Candidates(v2): %v", err)
 	}
-	if len(got) != 3 {
-		t.Fatalf("expected 3 matched (HR excluded), got %d: %+v", len(got), got)
+	if len(got) != 2 || got[0].Key != "free4k" || got[0].Resource.PriOrder != 100 ||
+		got[1].Key != "webdvhdr" || got[1].Resource.PriOrder != 99 {
+		t.Fatalf("unexpected V2 builtin priorities: %+v", got)
 	}
-	if got[0].Key != "1" || got[0].Resource.PriOrder != 100 ||
-		got[1].Key != "2" || got[1].Resource.PriOrder != 99 ||
-		got[2].Key != "4" || got[2].Resource.PriOrder != 98 {
-		t.Fatalf("unexpected priorities: %+v", got)
+
+	// Non-V2 Go-only IDs (2XFREE, H50, H30, HR, AV1, DV, HDR10P, WEB, IMAX) are unknown rules in V2 and evaluate to false.
+	nonV2Groups := []V2FilterRuleGroup{
+		{Name: "ext", RuleString: "2XFREE | H50 | H30 | HR | AV1 | DV | HDR10P | WEB | IMAX"},
+	}
+	cAllTokens := Candidate{
+		Key: "all",
+		Resource: indexer.Resource{
+			Title:                "Dune.2021.2160p.AV1.IMAX.WEB-DL.DV.HDR10+",
+			DownloadVolumeFactor: &half,
+			UploadVolumeFactor:   &two,
+			HitAndRun:            true,
+		},
+	}
+	nonV2Got, err := FilterV2Candidates([]Candidate{cAllTokens}, []string{"ext"}, nonV2Groups, nil, V2FilterMedia{}, now)
+	if err != nil {
+		t.Fatalf("FilterV2Candidates(non-v2): %v", err)
+	}
+	if len(nonV2Got) != 0 {
+		t.Fatalf("expected 0 matched for non-V2 builtin IDs, got %+v", nonV2Got)
+	}
+
+	// DefaultBestVersionRuleString must not reference non-V2 builtin AV1.
+	av1Only := Candidate{Key: "av1", Resource: indexer.Resource{Title: "Dune.2021.AV1.mkv"}}
+	evalAV1, err := EvaluateBestVersionUpgrade(av1Only, nil, nil, nil, nil, V2FilterMedia{}, now)
+	if err != nil {
+		t.Fatalf("EvaluateBestVersionUpgrade(av1): %v", err)
+	}
+	if evalAV1.Matched || evalAV1.PriOrder != 0 {
+		t.Fatalf("expected AV1-only title unmatched under V2 builtins, got %+v", evalAV1)
 	}
 }
 

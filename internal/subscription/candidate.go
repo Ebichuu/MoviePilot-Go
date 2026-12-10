@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -321,6 +322,9 @@ func (q candidateQuery) match(resource indexer.Resource) (Candidate, bool) {
 	if q.query.MediaType == media.TypeMovie && parsed.Type == media.TypeTV {
 		return Candidate{}, false
 	}
+	if catType := resourceCategoryMediaType(resource.Category); catType != media.TypeUnknown && catType != q.query.MediaType {
+		return Candidate{}, false
+	}
 	matchScore := candidateNameScore(q.targetNames, parsed)
 	if matchScore == 0 && strings.TrimSpace(resource.Description) != "" {
 		matchScore = candidateDescriptionScore(q.targetNames, resource.Description)
@@ -330,11 +334,23 @@ func (q candidateQuery) match(resource indexer.Resource) (Candidate, bool) {
 	if matchScore == 0 && !imdbMatch {
 		return Candidate{}, false
 	}
-	if q.normalizedYear != "" && parsed.Year != "" {
-		if !strings.EqualFold(q.normalizedYear, strings.TrimSpace(parsed.Year)) {
-			return Candidate{}, false
+	if q.normalizedYear != "" {
+		parsedYear := strings.TrimSpace(parsed.Year)
+		if q.query.MediaType == media.TypeMovie {
+			if parsedYear == "" {
+				return Candidate{}, false
+			}
+			yearScore, ok := matchMovieYear(q.normalizedYear, parsedYear)
+			if !ok {
+				return Candidate{}, false
+			}
+			matchScore += yearScore
+		} else if parsedYear != "" {
+			if !strings.EqualFold(q.normalizedYear, parsedYear) {
+				return Candidate{}, false
+			}
+			matchScore += 80
 		}
-		matchScore += 80
 	}
 	if q.normalizedIMDB != "" && resourceIMDB != "" {
 		if !imdbMatch {
@@ -369,8 +385,15 @@ func (q candidateQuery) coveredEpisodes(title string, parsed media.ParseResult) 
 	if parsed.BeginSeason == 0 && explicitSeasonZero(title) {
 		seasons = []int{0}
 	}
-	if q.query.Season != nil && !containsInt(seasons, *q.query.Season) {
-		return nil, false
+	if targets := q.targetSeasons(); len(targets) > 0 {
+		if len(seasons) == 0 {
+			return nil, false
+		}
+		for _, season := range seasons {
+			if _, ok := targets[season]; !ok {
+				return nil, false
+			}
+		}
 	}
 	if len(q.missing) == 0 {
 		return nil, true
@@ -539,6 +562,51 @@ func candidateTieKey(resource indexer.Resource) string {
 	}
 	digest := sha256.Sum256(payload)
 	return hex.EncodeToString(digest[:])
+}
+
+func (q candidateQuery) targetSeasons() map[int]struct{} {
+	if q.query.Season != nil {
+		return map[int]struct{}{*q.query.Season: {}}
+	}
+	if len(q.missing) == 0 && len(q.query.FullSeasonMissing) == 0 {
+		return nil
+	}
+	targets := make(map[int]struct{})
+	for ep := range q.missing {
+		targets[ep.Season] = struct{}{}
+	}
+	for season, full := range q.query.FullSeasonMissing {
+		if full {
+			targets[season] = struct{}{}
+		}
+	}
+	return targets
+}
+
+func resourceCategoryMediaType(category string) media.MediaType {
+	switch strings.ToLower(strings.TrimSpace(category)) {
+	case "电视剧", "tv":
+		return media.TypeTV
+	case "电影", "movie":
+		return media.TypeMovie
+	default:
+		return media.TypeUnknown
+	}
+}
+
+func matchMovieYear(targetYear, torrentYear string) (int, bool) {
+	if strings.EqualFold(targetYear, torrentYear) {
+		return 80, true
+	}
+	target, targetErr := strconv.Atoi(targetYear)
+	torrent, torrentErr := strconv.Atoi(torrentYear)
+	if targetErr != nil || torrentErr != nil {
+		return 0, false
+	}
+	if torrent >= target-1 && torrent <= target+1 {
+		return 40, true
+	}
+	return 0, false
 }
 
 func containsInt(values []int, target int) bool {

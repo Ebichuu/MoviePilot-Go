@@ -275,6 +275,90 @@ func TestSelectCandidatesSupportsSpecialSeason(t *testing.T) {
 	}
 }
 
+func TestMatchV2DownloadCandidatesV2SeasonAndTorrentParity(t *testing.T) {
+	t.Parallel()
+
+	t.Run("multi season pack requires subset of targeted seasons", func(t *testing.T) {
+		season1 := 1
+		pack := candidateResource(1, "s1-s2", "Breaking.Bad.S01-S02.1080p.BluRay", 10, time.Time{})
+		singleTarget, err := MatchV2DownloadCandidates(Query{
+			Title: "Breaking Bad", MediaType: media.TypeTV, Season: &season1,
+			MissingEpisodes: []Episode{{Season: 1, Episode: 1}, {Season: 1, Episode: 2}},
+		}, []indexer.Resource{pack})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(singleTarget) != 0 {
+			t.Fatalf("single-season target accepted multi-season pack: %+v", singleTarget)
+		}
+
+		bothTargets, err := MatchV2DownloadCandidates(Query{
+			Title: "Breaking Bad", MediaType: media.TypeTV,
+			MissingEpisodes: []Episode{{Season: 1, Episode: 1}, {Season: 2, Episode: 1}},
+		}, []indexer.Resource{pack})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(bothTargets) != 1 {
+			t.Fatalf("multi-season target rejected matching multi-season pack: %+v", bothTargets)
+		}
+	})
+
+	t.Run("movie year allows plus minus one and rejects missing year", func(t *testing.T) {
+		resources := []indexer.Resource{
+			candidateResource(1, "minus2", "Inception.2008.1080p.BluRay", 1, time.Time{}),
+			candidateResource(1, "minus1", "Inception.2009.1080p.BluRay", 1, time.Time{}),
+			candidateResource(1, "exact", "Inception.2010.1080p.BluRay", 1, time.Time{}),
+			candidateResource(1, "plus1", "Inception.2011.1080p.BluRay", 1, time.Time{}),
+			candidateResource(1, "plus2", "Inception.2012.1080p.BluRay", 1, time.Time{}),
+			candidateResource(1, "missing", "Inception.1080p.BluRay", 1, time.Time{}),
+		}
+		got, err := MatchV2DownloadCandidates(Query{
+			Title: "Inception", Year: "2010", MediaType: media.TypeMovie,
+		}, resources)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if identifiers := candidateIDs(got); !reflect.DeepEqual(identifiers, []string{"minus1", "exact", "plus1"}) {
+			t.Fatalf("movie year tolerance candidates = %v, want [minus1 exact plus1]", identifiers)
+		}
+	})
+
+	t.Run("site category mismatch rejected for movie and tv", func(t *testing.T) {
+		tvCatMovie := candidateResource(1, "tv-cat", "Inception.2010.1080p.WEB-DL", 1, time.Time{})
+		tvCatMovie.Category = "电视剧"
+		enTvCatMovie := candidateResource(1, "tv-cat-en", "Inception.2010.1080p.WEB-DL", 1, time.Time{})
+		enTvCatMovie.Category = "TV"
+		okMovie := candidateResource(1, "movie-cat", "Inception.2010.1080p.WEB-DL", 1, time.Time{})
+		okMovie.Category = "电影"
+
+		gotMovie, err := MatchV2DownloadCandidates(Query{
+			Title: "Inception", Year: "2010", MediaType: media.TypeMovie,
+		}, []indexer.Resource{tvCatMovie, enTvCatMovie, okMovie})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if identifiers := candidateIDs(gotMovie); !reflect.DeepEqual(identifiers, []string{"movie-cat"}) {
+			t.Fatalf("movie category filter = %v, want [movie-cat]", identifiers)
+		}
+
+		movieCatTV := candidateResource(1, "movie-cat-tv", "Breaking.Bad.S01E01.1080p.WEB-DL", 1, time.Time{})
+		movieCatTV.Category = "movie"
+		okTV := candidateResource(1, "tv-cat-ok", "Breaking.Bad.S01E01.1080p.WEB-DL", 1, time.Time{})
+		okTV.Category = "电视剧"
+
+		gotTV, err := MatchV2DownloadCandidates(Query{
+			Title: "Breaking Bad", MediaType: media.TypeTV,
+		}, []indexer.Resource{movieCatTV, okTV})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if identifiers := candidateIDs(gotTV); !reflect.DeepEqual(identifiers, []string{"tv-cat-ok"}) {
+			t.Fatalf("tv category filter = %v, want [tv-cat-ok]", identifiers)
+		}
+	})
+}
+
 func TestSelectCandidatesUsesDeterministicSortAndDeduplication(t *testing.T) {
 	t.Parallel()
 	newer := time.Date(2026, 8, 11, 10, 0, 0, 0, time.UTC)

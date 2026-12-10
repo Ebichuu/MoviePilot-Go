@@ -205,3 +205,80 @@ func TestParsePartPreservesV2Casing(t *testing.T) {
 		}
 	}
 }
+
+func TestParseStandaloneEpisodeMarkers(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		input       string
+		wantType    MediaType
+		wantName    string
+		wantSeason  int
+		wantSeasons []int
+		wantBeginEp int
+		wantEndEp   int
+	}{
+		{
+			input:       "Breaking.Bad.EP03.1080p.WEB-DL",
+			wantType:    TypeTV,
+			wantName:    "Breaking Bad",
+			wantSeason:  0,
+			wantSeasons: []int{1},
+			wantBeginEp: 3,
+		},
+		{
+			input:       "Breaking.Bad.E05.1080p.WEB-DL",
+			wantType:    TypeTV,
+			wantName:    "Breaking Bad",
+			wantSeason:  0,
+			wantSeasons: []int{1},
+			wantBeginEp: 5,
+		},
+		{
+			input:       "Breaking.Bad.EP01-EP04.1080p.WEB-DL",
+			wantType:    TypeTV,
+			wantName:    "Breaking Bad",
+			wantSeason:  0,
+			wantSeasons: []int{1},
+			wantBeginEp: 1,
+			wantEndEp:   4,
+		},
+		{
+			input:       "Breaking.Bad.S02EP07.1080p.WEB-DL",
+			wantType:    TypeTV,
+			wantName:    "Breaking Bad",
+			wantSeason:  2,
+			wantSeasons: []int{2},
+			wantBeginEp: 7,
+		},
+		{
+			input:       "Inception.2010.1080p.BluRay",
+			wantType:    TypeUnknown,
+			wantName:    "Inception",
+			wantSeason:  0,
+			wantSeasons: nil,
+			wantBeginEp: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		got := Parse(tc.input, Options{DisableGlobalDefaults: true})
+		if got.Type != tc.wantType || got.Name() != tc.wantName ||
+			got.BeginSeason != tc.wantSeason || got.BeginEpisode != tc.wantBeginEp || got.EndEpisode != tc.wantEndEp {
+			t.Errorf("Parse(%q) = (type=%q name=%q s=%d e=%d-%d), want (type=%q name=%q s=%d e=%d-%d)",
+				tc.input, got.Type, got.Name(), got.BeginSeason, got.BeginEpisode, got.EndEpisode,
+				tc.wantType, tc.wantName, tc.wantSeason, tc.wantBeginEp, tc.wantEndEp)
+		}
+		gotSeasons := got.SeasonList()
+		if len(gotSeasons) != len(tc.wantSeasons) {
+			t.Errorf("Parse(%q).SeasonList() = %v, want %v", tc.input, gotSeasons, tc.wantSeasons)
+			continue
+		}
+		for i := range gotSeasons {
+			if gotSeasons[i] != tc.wantSeasons[i] {
+				t.Errorf("Parse(%q).SeasonList() = %v, want %v", tc.input, gotSeasons, tc.wantSeasons)
+				break
+			}
+		}
+	}
+}

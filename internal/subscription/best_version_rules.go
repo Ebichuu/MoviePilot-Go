@@ -19,7 +19,7 @@ const DefaultBestVersionRuleString = "4K & BLU & CNSUB > " +
 	"1080P & BLURAY & CNSUB > " +
 	"1080P & WEBDL & CNSUB > " +
 	"1080P & (BLU | REMUX | BLURAY | WEBDL) > " +
-	"720P | CNSUB | H265 | H264 | AV1"
+	"720P | CNSUB | H265 | H264"
 
 // DefaultBestVersionRuleGroup 返回内置洗版优先级规则组定义。
 func DefaultBestVersionRuleGroup() V2FilterRuleGroup {
