@@ -65,3 +65,73 @@ func TestRenderRelativeTargetCustomTemplateAndSanitization(t *testing.T) {
 		t.Fatal("expected traversal template to be rejected")
 	}
 }
+
+func TestRenderRelativeTargetMultiEpisode(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		input NamingInput
+		want  string
+	}{
+		{
+			name: "explicit_two_episodes",
+			input: NamingInput{
+				SourcePath: "/downloads/The.Office.S03E01-E02.1080p.mkv",
+				MediaType:  "电视剧",
+				Title:      "The Office",
+				Year:       "2005",
+				Season:     3,
+				Episodes:   []int{1, 2},
+			},
+			want: "The Office (2005)/Season 3/The Office - S03E01-E02 - 第 1-2 集.mkv",
+		},
+		{
+			name: "explicit_three_episode_range",
+			input: NamingInput{
+				SourcePath: "/downloads/The.Office.S03E01-E03.1080p.mkv",
+				MediaType:  "电视剧",
+				Title:      "The Office",
+				Year:       "2005",
+				Season:     3,
+				Episodes:   []int{1, 2, 3},
+			},
+			want: "The Office (2005)/Season 3/The Office - S03E01-E03 - 第 1-3 集.mkv",
+		},
+		{
+			name: "explicit_duplicate_single_episode",
+			input: NamingInput{
+				SourcePath: "/downloads/The.Office.S03E04.1080p.mkv",
+				MediaType:  "电视剧",
+				Title:      "The Office",
+				Year:       "2005",
+				Season:     3,
+				Episodes:   []int{4, 4},
+			},
+			want: "The Office (2005)/Season 3/The Office - S03E04 - 第 4 集.mkv",
+		},
+		{
+			name: "parsed_range_without_explicit_episodes",
+			input: NamingInput{
+				SourcePath: "/downloads/The.Office.S03E01-E02.1080p.mkv",
+				MediaType:  "电视剧",
+				Title:      "The Office",
+				Year:       "2005",
+			},
+			want: "The Office (2005)/Season 3/The Office - S03E01-E02 - 第 1-2 集.mkv",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := RenderRelativeTarget(tc.input, NamingTemplates{})
+			if err != nil {
+				t.Fatalf("RenderRelativeTarget() error = %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("RenderRelativeTarget() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

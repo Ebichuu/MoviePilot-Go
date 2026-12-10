@@ -87,9 +87,15 @@ func RenderRelativeTarget(input NamingInput, templates NamingTemplates) (string,
 		seasonNum = 1
 	}
 
+	var validEpisodes []int
+	for _, ep := range input.Episodes {
+		if ep > 0 {
+			validEpisodes = append(validEpisodes, ep)
+		}
+	}
 	episodeNum := 0
-	if len(input.Episodes) > 0 && input.Episodes[0] > 0 {
-		episodeNum = input.Episodes[0]
+	if len(validEpisodes) > 0 {
+		episodeNum = validEpisodes[0]
 	} else if parsed.BeginEpisode > 0 {
 		episodeNum = parsed.BeginEpisode
 	}
@@ -108,14 +114,22 @@ func RenderRelativeTarget(input NamingInput, templates NamingTemplates) (string,
 		seasonEpisode = fmt.Sprintf("S00E%02d", parsed.BeginEpisode)
 	}
 	episodeStr := ""
-	if len(input.Episodes) > 1 {
-		episodeStr = strconv.Itoa(input.Episodes[0])
-		seasonEpisode = fmt.Sprintf("S%02dE%02d-E%02d", max(seasonNum, 1), input.Episodes[0], input.Episodes[len(input.Episodes)-1])
+	if len(validEpisodes) > 1 {
+		firstEp := validEpisodes[0]
+		lastEp := validEpisodes[len(validEpisodes)-1]
+		if lastEp != firstEp {
+			episodeStr = fmt.Sprintf("%d-%d", firstEp, lastEp)
+			seasonEpisode = fmt.Sprintf("S%02dE%02d-E%02d", max(seasonNum, 1), firstEp, lastEp)
+		} else {
+			episodeStr = strconv.Itoa(firstEp)
+			seasonEpisode = fmt.Sprintf("S%02dE%02d", max(seasonNum, 1), firstEp)
+		}
 	} else if episodeNum > 0 {
-		episodeStr = strconv.Itoa(episodeNum)
-		if parsed.EndEpisode > episodeNum && len(input.Episodes) == 0 {
+		if parsed.EndEpisode > episodeNum && len(validEpisodes) == 0 {
+			episodeStr = fmt.Sprintf("%d-%d", episodeNum, parsed.EndEpisode)
 			seasonEpisode = fmt.Sprintf("S%02dE%02d-E%02d", max(seasonNum, 1), episodeNum, parsed.EndEpisode)
 		} else {
+			episodeStr = strconv.Itoa(episodeNum)
 			seasonEpisode = fmt.Sprintf("S%02dE%02d", max(seasonNum, 1), episodeNum)
 		}
 	}

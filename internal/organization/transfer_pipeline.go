@@ -253,7 +253,7 @@ func FinalizeLocalVideoTransfer(ctx context.Context, req FinalizeVideoRequest) F
 			Source:         comp.SourcePath,
 			Target:         comp.TargetPath,
 			Mode:           mode,
-			OverwriteMode:  overwriteMode,
+			OverwriteMode:  "always",
 			ExpectedSize:   size,
 			ExpectedSHA256: sum,
 		}}); perr != nil {

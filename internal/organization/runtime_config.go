@@ -34,8 +34,14 @@ func defaultRuntimeConfig() RuntimeConfig {
 			".mp4", ".mkv", ".ts", ".iso", ".rmvb", ".avi", ".mov", ".mpeg", ".mpg",
 			".wmv", ".3gp", ".asf", ".m4v", ".flv", ".m2ts", ".strm", ".tp", ".f4v",
 		},
-		SubExts:    []string{".srt", ".ass", ".ssa", ".sup"},
-		AudioExts:  []string{".mka"},
+		SubExts: []string{".srt", ".ass", ".ssa", ".sup"},
+		AudioExts: []string{
+			".aac", ".ac3", ".amr", ".caf", ".cda", ".dsf", ".dff", ".kar",
+			".m4a", ".mp1", ".mp2", ".mp3", ".mid", ".mod", ".mka", ".mpc",
+			".nsf", ".ogg", ".pcm", ".rmi", ".s3m", ".snd", ".spx", ".tak",
+			".tta", ".vqf", ".wav", ".wma", ".aifc", ".aiff", ".alac", ".adif",
+			".adts", ".flac", ".midi", ".opus", ".sfalc",
+		},
 		S0Names:    []string{"Specials", "SP"},
 		DefaultSub: "zh-cn",
 	}

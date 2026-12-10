@@ -124,3 +124,93 @@ func TestDeleteReplacedFilesRemovesOlderBestVersion(t *testing.T) {
 		t.Fatal("expected unrelated S01E02 video to remain")
 	}
 }
+
+func TestIsBluRayDirSupportsBDMVAndCertificate(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+
+	certOnly := filepath.Join(root, "CertOnlyDisc")
+	if err := os.MkdirAll(filepath.Join(certOnly, "CERTIFICATE"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !IsBluRayDir(certOnly) {
+		t.Fatal("expected CERTIFICATE-only directory to be detected as Blu-ray dir")
+	}
+
+	lowerCertOnly := filepath.Join(root, "LowerCertDisc")
+	if err := os.MkdirAll(filepath.Join(lowerCertOnly, "certificate"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !IsBluRayDir(lowerCertOnly) {
+		t.Fatal("expected lowercase certificate directory to be detected as Blu-ray dir")
+	}
+
+	fileNamedCert := filepath.Join(root, "NotADisc")
+	if err := os.MkdirAll(fileNamedCert, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fileNamedCert, "CERTIFICATE"), []byte("not a dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if IsBluRayDir(fileNamedCert) {
+		t.Fatal("expected file named CERTIFICATE not to be detected as Blu-ray dir")
+	}
+
+	regularDir := filepath.Join(root, "RegularMovie")
+	if err := os.MkdirAll(regularDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if IsBluRayDir(regularDir) {
+		t.Fatal("expected regular empty directory not to be detected as Blu-ray dir")
+	}
+}
+
+func TestDefaultRuntimeConfigAudioExtsMatchesV2(t *testing.T) {
+	t.Cleanup(func() { SetRuntimeConfig(defaultRuntimeConfig()) })
+	SetRuntimeConfig(defaultRuntimeConfig())
+
+	wantAudioExts := []string{
+		".aac", ".ac3", ".amr", ".caf", ".cda", ".dsf", ".dff", ".kar",
+		".m4a", ".mp1", ".mp2", ".mp3", ".mid", ".mod", ".mka", ".mpc",
+		".nsf", ".ogg", ".pcm", ".rmi", ".s3m", ".snd", ".spx", ".tak",
+		".tta", ".vqf", ".wav", ".wma", ".aifc", ".aiff", ".alac", ".adif",
+		".adts", ".flac", ".midi", ".opus", ".sfalc",
+	}
+	cfg := CurrentRuntimeConfig()
+	if len(cfg.AudioExts) != len(wantAudioExts) {
+		t.Fatalf("len(AudioExts) = %d, want %d (%v)", len(cfg.AudioExts), len(wantAudioExts), cfg.AudioExts)
+	}
+	for _, ext := range wantAudioExts {
+		if !IsAudioExt(ext) {
+			t.Fatalf("expected default RMT_AUDIOEXT to include %s", ext)
+		}
+	}
+
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	videoSrc := filepath.Join(srcDir, "Inception.2010.2160p.mkv")
+	videoDst := filepath.Join(dstDir, "Inception (2010) - 2160p.mkv")
+	for _, name := range []string{
+		"Inception.2010.2160p.mkv",
+		"Inception.2010.2160p.mka",
+		"Inception.2010.2160p.flac",
+		"Inception.2010.2160p.ac3",
+		"Inception.2010.2160p.aac",
+		"Inception.2010.2160p.opus",
+	} {
+		if err := os.WriteFile(filepath.Join(srcDir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	companions := FindCompanionFiles(videoSrc, videoDst)
+	if len(companions) != 5 {
+		t.Fatalf("len(companions) = %d, want 5 (%+v)", len(companions), companions)
+	}
+	for _, c := range companions {
+		if c.Kind != CompanionAudio {
+			t.Fatalf("expected CompanionAudio for %s, got %s", c.SourcePath, c.Kind)
+		}
+	}
+}

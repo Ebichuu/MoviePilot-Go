@@ -10,19 +10,22 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 )
 
-// IsBluRayDir 判断给定目录是否为蓝光原盘根目录（包含 BDMV 子目录）。
+// IsBluRayDir 判断给定目录是否为蓝光原盘根目录（包含 BDMV 或 CERTIFICATE 子目录，对齐 V2 SystemUtils.is_bluray_dir）。
 func IsBluRayDir(dirPath string) bool {
 	cleaned := strings.TrimSpace(dirPath)
 	if cleaned == "" {
 		return false
 	}
-	info, err := os.Stat(filepath.Join(cleaned, "BDMV"))
-	if err == nil && info.IsDir() {
-		return true
+	dirInfo, err := os.Stat(cleaned)
+	if err != nil || !dirInfo.IsDir() {
+		return false
 	}
-	// 兼容大小写敏感文件系统中的小写 bdmv
-	if info, err := os.Stat(filepath.Join(cleaned, "bdmv")); err == nil && info.IsDir() {
-		return true
+	// 对齐 V2 SystemUtils.is_bluray_dir：存在 BDMV 或 CERTIFICATE 子目录即视为蓝光原盘目录，
+	// 同时兼容大小写敏感文件系统中的小写目录名。
+	for _, marker := range []string{"BDMV", "bdmv", "CERTIFICATE", "certificate"} {
+		if info, err := os.Stat(filepath.Join(cleaned, marker)); err == nil && info.IsDir() {
+			return true
+		}
 	}
 	return false
 }

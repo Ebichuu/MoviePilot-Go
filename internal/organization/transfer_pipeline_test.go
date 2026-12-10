@@ -2,8 +2,10 @@ package organization
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/events"
@@ -380,6 +382,195 @@ func TestExecuteLocalTransferLatestPreservesMultiPartFiles(t *testing.T) {
 		}
 		if _, err := os.Stat(existingCD1); err != nil {
 			t.Fatalf("expected movie CD1 preserved, err=%v", err)
+		}
+	})
+}
+
+func TestExecuteLocalTransferOverwriteNeverAndSizeRejection(t *testing.T) {
+	t.Parallel()
+
+	t.Run("never_rejects_same_name_without_running_post_hooks", func(t *testing.T) {
+		t.Parallel()
+		tmp := t.TempDir()
+		dlRoot := filepath.Join(tmp, "downloads")
+		libRoot := filepath.Join(tmp, "library")
+		if err := os.MkdirAll(dlRoot, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		targetDir := filepath.Join(libRoot, "Inception (2010)")
+		if err := os.MkdirAll(targetDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		src := filepath.Join(dlRoot, "Inception.2010.2160p.mkv")
+		srcSub := filepath.Join(dlRoot, "Inception.2010.2160p.chs.srt")
+		target := filepath.Join(targetDir, "Inception (2010) - 2160p.mkv")
+		if err := os.WriteFile(src, []byte("new-payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(srcSub, []byte("new-sub"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte("existing-payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		gotEvents := map[string]int{}
+		_, err := ExecuteLocalTransfer(context.Background(), TransferRequest{
+			EntryPoint:    "unit_test",
+			SourcePath:    src,
+			SourceRoot:    dlRoot,
+			TargetPath:    target,
+			TargetRoot:    libRoot,
+			Mode:          organizer.Move,
+			OverwriteMode: "never",
+			EmitEvent: func(eventType string, _ map[string]any) {
+				gotEvents[eventType]++
+			},
+		})
+		if err == nil {
+			t.Fatal("expected error when overwrite_mode=never hits existing target")
+		}
+		if !errors.Is(err, organizer.ErrTargetExistsSkip) || !errors.Is(err, organizer.ErrOverwriteRejected) {
+			t.Fatalf("expected ErrTargetExistsSkip/ErrOverwriteRejected, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "媒体库存在同名文件，当前覆盖模式为不覆盖") {
+			t.Fatalf("unexpected error message: %q", err.Error())
+		}
+		gotBody, readErr := os.ReadFile(target)
+		if readErr != nil || string(gotBody) != "existing-payload" {
+			t.Fatalf("existing target content = %q err=%v, want existing-payload", string(gotBody), readErr)
+		}
+		if _, statErr := os.Stat(src); statErr != nil {
+			t.Fatalf("source file must be preserved when never rejects move, err=%v", statErr)
+		}
+		targetSub := filepath.Join(targetDir, "Inception (2010) - 2160p.chs.srt")
+		if _, statErr := os.Stat(targetSub); !os.IsNotExist(statErr) {
+			t.Fatalf("companion subtitle must not be transferred when primary transfer is rejected, err=%v", statErr)
+		}
+		if gotEvents[events.TypeTransferFailed] != 1 || gotEvents[events.TypeSubtitleTransferComplete] != 0 {
+			t.Fatalf("unexpected events: %v", gotEvents)
+		}
+	})
+
+	t.Run("size_rejects_smaller_and_equal_preserves_target", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			srcBody string
+			dstBody string
+		}{
+			{name: "smaller", srcBody: "tiny", dstBody: "much-larger-existing-video-payload"},
+			{name: "equal_size_different_content", srcBody: "12345678", dstBody: "abcdefgh"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				tmp := t.TempDir()
+				dlRoot := filepath.Join(tmp, "downloads")
+				libRoot := filepath.Join(tmp, "library")
+				if err := os.MkdirAll(dlRoot, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				targetDir := filepath.Join(libRoot, "Inception (2010)")
+				if err := os.MkdirAll(targetDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+
+				src := filepath.Join(dlRoot, "Inception.2010.2160p.mkv")
+				srcSub := filepath.Join(dlRoot, "Inception.2010.2160p.chs.srt")
+				target := filepath.Join(targetDir, "Inception (2010) - 2160p.mkv")
+				if err := os.WriteFile(src, []byte(tc.srcBody), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(srcSub, []byte("sub"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(target, []byte(tc.dstBody), 0o644); err != nil {
+					t.Fatal(err)
+				}
+
+				_, err := ExecuteLocalTransfer(context.Background(), TransferRequest{
+					EntryPoint:    "unit_test",
+					SourcePath:    src,
+					SourceRoot:    dlRoot,
+					TargetPath:    target,
+					TargetRoot:    libRoot,
+					Mode:          organizer.Copy,
+					OverwriteMode: "size",
+				})
+				if err == nil {
+					t.Fatalf("expected error for overwrite_mode=size (%s)", tc.name)
+				}
+				if !errors.Is(err, organizer.ErrTargetExistsSkip) {
+					t.Fatalf("expected ErrTargetExistsSkip, got %v", err)
+				}
+				if !strings.Contains(err.Error(), "媒体库存在同名文件，且质量更好") {
+					t.Fatalf("unexpected error message: %q", err.Error())
+				}
+				gotBody, readErr := os.ReadFile(target)
+				if readErr != nil || string(gotBody) != tc.dstBody {
+					t.Fatalf("target content = %q err=%v, want %q", string(gotBody), readErr, tc.dstBody)
+				}
+				targetSub := filepath.Join(targetDir, "Inception (2010) - 2160p.chs.srt")
+				if _, statErr := os.Stat(targetSub); !os.IsNotExist(statErr) {
+					t.Fatalf("companion subtitle must not run when size rejects primary file, err=%v", statErr)
+				}
+			})
+		}
+	})
+
+	t.Run("size_larger_overwrites_video_and_existing_companion", func(t *testing.T) {
+		t.Parallel()
+		tmp := t.TempDir()
+		dlRoot := filepath.Join(tmp, "downloads")
+		libRoot := filepath.Join(tmp, "library")
+		if err := os.MkdirAll(dlRoot, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		targetDir := filepath.Join(libRoot, "Inception (2010)")
+		if err := os.MkdirAll(targetDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		src := filepath.Join(dlRoot, "Inception.2010.2160p.mkv")
+		srcSub := filepath.Join(dlRoot, "Inception.2010.2160p.chs.srt")
+		target := filepath.Join(targetDir, "Inception (2010) - 2160p.mkv")
+		targetSub := filepath.Join(targetDir, "Inception (2010) - 2160p.chs.srt")
+		if err := os.WriteFile(src, []byte("much-larger-incoming-video-payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(srcSub, []byte("new"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte("tiny"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(targetSub, []byte("older-longer-subtitle"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := ExecuteLocalTransfer(context.Background(), TransferRequest{
+			EntryPoint:    "unit_test",
+			SourcePath:    src,
+			SourceRoot:    dlRoot,
+			TargetPath:    target,
+			TargetRoot:    libRoot,
+			Mode:          organizer.Copy,
+			OverwriteMode: "size",
+		})
+		if err != nil {
+			t.Fatalf("expected larger file to overwrite under size mode, err=%v", err)
+		}
+		if len(res.CompanionsTransferred) != 1 || len(res.CompanionsFailed) != 0 {
+			t.Fatalf("expected companion subtitle to overwrite like V2 extra files, got %+v", res)
+		}
+		gotVideo, _ := os.ReadFile(target)
+		if string(gotVideo) != "much-larger-incoming-video-payload" {
+			t.Fatalf("target video content = %q", string(gotVideo))
+		}
+		gotSub, _ := os.ReadFile(targetSub)
+		if string(gotSub) != "new" {
+			t.Fatalf("target companion subtitle = %q, want new", string(gotSub))
 		}
 	})
 }

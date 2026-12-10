@@ -28,6 +28,27 @@ const (
 	Symlink  Mode = "symlink"
 )
 
+// ErrTargetExistsSkip 表示目标文件已存在且当前覆盖策略（never / size）拒绝覆盖。
+var ErrTargetExistsSkip = errors.New("媒体库存在同名文件，跳过覆盖")
+
+// ErrOverwriteRejected 是 ErrTargetExistsSkip 的语义别名，标识覆盖策略拒绝覆盖同名目标文件。
+var ErrOverwriteRejected = ErrTargetExistsSkip
+
+// OverwriteRejectedError 描述因覆盖策略（never / size）拒绝覆盖同名目标文件的错误。
+type OverwriteRejectedError struct {
+	Mode    string
+	Target  string
+	Message string
+}
+
+func (e *OverwriteRejectedError) Error() string {
+	return e.Message
+}
+
+func (e *OverwriteRejectedError) Unwrap() error {
+	return ErrTargetExistsSkip
+}
+
 // Operation 是不可变整理计划中的单个文件操作。
 type Operation struct {
 	Source         string `json:"source"`
@@ -279,10 +300,14 @@ func executeOperation(
 		if err := verifyPlannedTarget(ctx, operation); err != nil {
 			switch strings.ToLower(strings.TrimSpace(operation.OverwriteMode)) {
 			case "never":
-				// V2 never：目标已存在时跳过，不覆盖也不删除源文件。
-				return nil
+				// V2 never：目标已存在时不覆盖、不删除源文件，并返回明确拒绝状态。
+				return &OverwriteRejectedError{
+					Mode:    "never",
+					Target:  operation.Target,
+					Message: "媒体库存在同名文件，当前覆盖模式为不覆盖",
+				}
 			case "size":
-				// V2 size：仅在源文件体积更大时覆盖，否则保留现有目标。
+				// V2 size：仅在源文件体积更大时覆盖，否则保留现有目标并返回明确拒绝状态。
 				existingSize := existingInfo.Size()
 				if existingInfo.Mode()&os.ModeSymlink != 0 {
 					if statInfo, statErr := os.Stat(operation.Target); statErr == nil {
@@ -290,7 +315,11 @@ func executeOperation(
 					}
 				}
 				if sourceInfo.Size() <= existingSize {
-					return nil
+					return &OverwriteRejectedError{
+						Mode:    "size",
+						Target:  operation.Target,
+						Message: "媒体库存在同名文件，且质量更好",
+					}
 				}
 				if rmErr := os.Remove(operation.Target); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 					return fmt.Errorf("移除旧目标文件失败: %w", rmErr)
