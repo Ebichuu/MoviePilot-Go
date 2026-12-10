@@ -61,6 +61,7 @@ type Report struct {
 	Differential    DifferentialSummary `json:"differential"`
 	Coverage        []DomainCoverage    `json:"coverage"`
 	CoverageSummary CoverageSummary     `json:"coverage_summary"`
+	Conditions      []ParityCondition   `json:"conditions"`
 }
 
 type EvaluateOptions struct {
@@ -122,7 +123,10 @@ func Evaluate(repoRoot string, manifest Manifest, v2Root string) (Report, error)
 
 func EvaluateWithOptions(repoRoot string, manifest Manifest, opts EvaluateOptions) (Report, error) {
 	v2Root := opts.V2Root
-	rep := Report{ByDomain: make(map[string]int)}
+	rep := Report{
+		ByDomain:   make(map[string]int),
+		Conditions: documentedParityConditions(),
+	}
 	domainCounts := make(map[string]domainCounter)
 	addResult := func(domain, item string, ok bool, detail string) {
 		rep.TotalChecks++

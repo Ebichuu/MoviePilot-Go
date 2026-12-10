@@ -67,46 +67,111 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
 
 ## V2 对齐进度（双边实测覆盖清单）
 
-> **对齐判定规则**：只有经过上游 Python V2（`v2.15.6`）与 Go 后端**双边实测**且 **100% 一致**的模块才标记为 `ALIGNED`（已对齐）；静态清单检查与 Go 单侧行为测试仅作为覆盖清单，统一标记为 `UNVERIFIED_INVENTORY`，**不计入已对齐**。
+> **对齐判定规则**：只有经过上游 Python V2（`v2.15.6`）与 Go 后端**双边实测**且 **100% 通过**的模块才标记为 `ALIGNED`（已对齐）；静态清单检查与 Go 单侧行为测试仅作为覆盖清单，统一标记为 `UNVERIFIED_INVENTORY`，**不计入已对齐**。凡对比器存在安全加固、上游 V2 缺陷、闭源替身、有意兼容差异或字段归一化的域，均在 `条件/说明` 列与下方清单中显式标注（并在 `go run ./tools/v2-parity` 报告与单元测试中强制校验）。
 
-当前实测汇总（`go run ./tools/v2-parity -v2-root <moviepilot_v2> -require-v2`）：**30/30** 个双边实测域全部 `ALIGNED`（**1,263/1,263** 用例一致，0 偏差）；另有 16 个静态/Go 单侧检查域（`273/273`）保持 `UNVERIFIED_INVENTORY`。
+当前实测汇总（`go run ./tools/v2-parity -v2-root <moviepilot_v2> -require-v2`）：**30/30** 个双边实测域全部 `ALIGNED`（**1,263/1,263** 用例通过，0 未记录偏差；其中 **11** 个域为 `0` 条件严格一致，**19** 个域含共 **36** 项显式登记的条件放行，详见下方清单）；另有 16 个静态/Go 单侧检查域（`273/273`）保持 `UNVERIFIED_INVENTORY`。
 
-| 域 / 模块 | 分级 | 状态 | 双边实测用例 | 覆盖范围 |
-| --- | --- | --- | --- | --- |
-| `transfer` | 核心引擎 | `ALIGNED` | `39/39` | 媒体路径识别、命名模板渲染、洗版覆盖（`never`/`size`/`always`/`latest`）、蓝光 BDMV、伴生字幕/音轨 |
-| `workflow` | 核心引擎 | `ALIGNED` | `29/29` | 种子过滤规则、条件表达式求值、DAG 分支与汇合调度 |
-| `subscription` | 核心引擎 | `ALIGNED` | `56/56` | 订阅匹配、季集过滤、洗版优先级梯度、订阅状态流转 |
-| `search` | 核心引擎 | `ALIGNED` | `28/28` | 种子标题解析、搜索结果过滤、去重与排序 |
-| `api` | 核心 API | `ALIGNED` | `26/26` | 基础 HTTP API 只读与响应契约 |
-| `api_auth` | 全量鉴权 | `ALIGNED` | `312/312` | 全量在范围内 V2 HTTP 接口（312/312）鉴权分层与防水平越权（含 `/api/v2` 镜像） |
-| `api_history` | Priority-1 | `ALIGNED` | `25/25` | 整理历史与下载历史查询、删除及关联文件/记录副作用 |
-| `api_storage` | Priority-1 | `ALIGNED` | `31/31` | 本地存储浏览、建目录、重命名、删除、上传/下载与路径穿越防护 |
-| `api_transfer` | Priority-1 | `ALIGNED` | `26/26` | 手动整理（`move`/`copy`/`link`/`softlink`）、命名预览与整理队列状态 |
-| `api_download` | Priority-1 | `ALIGNED` | `21/21` | 下载器任务查询、开始/暂停/删除（含 `delete_files` 联动）与状态对账 |
-| `api_system_write` | Priority-1 | `ALIGNED` | `29/29` | `/system/env` 持久化、系统设置写入、定时任务触发与重启/升级接口 |
-| `api_site_write` | Priority-1 | `ALIGNED` | `22/22` | 站点增删改、优先级/开关更新、CookieCloud 同步与索引器配置写入 |
-| `api_users_mfa` | Priority-1 | `ALIGNED` | `79/79` | 登录令牌、票据兑换、用户 CRUD/头像/权限、TOTP MFA 与 Passkey/WebAuthn（25 个接口 + 落库状态） |
-| `api_subscribe` | Priority-2 | `ALIGNED` | `68/68` | 订阅 CRUD、状态/复位、历史、用户/媒体订阅、热门/分享/关注/复用、Seerr 与权限校验 |
-| `api_workflow` | Priority-2 | `ALIGNED` | `42/42` | 工作流 CRUD、启用/暂停/重置、DAG 执行、事件/动作元数据、分享/复用与权限校验 |
-| `api_search` | Priority-2 | `ALIGNED` | `18/18` | 标题/媒体/TMDB/豆瓣搜索、最近搜索结果缓存与站点过滤查询 |
-| `api_media` | Priority-2 | `ALIGNED` | `52/52` | 媒体识别、详情/季集/演职员、本地刮削、TMDB/豆瓣/Bangumi 与字幕查询接口 |
-| `api_message_webhook` | Priority-2 | `ALIGNED` | `32/32` | Web/Telegram 消息收发、通知设置与历史、WebPush 订阅/410 清理及 Emby/Jellyfin/Plex Webhook |
-| `api_mediaserver` | Priority-2 | `ALIGNED` | `28/28` | 媒体服务器列表/媒体库、最近入库、继续观看、入库确认、播放链接与条目同步接口 |
-| `api_dashboard` | Priority-2 | `ALIGNED` | `24/24` | 仪表板统计、资源占用（CPU/内存/网络/存储）、下载器概况、日程进度与整理趋势（含 `2` 令牌接口） |
-| `api_site_read` | Priority-2 | `ALIGNED` | `31/31` | 站点列表/详情/图标/统计/用户数据、站点分类/资源浏览、认证与支持列表只读接口 |
-| `api_recommend_discover` | Priority-3 | `ALIGNED` | `40/40` | `/recommend/*`、`/discover/*`、`/anilist/*`（28 个推荐/探索/AniList 展示接口，基于本地伪造 TMDB/豆瓣/Bangumi/AniList 服务双边实测） |
-| `api_torrent_cache` | Priority-3 | `ALIGNED` | `12/12` | `/torrent/*` 种子缓存查询、重识别、刷新与清理接口 |
-| `api_plugin` | Priority-3 | `ALIGNED` | `38/38` | Go 原生 `/plugin/*`（22 个在范围内插件列表/配置/数据/表单/页面/远程组件/图标/状态接口） |
-| `api_system_read` | Priority-3 | `ALIGNED` | `70/70` | 剩余 `/system/*` 只读、诊断、网络测试、图片代理（含 ETag/SSRF 防护）、日志下载与实时日志/进度 SSE 接口 |
-| `bg_download_transfer` | Background | `ALIGNED` | `14/14` | 后台下载完成扫描与自动整理闭环（qBittorrent 状态对账、标签流转、入库文件树与整理历史落库） |
-| `bg_subscribe_refresh_rss` | Background | `ALIGNED` | `11/11` | 后台订阅 RSS 轮询、自动匹配、洗版梯度升级、下载提交与状态收敛闭环 |
-| `bg_delete_linkage` | Background | `ALIGNED` | `9/9` | 整理历史删除 → 源文件/下载任务联动清理（含 `move` 模式删种判定与下载中删除联动） |
-| `bg_site_sync` | Background | `ALIGNED` | `13/13` | 后台站点连通性/签到检测与 NexusPHP 用户数据解析落库、统计更新及低分享率/未读消息通知副作用 |
-| `bg_mediaserver_sync` | Background | `ALIGNED` | `38/38` | 后台 Emby / Jellyfin 媒体库全量同步、增量入库更新与下架条目清理闭环 |
+| 域 / 模块 | 分级 | 状态 | 双边实测用例 | 条件/说明 | 覆盖范围 |
+| --- | --- | --- | --- | --- | --- |
+| `transfer` | 核心引擎 | `ALIGNED` | `39/39` | `0`（严格一致） | 媒体路径识别、命名模板渲染、洗版覆盖（`never`/`size`/`always`/`latest`）、蓝光 BDMV、伴生字幕/音轨 |
+| `workflow` | 核心引擎 | `ALIGNED` | `29/29` | `0`（严格一致） | 种子过滤规则、条件表达式求值、DAG 分支与汇合调度 |
+| `subscription` | 核心引擎 | `ALIGNED` | `56/56` | `0`（严格一致） | 订阅匹配、季集过滤、洗版优先级梯度、订阅状态流转 |
+| `search` | 核心引擎 | `ALIGNED` | `28/28` | `0`（严格一致） | 种子标题解析、搜索结果过滤、去重与排序 |
+| `api` | 核心 API | `ALIGNED` | `26/26` | `3 项条件` | 基础 HTTP API 只读与响应契约 |
+| `api_auth` | 全量鉴权 | `ALIGNED` | `312/312` | `2 项条件` | 全量在范围内 V2 HTTP 接口（312/312）鉴权分层与防水平越权（含 `/api/v2` 镜像） |
+| `api_history` | Priority-1 | `ALIGNED` | `25/25` | `1 项条件` | 整理历史与下载历史查询、删除及关联文件/记录副作用 |
+| `api_storage` | Priority-1 | `ALIGNED` | `31/31` | `3 项条件` | 本地存储浏览、建目录、重命名、删除、上传/下载与路径穿越防护 |
+| `api_transfer` | Priority-1 | `ALIGNED` | `26/26` | `1 项条件` | 手动整理（`move`/`copy`/`link`/`softlink`）、命名预览与整理队列状态 |
+| `api_download` | Priority-1 | `ALIGNED` | `21/21` | `0`（严格一致） | 下载器任务查询、开始/暂停/删除（含 `delete_files` 联动）与状态对账 |
+| `api_system_write` | Priority-1 | `ALIGNED` | `29/29` | `2 项条件` | `/system/env` 持久化、系统设置写入、定时任务触发与重启/升级接口 |
+| `api_site_write` | Priority-1 | `ALIGNED` | `22/22` | `1 项条件` | 站点增删改、优先级/开关更新、CookieCloud 同步与索引器配置写入 |
+| `api_users_mfa` | Priority-1 | `ALIGNED` | `79/79` | `3 项条件` | 登录令牌、票据兑换、用户 CRUD/头像/权限、TOTP MFA 与 Passkey/WebAuthn（25 个接口 + 落库状态） |
+| `api_subscribe` | Priority-2 | `ALIGNED` | `68/68` | `1 项条件` | 订阅 CRUD、状态/复位、历史、用户/媒体订阅、热门/分享/关注/复用、Seerr 与权限校验 |
+| `api_workflow` | Priority-2 | `ALIGNED` | `42/42` | `2 项条件` | 工作流 CRUD、启用/暂停/重置、DAG 执行、事件/动作元数据、分享/复用与权限校验 |
+| `api_search` | Priority-2 | `ALIGNED` | `18/18` | `3 项条件` | 标题/媒体/TMDB/豆瓣搜索、最近搜索结果缓存与站点过滤查询 |
+| `api_media` | Priority-2 | `ALIGNED` | `52/52` | `1 项条件` | 媒体识别、详情/季集/演职员、本地刮削、TMDB/豆瓣/Bangumi 与字幕查询接口 |
+| `api_message_webhook` | Priority-2 | `ALIGNED` | `32/32` | `0`（严格一致） | Web/Telegram 消息收发、通知设置与历史、WebPush 订阅/410 清理及 Emby/Jellyfin/Plex Webhook |
+| `api_mediaserver` | Priority-2 | `ALIGNED` | `28/28` | `2 项条件` | 媒体服务器列表/媒体库、最近入库、继续观看、入库确认、播放链接与条目同步接口 |
+| `api_dashboard` | Priority-2 | `ALIGNED` | `24/24` | `0`（严格一致） | 仪表板统计、资源占用（CPU/内存/网络/存储）、下载器概况、日程进度与整理趋势（含 `2` 令牌接口） |
+| `api_site_read` | Priority-2 | `ALIGNED` | `31/31` | `2 项条件` | 站点列表/详情/图标/统计/用户数据、站点分类/资源浏览、认证与支持列表只读接口 |
+| `api_recommend_discover` | Priority-3 | `ALIGNED` | `40/40` | `2 项条件` | `/recommend/*`、`/discover/*`、`/anilist/*`（28 个推荐/探索/AniList 展示接口，基于本地伪造 TMDB/豆瓣/Bangumi/AniList 服务双边实测） |
+| `api_torrent_cache` | Priority-3 | `ALIGNED` | `12/12` | `0`（严格一致） | `/torrent/*` 种子缓存查询、重识别、刷新与清理接口 |
+| `api_plugin` | Priority-3 | `ALIGNED` | `38/38` | `1 项条件` | Go 原生 `/plugin/*`（22 个在范围内插件列表/配置/数据/表单/页面/远程组件/图标/状态接口） |
+| `api_system_read` | Priority-3 | `ALIGNED` | `70/70` | `3 项条件` | 剩余 `/system/*` 只读、诊断、网络测试、图片代理（含 ETag/SSRF 防护）、日志下载与实时日志/进度 SSE 接口 |
+| `bg_download_transfer` | Background | `ALIGNED` | `14/14` | `0`（严格一致） | 生产运行时 `downloadflow`/`organizationflow`（qBittorrent + Transmission）下载完成扫描、标签流转、自动入库文件树与整理历史落库闭环 |
+| `bg_subscribe_refresh_rss` | Background | `ALIGNED` | `11/11` | `1 项条件` | 生产运行时 `subscriptionflow.RSSHandler` + `downloadflow` 订阅 RSS 轮询、自动匹配、洗版梯度升级、下载提交与状态收敛闭环 |
+| `bg_delete_linkage` | Background | `ALIGNED` | `9/9` | `0`（严格一致） | `app.go` 生产装配 `DownloadDeleteLinkage` 整理历史删除 → 源文件/下载任务联动清理（含 `move` 模式删种判定与下载中删除联动） |
+| `bg_site_sync` | Background | `ALIGNED` | `13/13` | `2 项条件` | 生产运行时 `site_signin` 与 `site_userdata_refresh` 站点连通性/签到检测、NexusPHP 用户数据解析落库、统计更新及低分享率/未读消息通知副作用 |
+| `bg_mediaserver_sync` | Background | `ALIGNED` | `38/38` | `0`（严格一致） | 生产运行时 `mediaserver_sync` Emby / Jellyfin 媒体库全量同步、增量入库更新与下架条目清理闭环 |
 
 > **不纳入对比范围（45 个原版接口，共 357 个 V2 接口中的裁剪边界）**：AI / LLM / Agent / MCP（31 个）+ AI 辅助路由（3 个）+ Python 插件市场（6 个）+ 非 Telegram / WebPush 第三方通知渠道（5 个），其余 **312/312** 个在范围内接口与 5 类后台核心业务流均已完成双边实测对齐。
 >
 > **关于静态清单域与 V2 闭源组件说明**：16 个静态/Go 单侧检查域（`273/273`，含 `behavior_*`、事件/动作/设置清单及 20 种站点 Schema 清单）仍严格标记为 `UNVERIFIED_INVENTORY` 以区分双边实测证据；上游开源 `moviepilot_v2` 仓库不包含闭源 `app.helper.sites`（`SitesHelper`），相关探针仅对该闭源索引表注入确定性夹具桩，实际解析与执行均直接运行上游开源的 `SiteChain`、`IndexerModule`、`NexusPhpSiteUserInfo` 及各业务 Chain/FastAPI 路由。
+
+### 带条件一致 / 放行差异清单
+
+下表与 [`tools/v2-parity/coverage.go`](tools/v2-parity/coverage.go) 中的 `documentedParityConditions()` 一一对应，并由 `TestDocumentedParityConditions` 持续校验每条记录的域、分类与源码行号引用（共 **36** 项）：
+
+#### 1. 安全加固（`SECURITY_HARDENING`，4 项）
+
+| 域 | 用例 | 源码位置 | V2 行为 | Go 行为 | 原因 |
+| --- | --- | --- | --- | --- | --- |
+| `api_auth` | `GET /api/v1/mfa/status/{username}` | `diff_api_auth.go:893` | 公开无鉴权接口，可查询任意用户 MFA 状态 | 仅允许本人或超级管理员访问，拒绝匿名与跨用户查询 | 防止未认证的用户名与 MFA 开启状态枚举 |
+| `api_storage` | `storage:security_*`（5 项路径穿越与根目录删除） | `diff_api_files.go:1738` | `LocalStorage` 无根目录沙箱限制，允许 `../` 越界访问 | 严格锁定配置根目录，拒绝 `../` 越界及 `.` 根目录删除（HTTP 400 `success=false`） | 本地存储沙箱路径穿越防护，校验目录外哨兵文件不被泄露或篡改 |
+| `api_site_read` | `site_read:list_sites, rss_sites_filtered, get_site_*` | `diff_api_dash_site.go:2173` | 站点只读接口明文返回 `cookie`、`apikey`、`token` | 保留全部 21 个 V2 `schemas.Site` 键与非敏感值，敏感凭据脱敏为 `null` | 防止已加密落库的站点凭据经只读 API 回泄 |
+| `api_system_read` | `img:disallowed_*/invalid_*/non_image_*/svg_*`, `cache_img:disallowed_host_ssrf` | `diff_api_sys_read.go:1451` | SSRF / 非法协议 / 非图片 / SVG 校验失败时返回 HTTP 200 `null` | 显式返回 HTTP 4xx/502 错误，合法图片附带 `X-Content-Type-Options: nosniff` | SSRF/XSS 防护与明确错误语义；双边均确保不返回图片字节 |
+
+#### 2. 上游 V2 缺陷（`UPSTREAM_V2_BUG`，3 项）
+
+| 域 | 用例 | 源码位置 | V2 行为 | Go 行为 | 原因 |
+| --- | --- | --- | --- | --- | --- |
+| `api` | `cookiecloud:get_missing_uuid` | `diff_api.go:610` | `app/api/servcookie.py:107` 调用 `anyio.Path.exists()` 缺少 `await`，触发 `FileNotFoundError`（HTTP 500） | 返回 HTTP 404 `{"success":false,"message":"Item not found","data":null}` | 已确认的上游 `v2.15.6` 漏 `await` 缺陷；Go 按原版 108 行意图返回 404 |
+| `api_storage` | `storage:qrcode_local`, `storage:check_local` | `diff_api_files.go:1464` | `filemanager/__init__.py:197,217` 返回 `None` 导致 `storage.py:34,66` 解包崩溃（HTTP 500） | 返回 HTTP 200 `{"success":false,"message":"..."}`，与 `/storage/auth_url/local` 一致 | 已确认的上游 `v2.15.6` `None` 解包缺陷 |
+| `api_mediaserver` | `mediaserver:exists_local_tv_season_hit` | `diff_api_msg_ms.go:2373` | `app/db/mediaserver_oper.py:126` 用 `int` 季号查 JSON 字符串键 `seasoninfo`，误判 `success=false` | 统一键类型命中季信息，返回 `success=true` 及 `data.item.id="emby-series-1"` | 已确认的上游 `v2.15.6` JSON 键 `int` vs `str` 缺陷 |
+
+#### 3. 原版闭源模块替身（`CLOSED_SOURCE_V2_STUB`，5 项）
+
+| 域 | 用例 | 源码位置 | V2 行为 | Go 行为 | 原因 |
+| --- | --- | --- | --- | --- | --- |
+| `api_site_write` | `site_write:*`（CookieCloud 同步与认证站点表） | `diff_api_ops.go:1564` | `probe_api_ops.py` 仅对闭源 `SitesHelper` 注入确定性夹具索引表，实际执行开源 `site.py` 与 `CookieCloudChain` | 真实站点写接口与 CookieCloud 同步对接同一夹具索引与本地伪造服务 | 上游开源仓不含闭源 `app.helper.sites` |
+| `api_search` | `search:title_*`, `search:media_*` | `diff_api_search_media.go:1409` | `probe_api_search_media.py` 注入确定性 `SitesHelper` 夹具指向本地伪造 NexusPHP 服务 | 通过本地测试适配器访问同一 `127.0.0.1` 伪造 NexusPHP 响应 | 上游 `SitesHelper` 闭源且 Go 生产索引器拦截私网回环，双边解析完全一致的 HTML |
+| `api_site_read` | `site_read:auth_sites, supporting, category_supported, resource_*` | `diff_api_dash_site.go:2360` | `probe_api_dash_site.py` 注入确定性 `SitesHelper` 夹具，真实执行开源 `SiteChain`/`SiteSpider` | 真实 Go 内置站点目录与 `NexusPHPAdapter` 解析同一响应 | 上游 `SitesHelper` 闭源；夹具仅提供站点元数据 |
+| `bg_subscribe_refresh_rss` | `bg_subscribe_refresh_rss`（V2 RSS 站点索引） | `diff_bg_sub_rss.go:1931` | `probe_bg_pipelines.py` 为闭源 `SitesHelper` 提供夹具元数据，真实执行 `SubscribeChain.refresh` | 真实生产 `subscriptionflow.NewRSSHandler` + `downloadflow.Handler` 对接同一伪造 RSS 与 qBittorrent | 闭源 `SitesHelper` 仅提供站点元数据，RSS 解析/洗版/下载提交严格双边一致 |
+| `bg_site_sync` | `harness:live_nexusphp_traffic` | `diff_bg_sync.go:1728` | `probe_bg_sync.py` 注入 `SitesHelper` 夹具，真实执行 `SiteChain.test` 与 `NexusPhpSiteUserInfo` 解析 | 真实 Go `site_signin` 与 NexusPHP 用户数据解析器访问同一伪造站 | 闭源 `SitesHelper` 缺席开源仓；实现双边真实 HTML 解析与通知比对 |
+
+#### 4. 已知有意兼容差异（`INTENTIONAL_COMPAT_DIFF`，14 项）
+
+| 域 | 用例 | 源码位置 | V2 行为 | Go 行为 | 原因 |
+| --- | --- | --- | --- | --- | --- |
+| `api` | `workflow:event_types` | `diff_api.go:699` | 返回包含 AI 事件（`agent.*`） | 按设计不包含 `agent.*`，其余全部事件与标题严格一致 | Go 设计裁剪边界明确不含 AI/Agent |
+| `api_auth` | 超级管理员 / 管理权限不足状态码 | `diff_api_auth.go:638` | `get_current_active_superuser` / `manage_user` 抛 HTTP `400` | 返回标准 HTTP `403 Forbidden`（同文案 `"用户权限不足"`） | 更规范的 HTTP 鉴权语义，权限矩阵 100% 一致 |
+| `api_system_write` | `system_write:runscheduler_unknown_jobid` | `diff_api_ops.go:2085` | `Scheduler.start` 对未知任务 ID 静默返回 `success=true` | 明确返回 `success=false`（`"后台服务不存在"`） | 避免对非法任务 ID 静默假成功 |
+| `api_system_write` | `system_write:env_post_invalid_int` | `diff_api_ops.go:2138` | `generic_type_converter` 将非法整数字符串重置为默认值并返回 `success=true` | 严格拒绝非法整数（`success=false`）且不覆盖持久化配置 | 防止非法配置值静默覆盖既有设置 |
+| `api_users_mfa` | `login:inactive_user`, `login:otp_required_wrong_code` | `diff_api_users.go:1715` | 未激活账号与错误 OTP 均返回 HTTP 401 通用文案 `"用户名或密码错误"` | 返回相同 HTTP 401 与外层结构，给出具体文案（`"用户未激活"` / `"用户名、密码或验证码错误"`） | 已知登录报错文案微调，状态码与 JSON 契约一致 |
+| `api_users_mfa` | `user:*_non_superuser*`（6 项权限用例） | `diff_api_users.go:1719` | 非超管操作用户管理返回 HTTP `400` | 返回 HTTP `403`（相同外层结构与 `"用户权限不足"` 文案） | 统一使用 HTTP 403 表示鉴权不足 |
+| `api_users_mfa` | `user:list_admin`, `user:current_*`, `user:get_*` | `diff_api_users.go:2005` | `schemas.User` 返回 9 个字段 | `projectUserV2` 返回全部 9 个 V2 字段并附加 `nickname`（及 `settings.nickname`） | 增量兼容展示字段，原版 9 个字段齐全且语义一致 |
+| `api_workflow` | `wf:list_*`, `wf:get_dag_*` | `diff_api_sub_wf.go:3266` | 未设置的 `timer`/`description` 序列化为 `null` | Go 字符串零值序列化为 `""` | 前端对 `null` 与 `""` 等价处理 |
+| `api_workflow` | `wf:event_types` | `diff_api_sub_wf.go:3670` | 包含 AI 事件（`agent.*`） | 不包含 `agent.*`，其余事件完全一致 | Go 设计裁剪边界不含 AI/Agent |
+| `api_search` | `search:recommend_disabled` | `diff_api_search_media.go:2079` | `/search/recommend` 为 AI Agent 推荐接口（未启用时关闭） | 按设计返回 HTTP 200 `Response{success:false}` | AI/Agent 能力不纳入 Go 范围 |
+| `api_plugin` | `plugin:remotes_bad_token` | `diff_api_p3_display.go:2025` | 无效静态令牌返回 HTTP `403` | `requireFrontendOrBearerToken` 返回 HTTP `401` | Go 令牌中间件统一以 401 拒绝缺失/无效凭据 |
+| `api_system_read` | `global:wrong_token_rejected`, `global:missing_token_rejected` | `diff_api_sys_read.go:1311` | 错误令牌返回 `403`，缺参返回 `422` | 缺失或错误令牌统一返回 HTTP `401` | Go 静态令牌鉴权中间件统一以 401 拒绝 |
+| `api_system_read` | `progress:sse_idle_batchrename` | `diff_api_sys_read.go:1915` | 未启动进度键时 SSE 推送 `data: null` | 推送结构化空闲对象 `{"enable":false,"value":0,"text":"","data":{}}` | 避免 SSE 客户端空指针解引用，同时明确表示 `enable=false` |
+| `bg_site_sync` | `userdata:expired_cookie_rejected` | `diff_bg_sync.go:1817` | Cookie 失效时仍落库一条含 `err_msg`、空 `username` 的 `SiteUserData` 行 | 返回刷新错误且不写入空/失败的历史行 | 避免污染 `site_userdata` 历史统计表；双边均无有效用户数据落库 |
+
+#### 5. 测试夹具与字段归一化（`HARNESS_NORMALIZATION`，10 项）
+
+| 域 | 用例 | 源码位置 | V2 行为 | Go 行为 | 原因 |
+| --- | --- | --- | --- | --- | --- |
+| `api` | `media:recognize_file` | `diff_api.go:942` | `meta_info` 返回完整 `MetaBase` 字典 | 顶层键严格一致，`meta_info` 比对 9 个核心识别字段 | 聚焦核心媒体识别语义，忽略内部辅助字段 |
+| `api_history` | `history:transfer_list_*` | `diff_api_files.go:1524` | 失败整理记录的空 `dest` 可能为 `null` 或 `""` | 空 `dest` 将 `""` 与 `null` 视为等价，其余字段与副作用严格一致 | SQLAlchemy `Optional[str]` 与 Go `string` 的空值序列化差异 |
+| `api_storage` | `storage:list_*` | `diff_api_files.go:1638` | 返回宿主机绝对路径（`{{ROOT}}/work/...`）与目录 `extension=null` | 返回沙箱相对路径（`/work/...`）与目录 `extension=""` | Go 本地存储根目录沙箱化所致；比对器剥离 `{{ROOT}}` 并等价目录空扩展名 |
+| `api_transfer` | `transfer:episode_format_recommend_dir` | `diff_api_files.go:1843` | 推荐含 `{ep}` 占位符的集数提取模板 | 校验返回包含 `{ep}` 的等效模板与非空 `sample_file` | 同一目录存在多种合法集数提取模板表达 |
+| `api_subscribe` | `sub:list_*, get_*, media_*, history_*` | `diff_api_sub_wf.go:3087` | 返回完整 Pydantic `Subscribe`/`SubscribeHistory` 对象 | 校验全部核心业务字段（名称、类型、年份、季号、集数等）及 DB/调度器副作用 | 聚焦订阅核心契约，排除自增 ID 与时间戳 |
+| `api_search` | `search:title_hit, media_tmdb_hit, last_*` | `diff_api_search_media.go:1922` | 返回完整 `Context` 字典（`meta_info`、`torrent_info`、`media_info`） | 校验核心 `context`/`torrent_info`/`meta_info` 键值与 10 个核心 `media_info` 字段 | 搜索结果聚焦核心契约；完整 58/68 键 `MediaInfo` 在 `api_media` 严格校验 |
+| `api_media` | `media:search_person`, TMDB/豆瓣/Bangumi 演职员与人物详情 | `diff_api_search_media.go:2364` | 返回 ~30 键完整 Pydantic `schemas.MediaPerson` 对象 | 校验核心人物字段（`source`、`id`、`name`、`character`、`biography`、头像/图片） | Go 省略跨数据源未使用的可选字段，核心展示字段双边一致 |
+| `api_mediaserver` | `mediaserver:play_nested_path, library_*, latest_*, playing_*` | `diff_api_msg_ms.go:2339` | 嵌套播放 URL 不转义斜杠，本地图片 URL 附加 `#mp_sig=...` 片段 | URL 转义嵌套斜杠（`%2F`）且不附 `#mp_sig`；比对器归一化编码并剥离签名片段 | 运行时 URL 编码与签名片段差异，主机/路径/查询参数与元数据严格一致 |
+| `api_recommend_discover` | `recommend:*`, `discover:*`, `anilist:detail_*` | `diff_api_p3_display.go:1694` | 返回 58 键完整 `schemas.MediaInfo` | 当前校验 16 个核心 `MediaInfo` 键值（不同于 `diff_api_search_media.go` 的全键校验） | 历史核心字段比对器，后续可收紧为 58 键全量一致 |
+| `api_recommend_discover` | `anilist:credits`, `anilist:person` | `diff_api_p3_display.go:1790` | 返回 ~30 键完整 `schemas.MediaPerson` | Go AniList 人物接口输出 ~9–15 键精简映射，比对器校验核心非空人物字段 | Go 省略 AniList 不适用的 TMDB/豆瓣人物字段，核心字段与 V2 一致 |
 
 ## 快速开始
 

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -410,6 +412,117 @@ func TestV2ParityRequireEnvEnforcement(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("expected live domain %q in Coverage Matrix when V2 root missing", dom)
+		}
+	}
+}
+
+func TestDocumentedParityConditions(t *testing.T) {
+	t.Parallel()
+
+	conds := documentedParityConditions()
+	if len(conds) == 0 {
+		t.Fatalf("documentedParityConditions() returned empty slice")
+	}
+
+	registeredLive := make(map[string]struct{}, len(registeredLiveDiffDomains))
+	for _, spec := range registeredLiveDiffDomains {
+		registeredLive[spec.Domain] = struct{}{}
+	}
+
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parityDir := filepath.Join(repoRoot, "tools", "v2-parity")
+	lineCountCache := make(map[string]int)
+	seen := make(map[string]struct{}, len(conds))
+
+	for i, c := range conds {
+		if _, ok := registeredLive[c.Domain]; !ok {
+			t.Errorf("condition[%d] domain %q is not a registered live differential domain", i, c.Domain)
+		}
+		if !isValidParityConditionCategory(c.Category) {
+			t.Errorf("condition[%d] (%s / %s) has invalid category %q", i, c.Domain, c.Case, c.Category)
+		}
+		if strings.TrimSpace(c.Case) == "" {
+			t.Errorf("condition[%d] (%s) has empty Case", i, c.Domain)
+		}
+		if strings.TrimSpace(c.V2Behavior) == "" {
+			t.Errorf("condition[%d] (%s / %s) has empty V2Behavior", i, c.Domain, c.Case)
+		}
+		if strings.TrimSpace(c.GoBehavior) == "" {
+			t.Errorf("condition[%d] (%s / %s) has empty GoBehavior", i, c.Domain, c.Case)
+		}
+		if strings.TrimSpace(c.Reason) == "" {
+			t.Errorf("condition[%d] (%s / %s) has empty Reason", i, c.Domain, c.Case)
+		}
+
+		// Verify CodeRef points to an existing file in tools/v2-parity/ with a valid line number.
+		filePart, linePart, hasColon := strings.Cut(strings.TrimSpace(c.CodeRef), ":")
+		if filePart == "" || strings.Contains(filePart, "/") || strings.Contains(filePart, "\\") {
+			t.Errorf("condition[%d] (%s / %s) CodeRef %q must be a filename[:line] in tools/v2-parity/", i, c.Domain, c.Case, c.CodeRef)
+			continue
+		}
+		fullPath := filepath.Join(parityDir, filePart)
+		totalLines, cached := lineCountCache[filePart]
+		if !cached {
+			raw, readErr := os.ReadFile(fullPath)
+			if readErr != nil {
+				t.Errorf("condition[%d] (%s / %s) CodeRef %q does not exist in tools/v2-parity/: %v", i, c.Domain, c.Case, c.CodeRef, readErr)
+				continue
+			}
+			totalLines = bytes.Count(raw, []byte{'\n'}) + 1
+			lineCountCache[filePart] = totalLines
+		}
+		if hasColon {
+			lineNum, convErr := strconv.Atoi(linePart)
+			if convErr != nil || lineNum < 1 || lineNum > totalLines {
+				t.Errorf("condition[%d] (%s / %s) CodeRef %q line %q out of range 1..%d", i, c.Domain, c.Case, c.CodeRef, linePart, totalLines)
+			}
+		}
+
+		key := c.Domain + "|" + c.Case + "|" + c.CodeRef
+		if _, dup := seen[key]; dup {
+			t.Errorf("duplicate documented parity condition %q", key)
+		}
+		seen[key] = struct{}{}
+	}
+
+	// Verify buildDomainCoverage attaches exact per-domain condition counts and summary total.
+	expectedCounts := parityConditionCountsByDomain(conds)
+	cov, sum := buildDomainCoverage(map[string]domainCounter{}, DifferentialSummary{Ran: false})
+	if sum.DocumentedConditions != len(conds) {
+		t.Fatalf("CoverageSummary.DocumentedConditions = %d, want %d", sum.DocumentedConditions, len(conds))
+	}
+	for _, entry := range cov {
+		if entry.Kind == VerificationLiveDifferential {
+			if want := expectedCounts[entry.Domain]; entry.Conditions != want {
+				t.Errorf("domain %q Conditions = %d, want %d", entry.Domain, entry.Conditions, want)
+			}
+		} else if entry.Conditions != 0 {
+			t.Errorf("non-live domain %q expected 0 Conditions, got %d", entry.Domain, entry.Conditions)
+		}
+	}
+
+	// Verify formatParityReport prints CONDITIONS column and Documented Parity Conditions table.
+	rendered := formatParityReport(Report{
+		Coverage:        cov,
+		CoverageSummary: sum,
+		Conditions:      conds,
+	})
+	if !strings.Contains(rendered, "CONDITIONS") {
+		t.Errorf("formatParityReport missing CONDITIONS column header:\n%s", rendered)
+	}
+	wantSection := "Documented Parity Conditions / Relaxations (" + strconv.Itoa(len(conds)) + " total"
+	if !strings.Contains(rendered, wantSection) {
+		t.Errorf("formatParityReport missing section header %q:\n%s", wantSection, rendered)
+	}
+	for _, c := range conds {
+		if !strings.Contains(rendered, c.CodeRef) {
+			t.Errorf("formatParityReport missing CodeRef %q for (%s / %s)", c.CodeRef, c.Domain, c.Case)
+		}
+		if !strings.Contains(rendered, c.Category) {
+			t.Errorf("formatParityReport missing Category %q", c.Category)
 		}
 	}
 }
