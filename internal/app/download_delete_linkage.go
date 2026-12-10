@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
 	"github.com/moviepilot-go/moviepilot-go/internal/events"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
@@ -36,15 +37,34 @@ type DownloadDeleteLinkageStore interface {
 	MarkDownloadFileDeletedByPath(ctx context.Context, fullPath string) error
 }
 
+// DownloadDeleteLinkageClient abstracts torrent lookup and removal for
+// V2-parity delete linkage. Both DownloadTransferClient, DownloaderTransferAdapter
+// (wrapping *downloader.QBittorrent or *downloader.Transmission), and *downloadRuntime
+// satisfy this interface.
+type DownloadDeleteLinkageClient interface {
+	GetTorrent(ctx context.Context, hash string, requiredTag string) (DownloadTransferTorrent, bool, error)
+	RemoveTorrent(ctx context.Context, hash string, deleteFiles bool) error
+}
+
+// NamedDownloadDeleteLinkageClient extends DownloadDeleteLinkageClient with
+// downloader-name dispatch across multiple active downloaders (qBittorrent,
+// Transmission, etc.).
+type NamedDownloadDeleteLinkageClient interface {
+	DownloadDeleteLinkageClient
+	GetTorrentInDownloader(ctx context.Context, downloaderName, hash, requiredTag string) (DownloadTransferTorrent, bool, error)
+	RemoveTorrentInDownloader(ctx context.Context, downloaderName, hash string, deleteFiles bool) error
+}
+
 // DownloadDeleteLinkage mirrors V2 DownloadChain.download_file_deleted
 // (app/chain/download.py:1808-1829) and history delete_transfer_history
 // (app/api/endpoints/history.py:221-257) + StorageChain.delete_media_file.
 type DownloadDeleteLinkage struct {
-	client     DownloadTransferClient
-	store      DownloadDeleteLinkageStore
-	bus        *events.Bus
-	torrentTag string
-	tmpExts    []string
+	client      DownloadDeleteLinkageClient
+	store       DownloadDeleteLinkageStore
+	bus         *events.Bus
+	torrentTag  string
+	tagProvider func() string
+	tmpExts     []string
 
 	mu            sync.Mutex
 	deletedEvents []map[string]any
@@ -52,7 +72,7 @@ type DownloadDeleteLinkage struct {
 
 // NewDownloadDeleteLinkage builds a V2-parity delete linkage coordinator.
 func NewDownloadDeleteLinkage(
-	client DownloadTransferClient,
+	client DownloadDeleteLinkageClient,
 	store DownloadDeleteLinkageStore,
 	bus *events.Bus,
 	torrentTag string,
@@ -71,6 +91,123 @@ func NewDownloadDeleteLinkage(
 		torrentTag: tag,
 		tmpExts:    []string{".!qB", ".part", ".mp"},
 	}, nil
+}
+
+// SetTorrentTagProvider configures a dynamic TORRENT_TAG lookup (such as
+// live EnvironmentSettings) evaluated on each delete-linkage event.
+func (l *DownloadDeleteLinkage) SetTorrentTagProvider(fn func() string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.tagProvider = fn
+	l.mu.Unlock()
+}
+
+func (l *DownloadDeleteLinkage) effectiveTorrentTag() string {
+	if l == nil {
+		return DefaultTorrentTag
+	}
+	l.mu.Lock()
+	provider := l.tagProvider
+	fallback := l.torrentTag
+	l.mu.Unlock()
+	if provider != nil {
+		if tag := strings.TrimSpace(provider()); tag != "" {
+			return tag
+		}
+	}
+	if strings.TrimSpace(fallback) != "" {
+		return strings.TrimSpace(fallback)
+	}
+	return DefaultTorrentTag
+}
+
+// wireDownloadDeleteLinkage constructs DownloadDeleteLinkage over the live
+// multi-downloader runtime, store, and event bus and registers its event handler.
+func wireDownloadDeleteLinkage(
+	client DownloadDeleteLinkageClient,
+	store DownloadDeleteLinkageStore,
+	bus *events.Bus,
+	tagProvider func() string,
+) (*DownloadDeleteLinkage, error) {
+	initialTag := DefaultTorrentTag
+	if tagProvider != nil {
+		if tag := strings.TrimSpace(tagProvider()); tag != "" {
+			initialTag = tag
+		}
+	}
+	linkage, err := NewDownloadDeleteLinkage(client, store, bus, initialTag)
+	if err != nil {
+		return nil, err
+	}
+	if tagProvider != nil {
+		linkage.SetTorrentTagProvider(tagProvider)
+	}
+	linkage.RegisterEventHandlers()
+	return linkage, nil
+}
+
+type databaseDeleteLinkageStore struct {
+	store *database.Store
+}
+
+func newDatabaseDeleteLinkageStore(store *database.Store) DownloadDeleteLinkageStore {
+	return &databaseDeleteLinkageStore{store: store}
+}
+
+func (s *databaseDeleteLinkageStore) ListDirectories(ctx context.Context) ([]downloadconfig.Directory, error) {
+	if s == nil || s.store == nil {
+		return nil, nil
+	}
+	var dirs []downloadconfig.Directory
+	found, err := s.store.GetSetting(ctx, "Directories", &dirs)
+	if err != nil || !found {
+		return nil, err
+	}
+	return dirs, nil
+}
+
+func (s *databaseDeleteLinkageStore) GetTransferHistoryByID(ctx context.Context, id int64) (TransferHistoryRecord, bool, error) {
+	if s == nil || s.store == nil || id <= 0 {
+		return TransferHistoryRecord{}, false, nil
+	}
+	entries, err := s.store.ListTransferHistoryFiltered(ctx, database.TransferHistoryFilter{Limit: 500})
+	if err != nil {
+		return TransferHistoryRecord{}, false, err
+	}
+	for _, entry := range entries {
+		if entry.FileID != id {
+			continue
+		}
+		return TransferHistoryRecord{
+			ID:           entry.FileID,
+			Src:          entry.SourcePath,
+			Dest:         entry.TargetPath,
+			Mode:         entry.Mode,
+			Type:         entry.MediaType,
+			Title:        entry.TitleYear,
+			DownloadHash: entry.DownloadHash,
+			Status:       !entry.Failed,
+			ErrMsg:       entry.ErrMsg,
+		}, true, nil
+	}
+	return TransferHistoryRecord{}, false, nil
+}
+
+func (s *databaseDeleteLinkageStore) DeleteTransferHistoryByID(ctx context.Context, id int64) error {
+	if s == nil || s.store == nil || id <= 0 {
+		return nil
+	}
+	_, err := s.store.DeleteFailedTransferHistory(ctx, id)
+	return err
+}
+
+func (s *databaseDeleteLinkageStore) MarkDownloadFileDeletedByPath(ctx context.Context, fullPath string) error {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	return s.store.DeleteDownloadFileByPath(ctx, fullPath)
 }
 
 // RegisterEventHandlers wires events.TypeDownloadFileDeleted onto the event bus
@@ -104,16 +241,42 @@ func (l *DownloadDeleteLinkage) HandleDownloadFileDeleted(ctx context.Context, e
 	if hashStr == "" {
 		return
 	}
-	torrent, found, err := l.client.GetTorrent(ctx, hashStr, l.torrentTag)
-	if err != nil || !found {
-		return
-	}
-	if err := l.client.RemoveTorrent(ctx, hashStr, false); err != nil {
-		return
+	downloaderName, _ := ev.Payload["downloader"].(string)
+	downloaderName = strings.TrimSpace(downloaderName)
+	requiredTag := l.effectiveTorrentTag()
+
+	var (
+		torrent DownloadTransferTorrent
+		found   bool
+		err     error
+	)
+	if named, ok := l.client.(NamedDownloadDeleteLinkageClient); ok {
+		torrent, found, err = named.GetTorrentInDownloader(ctx, downloaderName, hashStr, requiredTag)
+		if err != nil || !found {
+			return
+		}
+		targetDownloader := strings.TrimSpace(torrent.Downloader)
+		if targetDownloader == "" {
+			targetDownloader = downloaderName
+		}
+		if err := named.RemoveTorrentInDownloader(ctx, targetDownloader, hashStr, false); err != nil {
+			return
+		}
+	} else {
+		torrent, found, err = l.client.GetTorrent(ctx, hashStr, requiredTag)
+		if err != nil || !found {
+			return
+		}
+		if err := l.client.RemoveTorrent(ctx, hashStr, false); err != nil {
+			return
+		}
 	}
 	payload := map[string]any{
 		"hash":     hashStr,
 		"torrents": []DownloadTransferTorrent{torrent},
+	}
+	if strings.TrimSpace(torrent.Downloader) != "" {
+		payload["downloader"] = torrent.Downloader
 	}
 	l.mu.Lock()
 	l.deletedEvents = append(l.deletedEvents, payload)

@@ -99,15 +99,25 @@ func (t *Transmission) InspectControlTask(ctx context.Context, torrentHash strin
 	}
 	for _, torrent := range torrents {
 		candidate, hashErr := normalizeTorrentHash(torrent.HashString)
-		label, hasLabel := moviePilotTaskLabel(strings.Join(torrent.Labels, ","))
+		tags := strings.Join(torrent.Labels, ",")
+		label, hasLabel := moviePilotTaskLabel(tags)
 		if hashErr != nil || candidate != hash {
 			continue
 		}
 		if !hasLabel {
 			label = ""
 		}
-		return Task{Hash: candidate, Label: label, Tags: strings.Join(torrent.Labels, ","), Title: torrent.Name,
-			ProgressPercent: progressPercent(torrent.PercentDone), State: normalizeTransmissionTaskState(torrent.Status, torrent.PercentDone)}, true, nil
+		return Task{
+			Hash:            candidate,
+			Label:           label,
+			Tags:            tags,
+			Title:           torrent.Name,
+			SizeBytes:       nonNegativeInt64(torrent.TotalSize),
+			ProgressPercent: progressPercent(torrent.PercentDone),
+			State:           normalizeTransmissionTaskState(torrent.Status, torrent.PercentDone),
+			SavePath:        torrent.DownloadDir,
+			ContentPath:     qBContentPath("", torrent.DownloadDir, torrent.Name),
+		}, true, nil
 	}
 	return Task{}, false, nil
 }

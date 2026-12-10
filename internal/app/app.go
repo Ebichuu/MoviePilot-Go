@@ -317,6 +317,23 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 			}
 		}
 	})
+	// 下载文件删除联动（Flow 5）：监听 downloadfile.deleted 事件，经由统一
+	// downloadRuntime（复用 internal/downloader 的 qBittorrent / Transmission）
+	// 仅移除种子任务（deleteFiles=false），保留同目录保种/兄弟文件并发布 download.deleted。
+	torrentTagProvider := func() string {
+		if settings := currentEnvironmentSettings.Load(); settings != nil {
+			return settings.GetString("TORRENT_TAG", DefaultTorrentTag)
+		}
+		return DefaultTorrentTag
+	}
+	if _, err := wireDownloadDeleteLinkage(
+		downloadRuntime,
+		newDatabaseDeleteLinkageStore(store),
+		eventBus,
+		torrentTagProvider,
+	); err != nil {
+		return fmt.Errorf("初始化下载删除联动处理器: %w", err)
+	}
 	downloadHandler, err := downloadflow.NewHandler(
 		store,
 		siteRegistry,

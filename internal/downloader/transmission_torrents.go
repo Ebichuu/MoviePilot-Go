@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 )
 
 const transmissionMaxObserve = 50
@@ -16,6 +17,8 @@ type transmissionTorrent struct {
 	Labels      []string `json:"labels"`
 	Status      int      `json:"status"`
 	PercentDone float64  `json:"percentDone"`
+	TotalSize   int64    `json:"totalSize"`
+	DownloadDir string   `json:"downloadDir"`
 }
 
 type transmissionTorrentGetArguments struct {
@@ -24,7 +27,7 @@ type transmissionTorrentGetArguments struct {
 
 func (t *Transmission) torrentGet(ctx context.Context, ids []string) ([]transmissionTorrent, error) {
 	arguments := map[string]any{
-		"fields": []string{"hashString", "labels", "name", "status", "percentDone"},
+		"fields": []string{"hashString", "labels", "name", "status", "percentDone", "totalSize", "downloadDir"},
 	}
 	if ids != nil {
 		arguments["ids"] = ids
@@ -183,6 +186,7 @@ type transmissionTorrentDetail struct {
 	RateUpload   int64    `json:"rateUpload"`
 	ETA          int64    `json:"eta"`
 	DownloadDir  string   `json:"downloadDir"`
+	DoneDate     int64    `json:"doneDate"`
 }
 
 type transmissionTorrentDetailArguments struct {
@@ -194,7 +198,7 @@ func (t *Transmission) ListDownloading(ctx context.Context) ([]Task, error) {
 	raw, err := t.call(ctx, "torrent-get", map[string]any{
 		"fields": []string{
 			"id", "name", "status", "labels", "hashString", "totalSize", "percentDone", "addedDate",
-			"leftUntilDone", "rateDownload", "rateUpload", "recheckProgress",
+			"doneDate", "leftUntilDone", "rateDownload", "rateUpload", "recheckProgress",
 			"peersGettingFromUs", "peersSendingToUs", "uploadRatio", "uploadedEver", "downloadedEver", "downloadDir",
 		},
 	})
@@ -216,7 +220,7 @@ func (t *Transmission) ListDownloading(ctx context.Context) ([]Task, error) {
 		}
 		tags := strings.Join(torrent.Labels, ",")
 		label, _ := moviePilotTaskLabel(tags)
-		tasks = append(tasks, Task{
+		task := Task{
 			Hash: hash, Title: torrent.Name, SizeBytes: nonNegativeInt64(torrent.TotalSize),
 			ProgressPercent: progressPercent(torrent.PercentDone),
 			State:           normalizeTransmissionTaskState(torrent.Status, torrent.PercentDone),
@@ -225,7 +229,11 @@ func (t *Transmission) ListDownloading(ctx context.Context) ([]Task, error) {
 			ETASeconds:      nonNegativeInt64(torrent.ETA),
 			Label:           label, Tags: tags,
 			SavePath: torrent.DownloadDir, ContentPath: torrent.DownloadDir,
-		})
+		}
+		if torrent.DoneDate > 0 {
+			task.CompletedAt = time.Unix(torrent.DoneDate, 0).UTC()
+		}
+		tasks = append(tasks, task)
 	}
 	return tasks, nil
 }
@@ -249,8 +257,8 @@ func normalizeTransmissionTaskState(status int, percentDone float64) string {
 var _ TorrentBytesClient = (*Transmission)(nil)
 var _ DownloadingTaskLister = (*Transmission)(nil)
 
-// ListCompleted 返回已完成任务，供「下载历史」使用。Transmission 的任务列表本身
-// 就包含全部种子，这里只按归一化状态过滤。
+// ListCompleted 返回已完成任务，供「下载历史」与已完成整理使用。Transmission 的任务列表本身
+// 就包含全部种子，这里按归一化状态或 100% 进度过滤，并补齐 content_path（downloadDir + name）。
 func (t *Transmission) ListCompleted(ctx context.Context) ([]Task, error) {
 	tasks, err := t.ListDownloading(ctx)
 	if err != nil {
@@ -258,9 +266,14 @@ func (t *Transmission) ListCompleted(ctx context.Context) ([]Task, error) {
 	}
 	completed := make([]Task, 0, len(tasks))
 	for _, task := range tasks {
-		if task.State == TaskStateCompleted {
-			completed = append(completed, task)
+		if task.State != TaskStateCompleted && task.ProgressPercent < 100 {
+			continue
 		}
+		task.State = TaskStateCompleted
+		if task.SavePath != "" && task.Title != "" && task.ContentPath == task.SavePath {
+			task.ContentPath = qBContentPath("", task.SavePath, task.Title)
+		}
+		completed = append(completed, task)
 	}
 	return completed, nil
 }
