@@ -217,9 +217,10 @@ func (d Dependencies) mfaStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "读取 MFA 状态失败"})
 		return
 	}
+	otpEnabled := found && record.Enabled
 	passkeyCount := len(passkeys.Keys)
-	writeJSON(w, http.StatusOK, Response{Success: true, Data: map[string]any{
-		"otp":     map[string]any{"enabled": found && record.Enabled},
+	writeJSON(w, http.StatusOK, Response{Success: otpEnabled, Data: map[string]any{
+		"otp":     map[string]any{"enabled": otpEnabled},
 		"passkey": map[string]any{"enabled": passkeyCount > 0, "count": passkeyCount},
 	}})
 }

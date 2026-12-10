@@ -127,8 +127,9 @@ func TestSSOAuthProvidersOIDCPKCECallbackAndSingleUseTicketExchange(t *testing.T
 	if len(providers) != 2 {
 		t.Fatalf("providers count = %d, want 2 (%#v)", len(providers), providers)
 	}
-	if providers[0]["type"] != "system" || providers[0]["method"] != "passkey" || providers[0]["enabled"] != true {
-		t.Fatalf("expected system passkey provider first, got %#v", providers[0])
+	if providers[0]["id"] != "system:passkey" || providers[0]["name"] != "通行密钥" || providers[0]["icon"] != "material-symbols:passkey" ||
+		providers[0]["type"] != "system" || providers[0]["method"] != "passkey" || providers[0]["enabled"] != true {
+		t.Fatalf("expected V2 system passkey provider first, got %#v", providers[0])
 	}
 	if providers[1]["id"] != "authelia" || providers[1]["type"] != "plugin" {
 		t.Fatalf("expected plugin authelia provider second, got %#v", providers[1])
@@ -229,7 +230,31 @@ func TestSSOAuthProvidersOIDCPKCECallbackAndSingleUseTicketExchange(t *testing.T
 	exReplayReq.Header.Set("Content-Type", "application/json")
 	exReplayRec := httptest.NewRecorder()
 	router.ServeHTTP(exReplayRec, exReplayReq)
-	if exReplayRec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected ticket replay to return 401, got %d (%s)", exReplayRec.Code, exReplayRec.Body.String())
+	if exReplayRec.Code != http.StatusUnauthorized || !strings.Contains(exReplayRec.Body.String(), "认证票据无效或已过期") {
+		t.Fatalf("expected ticket replay to return 401 V2 message, got %d (%s)", exReplayRec.Code, exReplayRec.Body.String())
+	}
+
+	// 7. 空 ticket 对齐 V2 返回 401 "认证票据无效或已过期"
+	emptyReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/exchange", strings.NewReader(`{"ticket":""}`))
+	emptyReq.Header.Set("Content-Type", "application/json")
+	emptyRec := httptest.NewRecorder()
+	router.ServeHTTP(emptyRec, emptyReq)
+	if emptyRec.Code != http.StatusUnauthorized || !strings.Contains(emptyRec.Body.String(), "认证票据无效或已过期") {
+		t.Fatalf("expected empty ticket to return 401 V2 message, got %d (%s)", emptyRec.Code, emptyRec.Body.String())
+	}
+
+	// 8. 指向禁用用户的 ticket 对齐 V2 返回 403 "用户不存在或已禁用"
+	disabled := false
+	_ = kv.SetSetting(context.Background(), userProfileMetaKeyPrefix+"1", userProfileMeta{IsActive: &disabled}, false)
+	inactiveTicket, err := ssoSvc.IssueTicket(localAdmin.ID, localAdmin.Username)
+	if err != nil {
+		t.Fatalf("IssueTicket for disabled user: %v", err)
+	}
+	inactReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/exchange", strings.NewReader(`{"ticket":"`+inactiveTicket+`"}`))
+	inactReq.Header.Set("Content-Type", "application/json")
+	inactRec := httptest.NewRecorder()
+	router.ServeHTTP(inactRec, inactReq)
+	if inactRec.Code != http.StatusForbidden || !strings.Contains(inactRec.Body.String(), "用户不存在或已禁用") {
+		t.Fatalf("expected disabled user ticket to return 403 V2 message, got %d (%s)", inactRec.Code, inactRec.Body.String())
 	}
 }

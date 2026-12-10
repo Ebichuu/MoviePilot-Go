@@ -128,7 +128,7 @@ func (c *WallpaperCache) set(key string, urls []string) {
 func (d Dependencies) loginWallpaper(w http.ResponseWriter, r *http.Request) {
 	urls := d.resolveLoginWallpapers(r.Context())
 	if len(urls) == 0 {
-		writeSuccess(w, nil)
+		writeJSON(w, http.StatusOK, Response{Success: false, Data: map[string]any{}})
 		return
 	}
 	writeJSON(w, http.StatusOK, Response{

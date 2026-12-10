@@ -213,7 +213,7 @@ func TestMFAOTPStoreIntegration(t *testing.T) {
 				} `json:"passkey"`
 			} `json:"data"`
 		}
-		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil || !body.Success {
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil || body.Success != body.Data.OTP.Enabled {
 			t.Fatalf("状态解析 = (%s, %v)", recorder.Body.String(), err)
 		}
 		if body.Data.Passkey.Enabled || body.Data.Passkey.Count != 0 {
@@ -276,11 +276,11 @@ func TestMFAOTPStoreIntegration(t *testing.T) {
 		t.Fatalf("关闭后校验 = %+v", body)
 	}
 
-	// 超级管理员查询未知用户状态不报错。
+	// 超级管理员查询未知用户状态不报错，且对齐 V2 返回 success=false。
 	recorder = httptest.NewRecorder()
 	deps.mfaStatus(recorder, httpapiClaimsRequest(http.MethodGet, "/mfa/status/ghost",
 		map[string]string{"username": "ghost"}, adminClaims))
-	if body := decodeResponseBody(t, recorder.Body.Bytes()); !body.Success {
+	if body := decodeResponseBody(t, recorder.Body.Bytes()); body.Success {
 		t.Fatalf("未知用户状态 = %+v", body)
 	}
 

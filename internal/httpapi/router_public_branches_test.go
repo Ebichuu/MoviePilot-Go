@@ -16,10 +16,10 @@ func TestPublicRouterEndpoints(t *testing.T) {
 		path   string
 		substr string
 	}{
-		{name: "v1 壁纸", router: deps.v1Router(), path: "/login/wallpaper", substr: `"success":true`},
+		{name: "v1 壁纸", router: deps.v1Router(), path: "/login/wallpaper", substr: `"success":false`},
 		{name: "v1 壁纸列表", router: deps.v1Router(), path: "/login/wallpapers", substr: "[]"},
 		{name: "v1 认证提供者", router: deps.v1Router(), path: "/auth/providers", substr: "[]"},
-		{name: "v2 壁纸", router: deps.v2Router(), path: "/login/wallpaper", substr: `"success":true`},
+		{name: "v2 壁纸", router: deps.v2Router(), path: "/login/wallpaper", substr: `"success":false`},
 		{name: "v2 壁纸列表", router: deps.v2Router(), path: "/login/wallpapers", substr: `"success":true`},
 		{name: "v2 认证提供者", router: deps.v2Router(), path: "/auth/providers", substr: `"success":true`},
 	}

@@ -178,4 +178,12 @@ func TestLoginWallpapersBingMediaServerCustomizeAndNone(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &urls); err != nil || len(urls) != 0 {
 		t.Fatalf("disabled wallpapers = %#v err=%v", urls, err)
 	}
+
+	// 单张壁纸接口在关闭/无可用壁纸时应返回 success=false（对齐 V2 login.py:94）。
+	rec = httptest.NewRecorder()
+	deps.loginWallpaper(rec, httptest.NewRequest(http.MethodGet, "/login/wallpaper", nil))
+	var emptySingle Response
+	if err := json.Unmarshal(rec.Body.Bytes(), &emptySingle); err != nil || emptySingle.Success {
+		t.Fatalf("disabled single wallpaper = %#v err=%v", emptySingle, err)
+	}
 }

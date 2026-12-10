@@ -212,10 +212,11 @@ func (d Dependencies) collectAuthProviders(ctx context.Context) []map[string]any
 
 	if index, err := d.loadPasskeyIndex(ctx); err == nil && len(index) > 0 {
 		providers = append(providers, map[string]any{
-			"id":      "passkey",
-			"name":    "PassKey",
+			"id":      "system:passkey",
 			"type":    "system",
 			"method":  "passkey",
+			"name":    "通行密钥",
+			"icon":    "material-symbols:passkey",
 			"enabled": true,
 		})
 	}
@@ -498,19 +499,19 @@ func (d Dependencies) exchangeSSOTicket(w http.ResponseWriter, r *http.Request) 
 		_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req)
 	}
 	if strings.TrimSpace(req.Ticket) == "" {
-		return nil, http.StatusBadRequest, "缺少单点登录兑换票据（ticket）"
+		return nil, http.StatusUnauthorized, "认证票据无效或已过期"
 	}
 	issued, ok := d.ssoService().consumeTicket(req.Ticket)
 	if !ok {
-		return nil, http.StatusUnauthorized, "单点登录票据无效或已过期"
+		return nil, http.StatusUnauthorized, "认证票据无效或已过期"
 	}
 
 	user, err := d.lookupSSOUserRecord(r.Context(), issued.userID, issued.username)
 	if err != nil {
-		return nil, http.StatusUnauthorized, "关联的本地用户不存在或已被移除"
+		return nil, http.StatusForbidden, "用户不存在或已禁用"
 	}
 	if meta := d.loadUserProfileMeta(r.Context(), user.ID); meta.IsActive != nil && !*meta.IsActive {
-		return nil, http.StatusUnauthorized, "用户未激活"
+		return nil, http.StatusForbidden, "用户不存在或已禁用"
 	}
 
 	accessToken, err := d.Auth.AccessToken(user)

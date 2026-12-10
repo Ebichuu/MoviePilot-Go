@@ -447,7 +447,7 @@ func (d Dependencies) passkeyRegisterFinish(w http.ResponseWriter, r *http.Reque
 	}
 	parsed, err := protocol.ParseCredentialCreationResponseBody(bytes.NewReader(req.Credential))
 	if err != nil {
-		writeJSON(w, http.StatusOK, Response{Success: false, Message: "通行密钥注册验证失败，请重新发起注册后重试"})
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "通行密钥注册失败，请稍后重试", Data: map[string]any{}})
 		return
 	}
 	existing, err := d.loadUserPasskeys(r.Context(), user.Username)
