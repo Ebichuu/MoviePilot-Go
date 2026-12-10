@@ -93,11 +93,12 @@ func (s *Store) CreateDownloadIntentTx(
 }
 
 // downloadIntentCreateAttempts 限制并发 upsert 的可重试次数。
-const downloadIntentCreateAttempts = 5
+const downloadIntentCreateAttempts = 12
 
 // createDownloadIntent 在连接池上幂等创建下载意图。同一 (username, candidate_key)
-// 并发插入会让 PostgreSQL 给出 40001/40P01，这类错误重试后即可拿到幂等结果，
-// 因此这里做有界重试；事务路径不能重试，语句已随事务失效。
+// 并发插入会让 PostgreSQL 给出 40001/40P01，或在同 ID 并发 speculative insert 时先命中
+// 主键唯一约束（23505），这类瞬态并发错误重试后即可经 ON CONFLICT (username, candidate_key)
+// 拿到幂等结果，因此这里做有界重试；事务路径不能重试，语句已随事务失效。
 func createDownloadIntent(
 	ctx context.Context,
 	querier pgxQueryRower,
@@ -112,10 +113,11 @@ func createDownloadIntent(
 		if attempt >= downloadIntentCreateAttempts || !downloadIntentCreateRetryable(err) {
 			return downloader.Intent{}, downloadIntentPersistenceError(ctx)
 		}
+		backoff := min(time.Duration(attempt)*5*time.Millisecond, 25*time.Millisecond)
 		select {
 		case <-ctx.Done():
 			return downloader.Intent{}, ctx.Err()
-		case <-time.After(time.Duration(attempt) * 5 * time.Millisecond):
+		case <-time.After(backoff):
 		}
 	}
 }
@@ -138,7 +140,16 @@ func downloadIntentCreateRetryable(err error) bool {
 	if !errors.As(err, &postgresError) {
 		return false
 	}
-	return postgresError.Code == "40001" || postgresError.Code == "40P01"
+	switch postgresError.Code {
+	case "40001", "40P01":
+		return true
+	case "23505":
+		return postgresError.ConstraintName == "" ||
+			postgresError.ConstraintName == "download_intents_pkey" ||
+			postgresError.ConstraintName == "download_intents_username_candidate_key_key"
+	default:
+		return false
+	}
 }
 
 // GetDownloadIntent 按 UUID 和规范化用户名读取安全下载意图；不存在及其他用户统一隐藏。
