@@ -183,31 +183,24 @@ func TestDecodeJSONBodyGuards(t *testing.T) {
 func TestEmptySubscriptionShape(t *testing.T) {
 	subscription := emptySubscription()
 	wantKeys := []string{
-		"id", "username", "name", "type", "year", "season", "media_source", "media_id", "state",
-		"date", "last_update", "total_episode", "lack_episode", "completed_episode", "sites",
-		"filter_groups", "note",
+		"id", "name", "year", "type", "keyword", "tmdbid", "doubanid", "bangumiid", "anilistid",
+		"mediaid", "media_source", "media_id", "season", "poster", "backdrop", "vote", "description",
+		"filter", "include", "exclude", "quality", "resolution", "effect", "total_episode",
+		"start_episode", "lack_episode", "completed_episode", "note", "state", "last_update",
+		"username", "sites", "downloader", "best_version", "best_version_full", "current_priority",
+		"episode_priority", "save_path", "search_imdbid", "date", "custom_words", "media_category",
+		"filter_groups", "episode_group",
 	}
 	if len(subscription) != len(wantKeys) {
 		t.Fatalf("字段数 = %d, want %d", len(subscription), len(wantKeys))
 	}
 	for _, key := range wantKeys {
-		if _, ok := subscription[key]; !ok {
+		val, ok := subscription[key]
+		if !ok {
 			t.Fatalf("缺少字段 %q", key)
 		}
-	}
-	if subscription["total_episode"] != 0 || subscription["lack_episode"] != 0 {
-		t.Fatalf("计数应为 0: %#v", subscription)
-	}
-	if sites, ok := subscription["sites"].([]int); !ok || len(sites) != 0 {
-		t.Fatalf("sites = %#v", subscription["sites"])
-	}
-	if groups, ok := subscription["filter_groups"].([]string); !ok || len(groups) != 0 {
-		t.Fatalf("filter_groups = %#v", subscription["filter_groups"])
-	}
-	if notes, ok := subscription["note"].([]any); !ok || len(notes) != 0 {
-		t.Fatalf("note = %#v", subscription["note"])
-	}
-	if subscription["id"] != nil || subscription["state"] != nil {
-		t.Fatalf("空值字段 = %#v", subscription)
+		if val != nil {
+			t.Fatalf("V2 空订阅对象字段 %q 应为 nil, got %#v", key, val)
+		}
 	}
 }

@@ -1021,6 +1021,7 @@ func (d Dependencies) subscribeFileList(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	subView := d.projectSingleSubscriptionV2(r.Context(), *matched)
+	delete(subView, "completed_episode")
 	subType, _ := subView["type"].(string)
 	subDesc, _ := subView["description"].(string)
 	subBackdrop, _ := subView["backdrop"].(string)

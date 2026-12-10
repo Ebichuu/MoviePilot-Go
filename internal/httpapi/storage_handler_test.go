@@ -115,8 +115,26 @@ func TestStorageListProjectsRealDirectory(t *testing.T) {
 	if len(items) != 2 {
 		t.Fatalf("应返回 2 个条目，实际 %d: %+v", len(items), items)
 	}
-	if items[0].Name != "a.mkv" || items[0].Type != "file" {
+	if items[0].Name != "a.mkv" || items[0].Type != "file" || items[0].Path != filepath.ToSlash(filepath.Join(root, "a.mkv")) {
 		t.Fatalf("按名称排序结果不对: %+v", items[0])
+	}
+	if items[1].Name != "电影" || items[1].Type != "dir" || items[1].Path != filepath.ToSlash(filepath.Join(root, "电影"))+"/" {
+		t.Fatalf("目录完整路径不对: %+v", items[1])
+	}
+	var rawItems []map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &rawItems); err != nil {
+		t.Fatalf("解析原始 JSON 失败: %v", err)
+	}
+	if extVal, hasExt := rawItems[1]["extension"]; !hasExt || extVal != nil {
+		t.Fatalf("目录 extension 应序列化为 JSON null，实际 has=%v val=%#v", hasExt, extVal)
+	}
+
+	// 传入根目录内的完整服务器路径同样可列出内容。
+	fullDirReqBody, _ := json.Marshal(map[string]any{"storage": "local", "path": filepath.ToSlash(filepath.Join(root, "电影"))})
+	recorder = httptest.NewRecorder()
+	deps.storageList(recorder, storageRequest("POST", string(fullDirReqBody), "sort=name"))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("完整路径列出目录应返回 200，实际 %d: %s", recorder.Code, recorder.Body.String())
 	}
 
 	// 越界路径必须被拒成 400，而不是把根目录之外的内容列出来。

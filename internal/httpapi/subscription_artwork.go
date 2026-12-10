@@ -94,10 +94,10 @@ func (d Dependencies) enrichNewSubscriptionConfig(
 	if strings.TrimSpace(poster) == "" || strings.TrimSpace(backdrop) == "" {
 		if art, ok := d.resolveSubscriptionArtwork(ctx, mediaSource, mediaID, mediaType, name, year, season); ok {
 			if strings.TrimSpace(poster) == "" && art.Poster != "" {
-				configValue["poster"] = rewriteTMDBImageHost(art.Poster, tmdbImgDomain)
+				configValue["poster"] = rewriteTMDBImageHost(strings.ReplaceAll(art.Poster, "/original/", "/w500/"), tmdbImgDomain)
 			}
 			if strings.TrimSpace(backdrop) == "" && art.Backdrop != "" {
-				configValue["backdrop"] = rewriteTMDBImageHost(art.Backdrop, tmdbImgDomain)
+				configValue["backdrop"] = rewriteTMDBImageHost(strings.ReplaceAll(art.Backdrop, "/original/", "/w500/"), tmdbImgDomain)
 			}
 			if existingVote, hasVote := configValue["vote"]; !hasVote || existingVote == nil || existingVote == float64(0) || existingVote == 0 {
 				if art.Vote > 0 {
@@ -166,6 +166,7 @@ func (d Dependencies) projectSubscriptionsV2(
 		if backdrop != "" {
 			view["backdrop"] = rewriteTMDBImageHost(backdrop, tmdbImgDomain)
 		}
+		normalizeSubscriptionViewV2(view, item, history)
 		result[i] = view
 
 		if d.Metadata != nil && (strings.TrimSpace(poster) == "" || (strings.TrimSpace(backdrop) == "" && strings.EqualFold(item.MediaSource, "themoviedb"))) {
@@ -207,16 +208,16 @@ func (d Dependencies) projectSubscriptionsV2(
 			patch := make(map[string]any, 4)
 
 			if artworkStringField(view, "poster") == "" && art.Poster != "" {
-				p := rewriteTMDBImageHost(art.Poster, tmdbImgDomain)
+				p := rewriteTMDBImageHost(strings.ReplaceAll(art.Poster, "/original/", "/w500/"), tmdbImgDomain)
 				view["poster"] = p
 				patch["poster"] = p
 			}
 			if artworkStringField(view, "backdrop") == "" && art.Backdrop != "" {
-				b := rewriteTMDBImageHost(art.Backdrop, tmdbImgDomain)
+				b := rewriteTMDBImageHost(strings.ReplaceAll(art.Backdrop, "/original/", "/w500/"), tmdbImgDomain)
 				view["backdrop"] = b
 				patch["backdrop"] = b
 			}
-			if _, hasVote := view["vote"]; !hasVote && art.Vote > 0 {
+			if existingVote, hasVote := view["vote"]; (!hasVote || existingVote == nil || existingVote == float64(0) || existingVote == 0) && art.Vote > 0 {
 				view["vote"] = art.Vote
 				patch["vote"] = art.Vote
 			}
@@ -371,15 +372,9 @@ func populateSubscriptionIdentityAliases(mediaSource, mediaID string, target map
 				target["tmdbid"] = n
 			}
 		}
-		if artworkStringField(target, "mediaid") == "" {
-			target["mediaid"] = "tmdb:" + id
-		}
 	case "douban":
 		if artworkStringField(target, "doubanid") == "" {
 			target["doubanid"] = id
-		}
-		if artworkStringField(target, "mediaid") == "" {
-			target["mediaid"] = "douban:" + id
 		}
 	case "bangumi":
 		if _, exists := target["bangumiid"]; !exists || target["bangumiid"] == nil || target["bangumiid"] == 0 {
@@ -387,17 +382,82 @@ func populateSubscriptionIdentityAliases(mediaSource, mediaID string, target map
 				target["bangumiid"] = n
 			}
 		}
-		if artworkStringField(target, "mediaid") == "" {
-			target["mediaid"] = "bangumi:" + id
-		}
 	case "anilist":
 		if _, exists := target["anilistid"]; !exists || target["anilistid"] == nil || target["anilistid"] == 0 {
 			if n, err := strconv.ParseInt(id, 10, 64); err == nil && n > 0 {
 				target["anilistid"] = n
 			}
 		}
-		if artworkStringField(target, "mediaid") == "" {
-			target["mediaid"] = "anilist:" + id
+	}
+}
+
+// normalizeSubscriptionViewV2 ensures every V2 `schemas.Subscribe` field is present
+// with matching null/zero/collection defaults for both active subscriptions and history.
+func normalizeSubscriptionViewV2(view map[string]any, item database.Subscription, history bool) {
+	if view == nil {
+		return
+	}
+	// Optional string fields: ensure key exists and serialize empty "" as JSON null (matching V2 Optional[str] = None).
+	for _, key := range []string{
+		"keyword", "doubanid", "mediaid", "poster", "backdrop", "description",
+		"filter", "include", "exclude", "quality", "resolution", "effect",
+		"downloader", "save_path", "custom_words", "media_category", "episode_group",
+	} {
+		val, exists := view[key]
+		if !exists || val == nil {
+			view[key] = nil
+			continue
+		}
+		if s, ok := val.(string); ok && s == "" {
+			view[key] = nil
+		}
+	}
+	// Optional nullable non-string fields: ensure key exists with nil default.
+	for _, key := range []string{
+		"tmdbid", "bangumiid", "anilistid", "season", "completed_episode",
+		"current_priority", "episode_priority",
+	} {
+		if _, exists := view[key]; !exists {
+			view[key] = nil
+		}
+	}
+	// Integer defaults matching V2 models.Subscribe / models.SubscribeHistory column defaults.
+	for _, key := range []string{"best_version", "best_version_full", "search_imdbid", "total_episode", "start_episode"} {
+		if v, exists := view[key]; !exists || v == nil {
+			view[key] = 0
+		}
+	}
+	// vote: active Subscribe defaults to 0.0; SubscribeHistory leaves unset vote as null.
+	if v, exists := view["vote"]; !exists || v == nil {
+		if history {
+			view["vote"] = nil
+		} else {
+			view["vote"] = 0.0
+		}
+	}
+	// Collection defaults: preserve explicit null (e.g. POST without sites/filter_groups matching V2 SubscribeChain.async_add).
+	if _, exists := view["sites"]; !exists {
+		view["sites"] = []int{}
+	}
+	if _, exists := view["filter_groups"]; !exists {
+		view["filter_groups"] = []string{}
+	}
+	// History vs active-specific V2 ORM semantics.
+	if history {
+		view["state"] = nil
+		view["last_update"] = nil
+		view["note"] = nil
+		if _, exists := view["lack_episode"]; !exists || view["lack_episode"] == nil {
+			view["lack_episode"] = 0
+		}
+	} else {
+		if _, hasNote := item.Config["note"]; !hasNote {
+			view["note"] = nil
+		}
+		if item.MediaType == "电影" {
+			if _, hasLack := item.Config["lack_episode"]; !hasLack {
+				view["lack_episode"] = nil
+			}
 		}
 	}
 }

@@ -3,7 +3,9 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 )
 
 var (
@@ -31,6 +33,44 @@ type Item struct {
 	Thumbnail    string   `json:"thumbnail,omitempty"`
 	Path         string   `json:"path,omitempty"`
 	Storage      string   `json:"storage,omitempty"`
+}
+
+// MarshalJSON aligns directory `extension: null` and `size: null` with V2 `schemas.FileItem`
+// (`extension: Optional[str] = None`, `size: Optional[int] = None`) while keeping file extensions as strings.
+func (i Item) MarshalJSON() ([]byte, error) {
+	type itemWire struct {
+		Type         string   `json:"type,omitempty"`
+		Name         string   `json:"name,omitempty"`
+		Basename     string   `json:"basename,omitempty"`
+		Extension    *string  `json:"extension"`
+		Size         *int64   `json:"size"`
+		ModifyTime   *float64 `json:"modify_time,omitempty"`
+		Children     []Item   `json:"children"`
+		FileID       string   `json:"fileid,omitempty"`
+		ParentFileID string   `json:"parent_fileid,omitempty"`
+		Thumbnail    string   `json:"thumbnail,omitempty"`
+		Path         string   `json:"path,omitempty"`
+		Storage      string   `json:"storage,omitempty"`
+	}
+	var extPtr *string
+	if !strings.EqualFold(strings.TrimSpace(i.Type), "dir") {
+		ext := i.Extension
+		extPtr = &ext
+	}
+	return json.Marshal(itemWire{
+		Type:         i.Type,
+		Name:         i.Name,
+		Basename:     i.Basename,
+		Extension:    extPtr,
+		Size:         i.Size,
+		ModifyTime:   i.ModifyTime,
+		Children:     i.Children,
+		FileID:       i.FileID,
+		ParentFileID: i.ParentFileID,
+		Thumbnail:    i.Thumbnail,
+		Path:         i.Path,
+		Storage:      i.Storage,
+	})
 }
 
 // Usage 对应 V2 `schemas.StorageUsage`。

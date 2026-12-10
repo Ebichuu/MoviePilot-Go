@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -55,14 +54,44 @@ func (p *LocalProvider) root(name string) (string, error) {
 	return root, nil
 }
 
+// Root 返回指定存储名注册的本地绝对根目录。
+func (p *LocalProvider) Root(name string) (string, bool) {
+	root, err := p.root(name)
+	if err != nil {
+		return "", false
+	}
+	return root, true
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
 func resolvePath(root, requested string) (string, error) {
 	requested = strings.TrimSpace(requested)
 	if requested == "" {
 		return root, nil
 	}
-	cleaned := filepath.Clean(filepath.FromSlash(requested))
-	if filepath.IsAbs(cleaned) {
+	slashReq := strings.ReplaceAll(requested, `\`, "/")
+	// 兼容前端或 V2 传入的 "/C:/..." 形式 Windows 盘符绝对路径。
+	if len(slashReq) >= 3 && slashReq[0] == '/' && isASCIIAlpha(slashReq[1]) && slashReq[2] == ':' {
+		slashReq = strings.TrimLeft(slashReq, "/")
+	}
+	// 拒绝 UNC 网络路径。
+	if strings.HasPrefix(slashReq, "//") {
 		return "", ErrPathRejected
+	}
+
+	cleaned := filepath.Clean(filepath.FromSlash(slashReq))
+	if filepath.IsAbs(cleaned) {
+		// 接受位于受限根目录内的完整服务器路径（兼容 V2 LocalStorage 路径语义），
+		// 根目录之外的路径与越界 ".." 仍严格拦截返回 ErrPathRejected。
+		absRoot := filepath.Clean(root)
+		relative, err := filepath.Rel(absRoot, cleaned)
+		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			return "", ErrPathRejected
+		}
+		return cleaned, nil
 	}
 	for _, segment := range strings.Split(filepath.ToSlash(cleaned), "/") {
 		if segment == ".." {
@@ -105,10 +134,6 @@ func (p *LocalProvider) List(
 	}
 	if !targetInfo.IsDir() {
 		name := targetInfo.Name()
-		cleanRel := strings.Trim(strings.ReplaceAll(requested, `\`, "/"), "/")
-		if cleanRel == "" {
-			cleanRel = name
-		}
 		size := targetInfo.Size()
 		modified := float64(targetInfo.ModTime().Unix())
 		item := Item{
@@ -120,7 +145,7 @@ func (p *LocalProvider) List(
 			ModifyTime: &modified,
 			Children:   []Item{},
 			FileID:     name,
-			Path:       cleanRel,
+			Path:       filepath.ToSlash(target),
 			Storage:    strings.TrimSpace(storageName),
 		}
 		if kw := strings.TrimSpace(keyword); kw != "" && !globMatch(strings.ToLower(kw), strings.ToLower(item.Name)) {
@@ -139,14 +164,16 @@ func (p *LocalProvider) List(
 			continue
 		}
 		itemType := "file"
+		entryPath := filepath.ToSlash(filepath.Join(target, entry.Name()))
 		if entry.IsDir() {
 			itemType = "dir"
+			entryPath += "/"
 		}
 		item := Item{
 			Type: itemType, Name: entry.Name(),
 			Basename: strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())),
 			Children: []Item{}, FileID: entry.Name(),
-			Path:    path.Join(strings.Trim(strings.ReplaceAll(requested, "\\", "/"), "/"), entry.Name()),
+			Path:    entryPath,
 			Storage: strings.TrimSpace(storageName),
 		}
 		if itemType == "file" {

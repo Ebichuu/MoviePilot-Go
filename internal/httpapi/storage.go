@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -19,19 +20,52 @@ type fileItemRequest struct {
 	Storage string `json:"storage"`
 }
 
+type localRootProvider interface {
+	Root(name string) (string, bool)
+}
+
+func (d Dependencies) localStorageRoot(storageName string) string {
+	name := strings.TrimSpace(storageName)
+	if name == "" {
+		name = "local"
+	}
+	if rp, ok := d.storageProvider().(localRootProvider); ok {
+		if root, found := rp.Root(name); found && strings.TrimSpace(root) != "" {
+			return filepath.ToSlash(filepath.Clean(root))
+		}
+	}
+	if strings.EqualFold(name, "local") && strings.TrimSpace(d.Config.StorageLocalPath) != "" {
+		return filepath.ToSlash(filepath.Clean(d.Config.StorageLocalPath))
+	}
+	return ""
+}
+
+func isStorageASCIIAlpha(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
 func decodeFileItem(w http.ResponseWriter, r *http.Request) (fileItemRequest, bool) {
+	return (Dependencies{}).decodeFileItem(w, r)
+}
+
+func (d Dependencies) decodeFileItem(w http.ResponseWriter, r *http.Request) (fileItemRequest, bool) {
 	var input fileItemRequest
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		writeError(w, http.StatusBadRequest, "存储请求无效")
 		return fileItemRequest{}, false
 	}
-	// V2 前端文件管理向本地存储传入 POSIX 虚拟根路径（如 "/"、"/downloads/"、"/media/"）；
-	// 在 Linux/Docker 容器内 filepath.IsAbs("/downloads") 为 true 会被 LocalProvider 误判越界，
-	// 此处仅剥离单斜杠虚拟根前缀，保留 ".." 与 UNC/盘符拦截。
+	// 兼容两类本地存储路径输入：
+	// 1. V2 完整服务器绝对路径（位于 local root 内，如 "<root>/sub"）：原样透传给 LocalProvider 校验根监狱；
+	// 2. 前端虚拟根相对路径（如 "/"、"/downloads/"）：仅当不位于 local root 前缀下且非 UNC/越界时剥离单斜杠前缀。
 	storageName := strings.TrimSpace(input.Storage)
 	if (storageName == "" || strings.EqualFold(storageName, "local")) &&
 		strings.HasPrefix(input.Path, "/") && !strings.HasPrefix(input.Path, "//") {
-		input.Path = strings.TrimLeft(input.Path, "/")
+		slashed := strings.ReplaceAll(strings.TrimSpace(input.Path), `\`, "/")
+		rootSlash := d.localStorageRoot(storageName)
+		inLocalRoot := rootSlash != "" && (slashed == rootSlash || strings.HasPrefix(slashed, rootSlash+"/"))
+		if !inLocalRoot {
+			input.Path = strings.TrimLeft(input.Path, "/")
+		}
 	}
 	return input, true
 }
@@ -58,7 +92,7 @@ func (d Dependencies) storageList(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, []any{})
 		return
 	}
-	input, ok := decodeFileItem(w, r)
+	input, ok := d.decodeFileItem(w, r)
 	if !ok {
 		return
 	}
@@ -93,10 +127,30 @@ func normalizeV2StorageItemPath(requestedStorage string, item storage.Item) stri
 	if storageName != "" && !strings.EqualFold(storageName, "local") {
 		return item.Path
 	}
-	cleaned := strings.Trim(strings.ReplaceAll(item.Path, `\`, "/"), "/")
-	if cleaned == "" {
-		cleaned = strings.Trim(strings.ReplaceAll(item.Name, `\`, "/"), "/")
+	slashed := strings.ReplaceAll(strings.TrimSpace(item.Path), `\`, "/")
+	if slashed == "" {
+		cleaned := strings.Trim(strings.ReplaceAll(item.Name, `\`, "/"), "/")
+		if cleaned == "" || cleaned == "." {
+			return "/"
+		}
+		if strings.EqualFold(strings.TrimSpace(item.Type), "dir") {
+			return "/" + cleaned + "/"
+		}
+		return "/" + cleaned
 	}
+	isFullWindows := len(slashed) >= 3 && isStorageASCIIAlpha(slashed[0]) && slashed[1] == ':' && slashed[2] == '/'
+	isFullPosix := strings.HasPrefix(slashed, "/")
+	if isFullWindows || isFullPosix {
+		trimmed := strings.TrimRight(slashed, "/")
+		if trimmed == "" {
+			return "/"
+		}
+		if strings.EqualFold(strings.TrimSpace(item.Type), "dir") {
+			return trimmed + "/"
+		}
+		return trimmed
+	}
+	cleaned := strings.Trim(slashed, "/")
 	if cleaned == "" || cleaned == "." {
 		return "/"
 	}
@@ -113,7 +167,7 @@ func (d Dependencies) storageMkdir(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, Response{Success: false})
 		return
 	}
-	input, ok := decodeFileItem(w, r)
+	input, ok := d.decodeFileItem(w, r)
 	if !ok {
 		return
 	}
@@ -137,7 +191,7 @@ func (d Dependencies) storageDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, Response{Success: false})
 		return
 	}
-	input, ok := decodeFileItem(w, r)
+	input, ok := d.decodeFileItem(w, r)
 	if !ok {
 		return
 	}
@@ -156,7 +210,7 @@ func (d Dependencies) storageRename(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, Response{Success: false})
 		return
 	}
-	input, ok := decodeFileItem(w, r)
+	input, ok := d.decodeFileItem(w, r)
 	if !ok {
 		return
 	}
@@ -207,7 +261,7 @@ func (d Dependencies) storageDownload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, Response{Success: false})
 		return
 	}
-	input, ok := decodeFileItem(w, r)
+	input, ok := d.decodeFileItem(w, r)
 	if !ok {
 		return
 	}
@@ -228,7 +282,7 @@ func (d Dependencies) storageImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "图片读取出错")
 		return
 	}
-	input, ok := decodeFileItem(w, r)
+	input, ok := d.decodeFileItem(w, r)
 	if !ok {
 		return
 	}

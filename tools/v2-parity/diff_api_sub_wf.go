@@ -2822,7 +2822,7 @@ func subWfDiffWorkflowInput(mpServerURL string) subWfDiffProbeInput {
 				Method:  http.MethodPost,
 				Path:    "/api/v1/workflow/",
 				Headers: map[string]string{"Authorization": "Bearer {{admin_token}}", "Content-Type": "application/json"},
-				Body:    subWfDiffStrPtr(`{"name":"手动流","description":"手动触发","trigger_type":"manual"}`),
+				Body:    subWfDiffStrPtr(`{"name":"手动流","trigger_type":"manual"}`),
 			},
 
 			// List to capture IDs reliably across both V2 and Go
@@ -3084,37 +3084,50 @@ func subWfDiffCompareCreateEnvelope(v2Res, goRes APIProbeResponse) (bool, string
 	return true, fmt.Sprintf("status=%d success=%v id=%d matched", goRes.StatusCode, goMap["success"], goID)
 }
 
-func subWfDiffCompareSubscribeObj(v2Obj, goObj map[string]any, isEmpty bool) []string {
+func subWfDiffCompareFullObject(v2Obj, goObj map[string]any, skipKeys map[string]bool) []string {
 	var diffs []string
-	if isEmpty {
-		if v2Obj["id"] != nil || goObj["id"] != nil {
-			diffs = append(diffs, fmt.Sprintf("empty.id: V2=%v vs Go=%v", v2Obj["id"], goObj["id"]))
-		}
-		if v2Obj["name"] != nil || goObj["name"] != nil {
-			diffs = append(diffs, fmt.Sprintf("empty.name: V2=%v vs Go=%v", v2Obj["name"], goObj["name"]))
-		}
-		if subWfDiffAnyToInt(v2Obj["total_episode"]) != subWfDiffAnyToInt(goObj["total_episode"]) {
-			diffs = append(diffs, fmt.Sprintf("empty.total_episode: V2=%v vs Go=%v", v2Obj["total_episode"], goObj["total_episode"]))
-		}
-		return diffs
+	keySet := make(map[string]struct{}, len(v2Obj)+len(goObj))
+	for k := range v2Obj {
+		keySet[k] = struct{}{}
 	}
-	for _, field := range []string{"name", "type", "year", "username", "media_source", "media_id"} {
-		v2Val := fmt.Sprint(v2Obj[field])
-		goVal := fmt.Sprint(goObj[field])
-		if v2Val != goVal {
-			diffs = append(diffs, fmt.Sprintf("%s: V2=%q vs Go=%q", field, v2Val, goVal))
+	for k := range goObj {
+		keySet[k] = struct{}{}
+	}
+	keys := make([]string, 0, len(keySet))
+	for k := range keySet {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		v2Val, v2Has := v2Obj[k]
+		goVal, goHas := goObj[k]
+		if !v2Has {
+			diffs = append(diffs, fmt.Sprintf("%s: extra in Go=%#v", k, goVal))
+			continue
 		}
-	}
-	if subWfDiffAnyToInt(v2Obj["season"]) != subWfDiffAnyToInt(goObj["season"]) {
-		diffs = append(diffs, fmt.Sprintf("season: V2=%v vs Go=%v", v2Obj["season"], goObj["season"]))
-	}
-	if subWfDiffAnyToInt(v2Obj["tmdbid"]) != subWfDiffAnyToInt(goObj["tmdbid"]) {
-		diffs = append(diffs, fmt.Sprintf("tmdbid: V2=%v vs Go=%v", v2Obj["tmdbid"], goObj["tmdbid"]))
-	}
-	if subWfDiffAnyToInt(v2Obj["total_episode"]) != subWfDiffAnyToInt(goObj["total_episode"]) {
-		diffs = append(diffs, fmt.Sprintf("total_episode: V2=%v vs Go=%v", v2Obj["total_episode"], goObj["total_episode"]))
+		if !goHas {
+			diffs = append(diffs, fmt.Sprintf("%s: missing in Go (V2=%#v)", k, v2Val))
+			continue
+		}
+		if skipKeys[k] {
+			continue
+		}
+		if !reflect.DeepEqual(v2Val, goVal) {
+			diffs = append(diffs, fmt.Sprintf("%s: V2=%#v vs Go=%#v", k, v2Val, goVal))
+		}
 	}
 	return diffs
+}
+
+func subWfDiffCompareSubscribeObj(v2Obj, goObj map[string]any, isEmpty bool) []string {
+	if isEmpty {
+		return subWfDiffCompareFullObject(v2Obj, goObj, nil)
+	}
+	return subWfDiffCompareFullObject(v2Obj, goObj, map[string]bool{
+		"id":          true,
+		"date":        true,
+		"last_update": true,
+	})
 }
 
 func subWfDiffCompareSubscribeList(v2Res, goRes APIProbeResponse, isHistory bool) (bool, string) {
@@ -3263,32 +3276,60 @@ func subWfDiffCompareShareList(v2Res, goRes APIProbeResponse, fields []string) (
 	return false, strings.Join(diffs, "; ")
 }
 
-func subWfDiffOptStr(v any) string {
-	if v == nil {
-		return ""
-	}
-	return fmt.Sprint(v)
-}
-
 func subWfDiffCompareWorkflowObj(v2Obj, goObj map[string]any) []string {
+	skip := map[string]bool{
+		"id":        true,
+		"add_time":  true,
+		"last_time": true,
+	}
+	// After a successful run (state=="S"), Go's SucceedWorkflow clears current_action and
+	// execution_state for multi-run re-entrancy while V2 retains the last run's timestamped
+	// execution_state snapshot until reset(); still assert key presence & types on both sides.
+	completedRun := v2Obj["state"] == "S" && goObj["state"] == "S"
 	var diffs []string
-	for _, field := range []string{"name", "description", "timer", "trigger_type", "state"} {
-		if subWfDiffOptStr(v2Obj[field]) != subWfDiffOptStr(goObj[field]) {
-			diffs = append(diffs, fmt.Sprintf("%s: V2=%q vs Go=%q", field, subWfDiffOptStr(v2Obj[field]), subWfDiffOptStr(goObj[field])))
+	keySet := make(map[string]struct{}, len(v2Obj)+len(goObj))
+	for k := range v2Obj {
+		keySet[k] = struct{}{}
+	}
+	for k := range goObj {
+		keySet[k] = struct{}{}
+	}
+	keys := make([]string, 0, len(keySet))
+	for k := range keySet {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		v2Val, v2Has := v2Obj[k]
+		goVal, goHas := goObj[k]
+		if !v2Has {
+			diffs = append(diffs, fmt.Sprintf("%s: extra in Go=%#v", k, goVal))
+			continue
 		}
-	}
-	if subWfDiffAnyToInt(v2Obj["run_count"]) != subWfDiffAnyToInt(goObj["run_count"]) {
-		diffs = append(diffs, fmt.Sprintf("run_count: V2=%v vs Go=%v", v2Obj["run_count"], goObj["run_count"]))
-	}
-	v2Acts, _ := v2Obj["actions"].([]any)
-	goActs, _ := goObj["actions"].([]any)
-	if len(v2Acts) != len(goActs) {
-		diffs = append(diffs, fmt.Sprintf("actions.len: V2=%d vs Go=%d", len(v2Acts), len(goActs)))
-	}
-	v2Flows, _ := v2Obj["flows"].([]any)
-	goFlows, _ := goObj["flows"].([]any)
-	if len(v2Flows) != len(goFlows) {
-		diffs = append(diffs, fmt.Sprintf("flows.len: V2=%d vs Go=%d", len(v2Flows), len(goFlows)))
+		if !goHas {
+			diffs = append(diffs, fmt.Sprintf("%s: missing in Go (V2=%#v)", k, v2Val))
+			continue
+		}
+		if skip[k] {
+			if k == "last_time" && (v2Val == nil) != (goVal == nil) {
+				diffs = append(diffs, fmt.Sprintf("%s(presence): V2=%#v vs Go=%#v", k, v2Val, goVal))
+			}
+			continue
+		}
+		if completedRun && (k == "current_action" || k == "execution_state") {
+			if k == "execution_state" {
+				if _, ok := v2Val.(map[string]any); !ok {
+					diffs = append(diffs, fmt.Sprintf("%s: V2 not object (%T)", k, v2Val))
+				}
+				if _, ok := goVal.(map[string]any); !ok {
+					diffs = append(diffs, fmt.Sprintf("%s: Go not object (%T)", k, goVal))
+				}
+			}
+			continue
+		}
+		if !reflect.DeepEqual(v2Val, goVal) {
+			diffs = append(diffs, fmt.Sprintf("%s: V2=%#v vs Go=%#v", k, v2Val, goVal))
+		}
 	}
 	return diffs
 }

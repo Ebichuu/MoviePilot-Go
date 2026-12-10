@@ -726,12 +726,12 @@ func runGoFilesDifferential(input filesDiffProbeInput) (filesDiffProbeOutput, er
 
 		for _, spec := range scenario.Requests {
 			reqPath := strings.ReplaceAll(spec.Path, "{{ROOT}}", rootPosix)
-			reqPath = strings.ReplaceAll(reqPath, "{{STORAGE_ROOT}}", "")
+			reqPath = strings.ReplaceAll(reqPath, "{{STORAGE_ROOT}}", rootPosix)
 			reqPath = strings.ReplaceAll(reqPath, "{{API_TOKEN}}", input.APIToken)
 
 			var bodyBytes []byte
 			if spec.BodyJSON != nil {
-				subBody := filesDiffSubstituteValue(spec.BodyJSON, rootPosix, "")
+				subBody := filesDiffSubstituteValue(spec.BodyJSON, rootPosix, rootPosix)
 				bodyBytes, err = json.Marshal(subBody)
 				if err != nil {
 					_ = os.RemoveAll(parentDir)
@@ -919,7 +919,7 @@ func filesDiffHistoryScenarios() []filesDiffScenario {
 				{
 					"id": 5, "src": "{{ROOT}}/downloads/m5/Failed.2022.mkv", "src_storage": "local",
 					"src_fileitem": makeFileItem("downloads/m5/Failed.2022.mkv"),
-					"dest":         "", "dest_storage": "local",
+					"dest":         nil, "dest_storage": "local",
 					"mode": "copy", "type": "电影", "title": "FailedMovie", "year": "2022",
 					"download_hash": "hash-m5", "status": false, "errmsg": "识别失败", "date": "2026-01-05 10:00:00",
 				},
@@ -937,7 +937,7 @@ func filesDiffHistoryScenarios() []filesDiffScenario {
 						"storage": "local", "type": "file", "path": "/shallow.mkv",
 						"name": "shallow.mkv", "basename": "shallow", "extension": "mkv",
 					},
-					"dest": "", "dest_storage": "local",
+					"dest": nil, "dest_storage": "local",
 					"mode": "copy", "type": "电影", "title": "ShallowGuard", "year": "2023",
 					"download_hash": "hash-m7", "status": false, "errmsg": "shallow", "date": "2026-01-07 10:00:00",
 				},
@@ -1148,7 +1148,7 @@ func filesDiffTransferScenarios() []filesDiffScenario {
 				{
 					"id": 102, "src": "{{ROOT}}/downloads/hist_fail/Failed.2021.1080p.mkv", "src_storage": "local",
 					"src_fileitem": map[string]any{"storage": "local", "type": "file", "path": "{{ROOT}}/downloads/hist_fail/Failed.2021.1080p.mkv", "name": "Failed.2021.1080p.mkv"},
-					"dest":         "", "dest_storage": "local",
+					"dest":         nil, "dest_storage": "local",
 					"mode": "copy", "type": "电影", "title": "Failed", "year": "2021",
 					"status": false, "errmsg": "boom", "date": "2026-02-02 10:00:00",
 				},
@@ -1521,9 +1521,6 @@ func filesDiffCompareTransferHistoryList(v2Res, goRes filesDiffResponse) (bool, 
 			for _, field := range []string{"id", "src", "dest", "mode", "type", "title", "year", "status"} {
 				v2Val := v2Item[field]
 				goVal := goItem[field]
-				if field == "dest" && ((v2Val == nil && goVal == "") || (v2Val == "" && goVal == nil)) {
-					continue
-				}
 				if !reflect.DeepEqual(v2Val, goVal) {
 					diffs = append(diffs, fmt.Sprintf("list[%d].%s: V2=%#v vs Go=%#v", i, field, v2Val, goVal))
 				}
@@ -1632,20 +1629,16 @@ func filesDiffCompareStorageList(v2Res, goRes filesDiffResponse) (bool, string) 
 		for i := range v2Arr {
 			v2Item, _ := v2Arr[i].(map[string]any)
 			goItem, _ := goArr[i].(map[string]any)
-			for _, field := range []string{"storage", "type", "name", "basename", "extension", "size"} {
-				v2Val := v2Item[field]
-				goVal := goItem[field]
-				if field == "extension" && ((v2Val == nil && goVal == "") || (v2Val == "" && goVal == nil)) {
+			for _, field := range []string{"storage", "type", "name", "basename", "extension", "size", "path"} {
+				v2Val, v2Has := v2Item[field]
+				goVal, goHas := goItem[field]
+				if v2Has != goHas {
+					diffs = append(diffs, fmt.Sprintf("[%d].%s(key): V2_has=%v(%#v) vs Go_has=%v(%#v)", i, field, v2Has, v2Val, goHas, goVal))
 					continue
 				}
 				if !reflect.DeepEqual(v2Val, goVal) {
 					diffs = append(diffs, fmt.Sprintf("[%d].%s: V2=%#v vs Go=%#v", i, field, v2Val, goVal))
 				}
-			}
-			v2Path := strings.TrimPrefix(filesDiffAsString(v2Item["path"]), "{{ROOT}}")
-			goPath := filesDiffAsString(goItem["path"])
-			if v2Path != goPath {
-				diffs = append(diffs, fmt.Sprintf("[%d].path: V2=%q vs Go=%q", i, v2Path, goPath))
 			}
 		}
 	}

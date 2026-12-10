@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -35,6 +36,14 @@ func TestResolvePathRejectsEscapes(t *testing.T) {
 		if _, err := resolvePath(root, requested); !errors.Is(err, ErrPathRejected) {
 			t.Fatalf("%q 应被判为越界，实际 err=%v", requested, err)
 		}
+	}
+
+	absRoot := t.TempDir()
+	if got, err := resolvePath(absRoot, filepath.Join(absRoot, "电影", "2026")); err != nil || got != filepath.Join(absRoot, "电影", "2026") {
+		t.Fatalf("根目录内的完整路径应被允许: %q %v", got, err)
+	}
+	if _, err := resolvePath(absRoot, filepath.Join(absRoot, "..", "outside")); !errors.Is(err, ErrPathRejected) {
+		t.Fatalf("越出根目录的完整路径应被拒绝，实际 err=%v", err)
 	}
 
 	absolute := []string{"/etc/passwd"}
@@ -137,14 +146,26 @@ func TestLocalProviderListProjectsEntries(t *testing.T) {
 			t.Fatalf("Children 必须是空切片而不是 nil（避免序列化成 null）: %+v", item)
 		}
 	}
-	if dir := byName["电影"]; dir.Type != "dir" || dir.Size != nil {
-		t.Fatalf("目录条目类型/体积不对: %+v", dir)
+	if dir := byName["电影"]; dir.Type != "dir" || dir.Size != nil || dir.Path != filepath.ToSlash(filepath.Join(root, "电影"))+"/" {
+		t.Fatalf("目录条目类型/体积/路径不对: %+v", dir)
+	}
+	dirRaw, err := json.Marshal(byName["电影"])
+	if err != nil {
+		t.Fatalf("json.Marshal(dir) error: %v", err)
+	}
+	var dirJSON map[string]any
+	if err := json.Unmarshal(dirRaw, &dirJSON); err != nil {
+		t.Fatalf("json.Unmarshal(dir) error: %v", err)
+	}
+	if extVal, hasExt := dirJSON["extension"]; !hasExt || extVal != nil {
+		t.Fatalf("目录 JSON extension 应为显式 null，实际 has=%v val=%#v (%s)", hasExt, extVal, string(dirRaw))
 	}
 	if file := byName["b.mkv"]; file.Type != "file" || file.Extension != "mkv" || file.Size == nil || *file.Size != 1 {
 		t.Fatalf("文件条目投影不对: %+v", file)
 	}
-	if file := byName["b.mkv"]; file.Path != "b.mkv" || file.Basename != "b" || file.FileID != "b.mkv" {
-		t.Fatalf("文件条目路径/基名不对: %+v", file)
+	wantFilePath := filepath.ToSlash(filepath.Join(root, "b.mkv"))
+	if file := byName["b.mkv"]; file.Path != wantFilePath || file.Basename != "b" || file.FileID != "b.mkv" {
+		t.Fatalf("文件条目路径/基名不对: got %+v, want path %q", file, wantFilePath)
 	}
 }
 
@@ -181,8 +202,9 @@ func TestLocalProviderListFiltersByGlobKeyword(t *testing.T) {
 		if !strings.HasSuffix(item.Name, ".mkv") {
 			t.Fatalf("不应匹配 %q", item.Name)
 		}
-		if item.Path != "电影/"+item.Name {
-			t.Fatalf("子目录条目的 Path 应带父路径: %+v", item)
+		wantPath := filepath.ToSlash(filepath.Join(root, "电影", item.Name))
+		if item.Path != wantPath {
+			t.Fatalf("子目录条目的 Path 应为完整路径 %q，实际 %+v", wantPath, item)
 		}
 	}
 }

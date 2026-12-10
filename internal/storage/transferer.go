@@ -22,11 +22,11 @@ func (p *LocalProvider) Move(ctx context.Context, storageName, srcPath, dstPath 
 	if err != nil {
 		return false, err
 	}
-	src, err := resolvePath(root, strings.TrimLeft(strings.TrimSpace(srcPath), "/"))
+	src, err := resolveLocalTransferPath(root, srcPath)
 	if err != nil || src == root {
 		return false, ErrPathRejected
 	}
-	dst, err := resolvePath(root, strings.TrimLeft(strings.TrimSpace(dstPath), "/"))
+	dst, err := resolveLocalTransferPath(root, dstPath)
 	if err != nil || dst == root {
 		return false, ErrPathRejected
 	}
@@ -61,11 +61,11 @@ func (p *LocalProvider) Copy(ctx context.Context, storageName, srcPath, dstPath 
 	if err != nil {
 		return false, err
 	}
-	src, err := resolvePath(root, strings.TrimLeft(strings.TrimSpace(srcPath), "/"))
+	src, err := resolveLocalTransferPath(root, srcPath)
 	if err != nil || src == root {
 		return false, ErrPathRejected
 	}
-	dst, err := resolvePath(root, strings.TrimLeft(strings.TrimSpace(dstPath), "/"))
+	dst, err := resolveLocalTransferPath(root, dstPath)
 	if err != nil || dst == root {
 		return false, ErrPathRejected
 	}
@@ -389,6 +389,17 @@ func (p *RcloneProvider) Copy(ctx context.Context, storageName, srcPath, dstPath
 		return false, err
 	}
 	return true, nil
+}
+
+func resolveLocalTransferPath(root, raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if target, err := resolvePath(root, trimmed); err == nil {
+		return target, nil
+	}
+	if strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "//") {
+		return resolvePath(root, strings.TrimLeft(trimmed, "/"))
+	}
+	return "", ErrPathRejected
 }
 
 var _ FileTransferer = (*LocalProvider)(nil)

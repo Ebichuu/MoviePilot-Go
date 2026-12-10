@@ -109,8 +109,11 @@ func TestSubscriptionArtworkEnrichmentOnCreateAndLegacyBackfill(t *testing.T) {
 	if newCfg["backdrop"] != "https://tmdb-img.mirror.test/t/p/w1280/hunger_backdrop.jpg" {
 		t.Fatalf("enriched backdrop = %v", newCfg["backdrop"])
 	}
-	if newCfg["tmdbid"] != int64(1156594) || newCfg["mediaid"] != "tmdb:1156594" {
-		t.Fatalf("expected tmdbid & mediaid aliases, got %#v", newCfg)
+	if newCfg["tmdbid"] != int64(1156594) {
+		t.Fatalf("expected tmdbid alias, got %#v", newCfg)
+	}
+	if _, hasMediaID := newCfg["mediaid"]; hasMediaID {
+		t.Fatalf("V2 leaves mediaid unset for TMDB subscriptions, got %#v", newCfg["mediaid"])
 	}
 
 	// 2. 数据库里历史存量无图订阅（TMDB 与豆瓣）在读取列表时即时并发回填海报与横幅背景图

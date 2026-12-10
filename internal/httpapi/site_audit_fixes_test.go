@@ -338,18 +338,24 @@ func TestStorageListReturnsVirtualRootSlashesForFileManager(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &dirs); err != nil {
 		t.Fatal(err)
 	}
-	if len(dirs) != 1 || dirs[0]["path"] != "/media/电影/" {
-		t.Fatalf("dir path must have leading & trailing slash for FileList concatenation, got %#v", dirs)
+	wantDirPath := filepath.ToSlash(filepath.Join(root, "media", "电影")) + "/"
+	if len(dirs) != 1 || dirs[0]["path"] != wantDirPath {
+		t.Fatalf("dir path must be full server path with trailing slash, got %#v, want %q", dirs, wantDirPath)
+	}
+	if extVal, hasExt := dirs[0]["extension"]; !hasExt || extVal != nil {
+		t.Fatalf("dir extension must be JSON null, got has=%v val=%#v", hasExt, extVal)
 	}
 
+	fileReqBody, _ := json.Marshal(map[string]any{"storage": "local", "path": wantDirPath})
 	fileRec := httptest.NewRecorder()
-	deps.storageList(fileRec, storageRequest(http.MethodPost, `{"storage":"local","path":"/media/电影/"}`, "sort=name"))
+	deps.storageList(fileRec, storageRequest(http.MethodPost, string(fileReqBody), "sort=name"))
 	var files []map[string]any
 	if err := json.Unmarshal(fileRec.Body.Bytes(), &files); err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != 1 || files[0]["path"] != "/media/电影/奥德赛 (1968).mp4" {
-		t.Fatalf("file path must have leading slash and no trailing slash, got %#v", files)
+	wantFilePath := filepath.ToSlash(filepath.Join(root, "media", "电影", "奥德赛 (1968).mp4"))
+	if len(files) != 1 || files[0]["path"] != wantFilePath {
+		t.Fatalf("file path must be full server path without trailing slash, got %#v, want %q", files, wantFilePath)
 	}
 }
 

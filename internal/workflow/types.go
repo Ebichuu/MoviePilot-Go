@@ -99,6 +99,77 @@ type Workflow struct {
 	LastTime        string         `json:"last_time"`
 }
 
+// MarshalJSON serializes Workflow matching V2 `schemas.Workflow`:
+// unset optional string fields serialize as JSON `null` (not `""`),
+// empty collections serialize as `{}` / `[]`, and DB-only `context` is omitted.
+func (w Workflow) MarshalJSON() ([]byte, error) {
+	optStr := func(s string) *string {
+		if s == "" {
+			return nil
+		}
+		v := s
+		return &v
+	}
+	eventConds := w.EventConditions
+	if eventConds == nil {
+		eventConds = map[string]any{}
+	}
+	actions := w.Actions
+	if actions == nil {
+		actions = []Action{}
+	}
+	flows := w.Flows
+	if flows == nil {
+		flows = []ActionFlow{}
+	}
+	execConfig := w.ExecutionConfig
+	if execConfig == nil {
+		execConfig = map[string]any{}
+	}
+	execState := w.ExecutionState
+	if execState == nil {
+		execState = map[string]any{}
+	}
+	type workflowWire struct {
+		ID              int            `json:"id"`
+		Name            *string        `json:"name"`
+		Description     *string        `json:"description"`
+		Timer           *string        `json:"timer"`
+		TriggerType     *string        `json:"trigger_type"`
+		EventType       *string        `json:"event_type"`
+		EventConditions map[string]any `json:"event_conditions"`
+		State           *string        `json:"state"`
+		CurrentAction   *string        `json:"current_action"`
+		Result          *string        `json:"result"`
+		RunCount        int            `json:"run_count"`
+		Actions         []Action       `json:"actions"`
+		Flows           []ActionFlow   `json:"flows"`
+		ExecutionConfig map[string]any `json:"execution_config"`
+		ExecutionState  map[string]any `json:"execution_state"`
+		AddTime         *string        `json:"add_time"`
+		LastTime        *string        `json:"last_time"`
+	}
+	return json.Marshal(workflowWire{
+		ID:              w.ID,
+		Name:            optStr(w.Name),
+		Description:     optStr(w.Description),
+		Timer:           optStr(w.Timer),
+		TriggerType:     optStr(w.TriggerType),
+		EventType:       optStr(w.EventType),
+		EventConditions: eventConds,
+		State:           optStr(w.State),
+		CurrentAction:   optStr(w.CurrentAction),
+		Result:          optStr(w.Result),
+		RunCount:        w.RunCount,
+		Actions:         actions,
+		Flows:           flows,
+		ExecutionConfig: execConfig,
+		ExecutionState:  execState,
+		AddTime:         optStr(w.AddTime),
+		LastTime:        optStr(w.LastTime),
+	})
+}
+
 // WorkflowShare mirrors the share payload of POST /workflow/share and
 // POST /workflow/fork. actions/flows/context/event_conditions are JSON strings.
 type WorkflowShare struct {
@@ -128,14 +199,14 @@ type Action struct {
 	Description    string         `json:"description"`
 	Position       map[string]any `json:"position"`
 	Data           map[string]any `json:"data"`
-	Inputs         []string       `json:"inputs"`
-	Outputs        any            `json:"outputs"`
-	JoinPolicy     string         `json:"join_policy"`
-	FailPolicy     string         `json:"fail_policy"`
-	BranchPolicy   string         `json:"branch_policy"`
-	ConcurrencyKey string         `json:"concurrency_key"`
-	Timeout        int            `json:"timeout"`
-	Retry          map[string]any `json:"retry"`
+	Inputs         []string       `json:"inputs,omitempty"`
+	Outputs        any            `json:"outputs,omitempty"`
+	JoinPolicy     string         `json:"join_policy,omitempty"`
+	FailPolicy     string         `json:"fail_policy,omitempty"`
+	BranchPolicy   string         `json:"branch_policy,omitempty"`
+	ConcurrencyKey string         `json:"concurrency_key,omitempty"`
+	Timeout        int            `json:"timeout,omitempty"`
+	Retry          map[string]any `json:"retry,omitempty"`
 
 	// VueFlow GraphNode fields so MoviePilot-Frontend v2.15.6 renders nodes
 	// cleanly even when WorkflowActionsDialog assigns actions directly to nodes.value.
@@ -157,10 +228,10 @@ type ActionFlow struct {
 	Source       string         `json:"source"`
 	Target       string         `json:"target"`
 	Animated     bool           `json:"animated"`
-	Data         map[string]any `json:"data"`
-	Condition    string         `json:"condition"`
-	JoinPolicy   string         `json:"join_policy"`
-	BranchPolicy string         `json:"branch_policy"`
+	Data         map[string]any `json:"data,omitempty"`
+	Condition    string         `json:"condition,omitempty"`
+	JoinPolicy   string         `json:"join_policy,omitempty"`
+	BranchPolicy string         `json:"branch_policy,omitempty"`
 	Events       map[string]any `json:"events,omitempty"`
 	Selected     *bool          `json:"selected,omitempty"`
 }
