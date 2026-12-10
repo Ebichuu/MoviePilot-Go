@@ -22,11 +22,9 @@ func TestPluginHandlersWithoutRegistryCoverAllRoutes(t *testing.T) {
 		handler http.HandlerFunc
 		body    string
 	}{
-		{name: "详情", handler: deps.getPlugin},
 		{name: "安装", handler: deps.installPlugin},
 		{name: "卸载", handler: deps.uninstallPlugin},
 		{name: "重置", handler: deps.resetPlugin},
-		{name: "表单", handler: deps.pluginForm},
 		{name: "重载", handler: deps.reloadPlugin},
 		{name: "动作", handler: deps.runPluginAction},
 		{name: "保存配置", handler: deps.savePluginConfig, body: `{"keep":1}`},
@@ -41,6 +39,20 @@ func TestPluginHandlersWithoutRegistryCoverAllRoutes(t *testing.T) {
 			}
 		})
 	}
+	t.Run("配置查询返回空对象", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		deps.getPlugin(recorder, pluginRouteRequest(http.MethodGet, "", pluginengine.PluginSiteSignIn))
+		if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "{}" {
+			t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+		}
+	})
+	t.Run("表单返回404", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		deps.pluginForm(recorder, pluginRouteRequest(http.MethodGet, "", pluginengine.PluginSiteSignIn))
+		if recorder.Code != http.StatusNotFound {
+			t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+		}
+	})
 }
 
 func TestPluginFailureMapping(t *testing.T) {
@@ -222,7 +234,6 @@ func TestPluginMutationErrors(t *testing.T) {
 	}{
 		{name: "卸载不存在", handler: deps.uninstallPlugin, method: http.MethodDelete},
 		{name: "重置不存在", handler: deps.resetPlugin, method: http.MethodGet},
-		{name: "表单不存在", handler: deps.pluginForm, method: http.MethodGet},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -234,6 +245,13 @@ func TestPluginMutationErrors(t *testing.T) {
 			}
 		})
 	}
+	t.Run("表单不存在返回404", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		deps.pluginForm(recorder, pluginRouteRequest(http.MethodGet, "", "ghost"))
+		if recorder.Code != http.StatusNotFound || !strings.Contains(recorder.Body.String(), "插件不存在") {
+			t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+		}
+	})
 }
 
 func TestPluginReloadWithBrokenStore(t *testing.T) {

@@ -68,10 +68,7 @@ func (d Dependencies) createPluginFolder(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "文件夹 '" + name + "' 已存在"})
 		return
 	}
-	folders[name] = map[string]any{
-		"plugins": []string{},
-		"order":   len(folders),
-	}
+	folders[name] = []string{}
 	if err := d.storePluginFolderConfigs(r, folders); err != nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "保存插件文件夹失败"})
 		return

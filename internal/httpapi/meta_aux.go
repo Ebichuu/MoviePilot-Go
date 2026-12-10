@@ -282,14 +282,14 @@ func (d Dependencies) bangumiMediaListEndpoint(w http.ResponseWriter, r *http.Re
 }
 
 const (
-	anilistSubjectQuery = "query($id:Int){Media(id:$id){id title{romaji native} coverImage{large} description(asHtml:false) startDate{year}}}"
+	anilistSubjectQuery = "query($id:Int){Media(id:$id,type:ANIME){id format title{romaji english native} seasonYear startDate{year month day} endDate{year month day} description(asHtml:false) coverImage{extraLarge large} bannerImage averageScore episodes synonyms}}"
 	// 演职员照 V2 的写法取「角色边 + 日语配音演员」：给出来的 id 是 Staff id，
 	// 前端点进去才落到正确的人物页（直接拿角色 id 会查错人）。
-	anilistCreditsQuery       = "query($id:Int,$page:Int,$count:Int){Media(id:$id,type:ANIME){characters(page:$page,perPage:$count,sort:[ROLE,RELEVANCE]){edges{role node{name{full native}} voiceActors(language:JAPANESE,sort:[RELEVANCE]){id name{full native} image{large medium} siteUrl}}}}}"
-	anilistDiscoverQuery      = "query{Page(page:1,perPage:20){media(sort:POPULARITY_DESC,type:ANIME){id title{romaji native} coverImage{large} averageScore}}}"
-	anilistPersonQuery        = "query($id:Int){Staff(id:$id){id name{full native alternative} image{large medium} description(asHtml:false)}}"
-	anilistPersonCreditsQuery = "query($id:Int,$page:Int,$count:Int){Staff(id:$id){staffMedia(page:$page,perPage:$count,sort:START_DATE_DESC){nodes{id title{romaji english native} seasonYear startDate{year} description(asHtml:false) coverImage{extraLarge large} bannerImage averageScore episodes synonyms}}}}"
-	anilistRecommendQuery     = "query($id:Int,$page:Int,$count:Int){Media(id:$id){recommendations(page:$page,perPage:$count,sort:[RATING_DESC,ID]){nodes{mediaRecommendation{id title{romaji english native} seasonYear startDate{year} description(asHtml:false) coverImage{extraLarge large} bannerImage averageScore episodes synonyms}}}}}"
+	anilistCreditsQuery       = "query($id:Int,$page:Int,$count:Int){Media(id:$id,type:ANIME){characters(page:$page,perPage:$count,sort:[ROLE,RELEVANCE]){edges{role node{name{full native}} voiceActors(language:JAPANESE,sort:[RELEVANCE]){id name{full native alternative} image{large medium} siteUrl}}}}}"
+	anilistDiscoverQuery      = "query{Page(page:1,perPage:20){media(sort:POPULARITY_DESC,type:ANIME){id format title{romaji english native} coverImage{large} averageScore}}}"
+	anilistPersonQuery        = "query($id:Int){Staff(id:$id){id name{full native alternative} image{large medium} description(asHtml:false) dateOfBirth{year month day} dateOfDeath{year month day} gender homeTown primaryOccupations siteUrl}}"
+	anilistPersonCreditsQuery = "query($id:Int,$page:Int,$count:Int){Staff(id:$id){characterMedia(page:$page,perPage:$count,sort:[POPULARITY_DESC]){nodes{id format title{romaji english native} seasonYear startDate{year} description(asHtml:false) coverImage{extraLarge large} bannerImage averageScore episodes synonyms}} staffMedia(page:$page,perPage:$count,sort:START_DATE_DESC){nodes{id format title{romaji english native} seasonYear startDate{year} description(asHtml:false) coverImage{extraLarge large} bannerImage averageScore episodes synonyms}}}}"
+	anilistRecommendQuery     = "query($id:Int,$page:Int,$count:Int){Media(id:$id){recommendations(page:$page,perPage:$count,sort:[RATING_DESC,ID]){nodes{mediaRecommendation{id format title{romaji english native} seasonYear startDate{year} description(asHtml:false) coverImage{extraLarge large} bannerImage averageScore episodes synonyms}}}}}"
 )
 
 func (d Dependencies) anilistPassthrough(w http.ResponseWriter, r *http.Request, query string, variables map[string]any) {
@@ -318,9 +318,37 @@ func anilistIDParam(r *http.Request, name string) int {
 	return parseHistoryInt(chi.URLParam(r, name), 0, 0, 2_000_000_000)
 }
 
-// anilistSubject 对应 V2 `GET /anilist/{anilist_id}`。
+// anilistSubject 对应 V2 `GET /anilist/{anilist_id}`：返回统一 V2 `schemas.MediaInfo`（58 键），查不到返回空 MediaInfo。
 func (d Dependencies) anilistSubject(w http.ResponseWriter, r *http.Request) {
-	d.anilistPassthrough(w, r, anilistSubjectQuery, map[string]any{"id": anilistIDParam(r, "anilist_id")})
+	if d.Metadata == nil {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "未配置元数据源"})
+		return
+	}
+	provider, ok := d.Metadata.Provider("anilist")
+	anilist, assertOK := provider.(*metadata.AniList)
+	if !ok || !assertOK || anilist == nil {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "未配置 AniList 数据源"})
+		return
+	}
+	result, err := anilist.Raw(r.Context(), anilistSubjectQuery, map[string]any{"id": anilistIDParam(r, "anilist_id")})
+	if err != nil {
+		if d.Logger != nil {
+			d.Logger.Warn("AniList 请求失败", "error", err)
+		}
+		writeJSON(w, http.StatusOK, emptyMediaInfo())
+		return
+	}
+	mediaObj, mediaOK := result["Media"].(map[string]any)
+	if !mediaOK || mediaObj == nil {
+		writeJSON(w, http.StatusOK, emptyMediaInfo())
+		return
+	}
+	parsed, ok := parseRawAniListMedia(mediaObj)
+	if !ok {
+		writeJSON(w, http.StatusOK, emptyMediaInfo())
+		return
+	}
+	writeJSON(w, http.StatusOK, v2MediaInfo(parsed, 0))
 }
 
 // anilistCredits 对应 V2 `GET /anilist/credits/{anilist_id}`。
@@ -339,10 +367,11 @@ func (d Dependencies) anilistCredits(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, persons)
 		return
 	}
+	count := parseHistoryInt(r.URL.Query().Get("count"), 20, 1, 50)
 	data, err := anilist.Raw(r.Context(), anilistCreditsQuery, map[string]any{
 		"id":    anilistIDParam(r, "anilist_id"),
 		"page":  creditsPageFromRequest(r),
-		"count": tmdbCreditsPageSize,
+		"count": count,
 	})
 	if err != nil {
 		slog.WarnContext(r.Context(), "AniList 演职员查询失败", "anilist_id", chi.URLParam(r, "anilist_id"), "error", err)
@@ -382,7 +411,17 @@ func (d Dependencies) anilistCredits(w http.ResponseWriter, r *http.Request) {
 		if name == "" {
 			continue
 		}
-		person := map[string]any{"source": "anilist", "id": actor["id"], "name": name, "type": 1}
+		nameMap, _ := actor["name"].(map[string]any)
+		origName, _ := nameMap["full"].(string)
+		altNames := anilistStringSlice(nameMap["alternative"])
+		person := map[string]any{
+			"source":        "anilist",
+			"id":            actor["id"],
+			"name":          name,
+			"original_name": strings.TrimSpace(origName),
+			"also_known_as": altNames,
+			"type":          1,
+		}
 		if character, charOK := edge["node"].(map[string]any); charOK {
 			if characterName := anilistPersonName(character); characterName != "" {
 				person["character"] = characterName
@@ -390,6 +429,7 @@ func (d Dependencies) anilistCredits(w http.ResponseWriter, r *http.Request) {
 		}
 		if image, hasImage := actor["image"]; hasImage {
 			person["images"] = image
+			person["avatar"] = image
 		}
 		if siteURL, hasURL := actor["siteUrl"]; hasURL {
 			person["url"] = siteURL
@@ -399,17 +439,51 @@ func (d Dependencies) anilistCredits(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, persons)
 }
 
-// anilistPersonName 取 AniList 的 `name{full native}`，全名为空时退回原名。
+// anilistPersonName 对齐 V2 `AniListModule._person_name`：优先原语言 `native`，为空时退回 `full`。
 func anilistPersonName(item map[string]any) string {
 	name, nameOK := item["name"].(map[string]any)
 	if !nameOK {
 		return ""
 	}
-	if full, fullOK := name["full"].(string); fullOK && strings.TrimSpace(full) != "" {
-		return strings.TrimSpace(full)
+	if native, nativeOK := name["native"].(string); nativeOK && strings.TrimSpace(native) != "" {
+		return strings.TrimSpace(native)
 	}
-	native, _ := name["native"].(string)
-	return strings.TrimSpace(native)
+	full, _ := name["full"].(string)
+	return strings.TrimSpace(full)
+}
+
+func anilistStringSlice(raw any) []string {
+	arr, ok := raw.([]any)
+	if !ok || len(arr) == 0 {
+		return []string{}
+	}
+	out := make([]string, 0, len(arr))
+	for _, item := range arr {
+		if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+			out = append(out, strings.TrimSpace(s))
+		}
+	}
+	return out
+}
+
+func anilistFuzzyDate(raw any) any {
+	m, ok := raw.(map[string]any)
+	if !ok || m == nil {
+		return nil
+	}
+	year, okY := anyToInt(m["year"])
+	if !okY || year <= 0 {
+		return nil
+	}
+	month, okM := anyToInt(m["month"])
+	day, okD := anyToInt(m["day"])
+	if okM && month > 0 && okD && day > 0 {
+		return strconv.Itoa(year) + "-" + pad2(month) + "-" + pad2(day)
+	}
+	if okM && month > 0 {
+		return strconv.Itoa(year) + "-" + pad2(month)
+	}
+	return strconv.Itoa(year)
 }
 
 // anilistDiscover 已迁到 recommend_compat.go：探索页要的是 V2 的 MediaInfo 列表，
@@ -436,31 +510,30 @@ func (d Dependencies) anilistPerson(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	staff, ok := result["Staff"].(map[string]any)
-	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{})
+	if !ok || staff == nil {
+		writeJSON(w, http.StatusOK, nil)
 		return
 	}
-	aliases := []string{}
-	if nameMap, ok := staff["name"].(map[string]any); ok {
-		if native, ok := nameMap["native"].(string); ok && strings.TrimSpace(native) != "" {
-			aliases = append(aliases, strings.TrimSpace(native))
-		}
-		if rawAlt, ok := nameMap["alternative"].([]any); ok {
-			for _, item := range rawAlt {
-				if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
-					aliases = append(aliases, strings.TrimSpace(s))
-				}
-			}
-		}
-	}
+	nameMap, _ := staff["name"].(map[string]any)
+	origName, _ := nameMap["full"].(string)
+	aliases := anilistStringSlice(nameMap["alternative"])
 	desc, _ := staff["description"].(string)
 	person := map[string]any{
-		"source":        "anilist",
-		"id":            staff["id"],
-		"name":          anilistPersonName(staff),
-		"images":        staff["image"],
-		"biography":     desc,
-		"also_known_as": aliases,
+		"source":         "anilist",
+		"id":             staff["id"],
+		"type":           1,
+		"name":           anilistPersonName(staff),
+		"original_name":  strings.TrimSpace(origName),
+		"also_known_as":  aliases,
+		"images":         staff["image"],
+		"avatar":         staff["image"],
+		"biography":      desc,
+		"birthday":       anilistFuzzyDate(staff["dateOfBirth"]),
+		"deathday":       anilistFuzzyDate(staff["dateOfDeath"]),
+		"gender":         staff["gender"],
+		"place_of_birth": staff["homeTown"],
+		"career":         anilistStringSlice(staff["primaryOccupations"]),
+		"url":            staff["siteUrl"],
 	}
 	writeJSON(w, http.StatusOK, person)
 }
@@ -478,10 +551,11 @@ func (d Dependencies) anilistPersonCredits(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusOK, empty)
 		return
 	}
+	count := parseHistoryInt(r.URL.Query().Get("count"), 20, 1, 50)
 	data, err := anilist.Raw(r.Context(), anilistPersonCreditsQuery, map[string]any{
 		"id":    anilistIDParam(r, "person_id"),
 		"page":  creditsPageFromRequest(r),
-		"count": tmdbMediaListPageSize,
+		"count": count,
 	})
 	if err != nil {
 		slog.WarnContext(r.Context(), "AniList 人物作品查询失败", "person_id", chi.URLParam(r, "person_id"), "error", err)
@@ -489,8 +563,15 @@ func (d Dependencies) anilistPersonCredits(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	staff, _ := data["Staff"].(map[string]any)
-	staffMedia, _ := staff["staffMedia"].(map[string]any)
-	nodes, _ := staffMedia["nodes"].([]any)
+	var nodes []any
+	if charMedia, ok := staff["characterMedia"].(map[string]any); ok {
+		nodes, _ = charMedia["nodes"].([]any)
+	}
+	if len(nodes) == 0 {
+		if staffMedia, ok := staff["staffMedia"].(map[string]any); ok {
+			nodes, _ = staffMedia["nodes"].([]any)
+		}
+	}
 	items := make([]metadata.Media, 0, len(nodes))
 	for _, entry := range nodes {
 		obj, ok := entry.(map[string]any)
@@ -517,10 +598,11 @@ func (d Dependencies) anilistRecommend(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, empty)
 		return
 	}
+	count := parseHistoryInt(r.URL.Query().Get("count"), 20, 1, 50)
 	data, err := anilist.Raw(r.Context(), anilistRecommendQuery, map[string]any{
 		"id":    anilistIDParam(r, "anilist_id"),
 		"page":  creditsPageFromRequest(r),
-		"count": tmdbMediaListPageSize,
+		"count": count,
 	})
 	if err != nil {
 		slog.WarnContext(r.Context(), "AniList 推荐查询失败", "anilist_id", chi.URLParam(r, "anilist_id"), "error", err)

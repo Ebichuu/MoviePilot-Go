@@ -59,6 +59,14 @@ func (d Dependencies) listTorrentCache(w http.ResponseWriter, r *http.Request) {
 			mediaName = strings.TrimSpace(parsed.Name())
 		}
 		seasonEp := strings.TrimSpace(parsed.Season() + parsed.Episode())
+		mediaType := parsed.Type
+		if mediaType == "" || mediaType == media.TypeUnknown {
+			if parsed.BeginSeason > 0 || parsed.BeginEpisode > 0 {
+				mediaType = media.TypeTV
+			} else if mediaName != "" {
+				mediaType = media.TypeMovie
+			}
+		}
 		pubdate := ""
 		if !item.PublishedAt.IsZero() {
 			pubdate = formatTorrentCacheTime(item.PublishedAt, d.Config.Location)
@@ -74,7 +82,7 @@ func (d Dependencies) listTorrentCache(w http.ResponseWriter, r *http.Request) {
 			"site_name":      item.SiteName,
 			"media_name":     mediaName,
 			"media_year":     parsed.Year,
-			"media_type":     string(parsed.Type),
+			"media_type":     string(mediaType),
 			"season_episode": seasonEp,
 			"resource_term":  strings.TrimSpace(parsed.Resolution),
 			"enclosure":      item.Enclosure,

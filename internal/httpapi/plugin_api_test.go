@@ -88,22 +88,18 @@ func TestPluginListStateFiltering(t *testing.T) {
 		}
 	})
 
-	t.Run("state=market 返回内置清单供安装", func(t *testing.T) {
+	t.Run("state=market 只返回未安装插件", func(t *testing.T) {
 		recorder := httptest.NewRecorder()
 		deps.listPlugins(recorder, httptest.NewRequest(http.MethodGet, "/plugin/?state=market", nil))
 		plugins := decodePluginList(t, recorder.Body.Bytes())
-		// 市场为空会让前端插件页连「安装」按钮都没有；内置插件就是可安装项。
-		if len(plugins) != 7 {
-			t.Fatalf("插件数量 = %d", len(plugins))
+		// 对齐 V2 plugin.py：state=market 仅返回未安装（或有更新）的插件清单。
+		if len(plugins) != 6 {
+			t.Fatalf("插件数量 = %d, want 6", len(plugins))
 		}
-		installed := 0
 		for _, plugin := range plugins {
 			if plugin["installed"] == true {
-				installed++
+				t.Fatalf("state=market 不应包含已安装无更新插件: %#v", plugin)
 			}
-		}
-		if installed != 1 {
-			t.Fatalf("已安装标记 = %d, 期望 1: %#v", installed, plugins)
 		}
 	})
 }
@@ -262,18 +258,22 @@ func TestPluginFormAndDetail(t *testing.T) {
 
 	recorder = httptest.NewRecorder()
 	deps.getPlugin(recorder, pluginRouteRequest(http.MethodGet, "", pluginengine.PluginRSSEnhance))
-	var detail map[string]any
-	if err := json.Unmarshal(recorder.Body.Bytes(), &detail); err != nil {
-		t.Fatalf("解析详情: %v", err)
+	var cfg map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &cfg); err != nil {
+		t.Fatalf("解析插件配置: %v", err)
 	}
-	if detail["id"] != pluginengine.PluginRSSEnhance {
-		t.Fatalf("detail = %#v", detail)
+	if _, ok := cfg["free_only"]; !ok {
+		t.Fatalf("GET /plugin/{id} 应返回插件配置字典，实际 = %#v", cfg)
 	}
 
 	recorder = httptest.NewRecorder()
 	deps.getPlugin(recorder, pluginRouteRequest(http.MethodGet, "", "ghost"))
-	if body := decodeResponseBody(t, recorder.Body.Bytes()); body.Success {
-		t.Fatalf("不存在的插件不应成功: %+v", body)
+	var missingCfg map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &missingCfg); err != nil {
+		t.Fatalf("解析不存在插件配置: %v", err)
+	}
+	if len(missingCfg) != 0 {
+		t.Fatalf("不存在的插件配置应返回 {}，实际 = %#v", missingCfg)
 	}
 }
 

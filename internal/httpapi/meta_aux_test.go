@@ -177,8 +177,9 @@ func TestAniListPassthroughSuccess(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	deps.anilistSubject(recorder, chiRequest("GET", "", map[string]string{"anilist_id": "7"}, ""))
-	if body := recorder.Body.String(); !strings.Contains(body, `"Media"`) {
-		t.Fatalf("AniList 应原样透传 data: %s", body)
+	subject := decodeBody[map[string]any](t, recorder)
+	if subject["source"] != "anilist" || subject["anilist_id"] != float64(7) || subject["title"] != "Test" || subject["type"] != "电视剧" {
+		t.Fatalf("AniList 主体应返回 V2 MediaInfo: %+v", subject)
 	}
 	variables, ok := lastBody["variables"].(map[string]any)
 	if !ok {
@@ -187,7 +188,7 @@ func TestAniListPassthroughSuccess(t *testing.T) {
 	if id, ok := variables["id"].(float64); !ok || id != 7 {
 		t.Fatalf("variables.id = %#v", variables["id"])
 	}
-	if query, _ := lastBody["query"].(string); !strings.Contains(query, "Media(id:$id)") {
+	if query, _ := lastBody["query"].(string); !strings.Contains(query, "Media(id:$id") {
 		t.Fatalf("查询语句不对: %q", query)
 	}
 }
@@ -276,7 +277,7 @@ func TestAniListPassthroughCreditsAndRecommend(t *testing.T) {
 	if err := json.Unmarshal(personRec.Body.Bytes(), &person); err != nil {
 		t.Fatalf("anilistPerson 解码失败: %v (%s)", err, personRec.Body.String())
 	}
-	if person["id"] != float64(9) || person["name"] != "梶裕贵" || person["biography"] != "声优简介" {
+	if person["id"] != float64(9) || person["name"] != "梶裕貴" || person["original_name"] != "梶裕贵" || person["biography"] != "声优简介" {
 		t.Fatalf("anilistPerson = %#v", person)
 	}
 
@@ -332,7 +333,7 @@ func TestAniListCreditsReturnsMediaPersonList(t *testing.T) {
 		t.Fatalf("演职员列表 = %s", recorder.Body.String())
 	}
 	person := parsed[0]
-	if person["source"] != "anilist" || person["name"] != "梶裕贵" || person["character"] != "艾伦·耶格尔" {
+	if person["source"] != "anilist" || person["name"] != "梶裕贵" || person["character"] != "エレン・イェーガー" {
 		t.Fatalf("人物字段 = %#v", person)
 	}
 	if id, ok := person["id"].(float64); !ok || id != 123 {

@@ -153,6 +153,9 @@ func (d Dependencies) listPlugins(w http.ResponseWriter, r *http.Request) {
 		if state == "installed" && !snapshot.Installed {
 			continue
 		}
+		if state == "market" && snapshot.Installed {
+			continue
+		}
 		plugins = append(plugins, pluginView(snapshot))
 	}
 	writeJSON(w, http.StatusOK, plugins)
@@ -173,18 +176,22 @@ func (d Dependencies) listInstalledPlugins(w http.ResponseWriter, _ *http.Reques
 	writeJSON(w, http.StatusOK, ids)
 }
 
-// getPlugin 对应 V2 `GET /plugin/{plugin_id}`。
+// getPlugin 对应 V2 `GET /plugin/{plugin_id}`：返回插件已保存的配置字典（不存在或未配置时返回 `{}`）。
 func (d Dependencies) getPlugin(w http.ResponseWriter, r *http.Request) {
-	registry, ok := d.pluginRegistry(w)
-	if !ok {
+	if d.Plugins == nil {
+		writeJSON(w, http.StatusOK, map[string]any{})
 		return
 	}
-	snapshot, err := registry.Get(resolvedPluginID(registry, r))
+	snapshot, err := d.Plugins.Get(resolvedPluginID(d.Plugins, r))
 	if err != nil {
-		pluginFailure(w, err)
+		writeJSON(w, http.StatusOK, map[string]any{})
 		return
 	}
-	writeJSON(w, http.StatusOK, pluginView(snapshot))
+	cfg := snapshot.Config
+	if cfg == nil {
+		cfg = pluginengine.Config{}
+	}
+	writeJSON(w, http.StatusOK, cfg)
 }
 
 // installPlugin 对应 V2 `GET /plugin/install/{plugin_id}`。
@@ -386,16 +393,17 @@ func sanitizePluginFormConfig(fields []pluginengine.Field, config map[string]any
 // 光看接口返回体看不出来。给 "vuetify" 时前端渲染 conf 里的组件描述，
 // 并用 model 作为表单初值，保存时整份 model 回传给 PUT /plugin/{id}。
 func (d Dependencies) pluginForm(w http.ResponseWriter, r *http.Request) {
-	registry, ok := d.pluginRegistry(w)
-	if !ok {
+	if d.Plugins == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "插件体系未启用"})
 		return
 	}
-	id := resolvedPluginID(registry, r)
-	snapshot, err := registry.Get(id)
+	id := resolvedPluginID(d.Plugins, r)
+	snapshot, err := d.Plugins.Get(id)
 	if err != nil {
-		pluginFailure(w, err)
+		writeJSON(w, http.StatusNotFound, map[string]any{"detail": err.Error()})
 		return
 	}
+	registry := d.Plugins
 	if strings.EqualFold(snapshot.RenderMode, "vue") {
 		model := make(map[string]any, len(snapshot.Config)+2)
 		for k, v := range snapshot.Config {
