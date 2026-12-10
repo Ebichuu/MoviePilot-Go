@@ -91,31 +91,36 @@ func (d Dependencies) enrichNewSubscriptionConfig(
 	if backdrop != "" {
 		configValue["backdrop"] = rewriteTMDBImageHost(backdrop, tmdbImgDomain)
 	}
-	if strings.TrimSpace(poster) != "" && strings.TrimSpace(backdrop) != "" {
-		return
-	}
-
-	art, ok := d.resolveSubscriptionArtwork(ctx, mediaSource, mediaID, mediaType, name, year, season)
-	if !ok {
-		return
-	}
-	if strings.TrimSpace(poster) == "" && art.Poster != "" {
-		configValue["poster"] = rewriteTMDBImageHost(art.Poster, tmdbImgDomain)
-	}
-	if strings.TrimSpace(backdrop) == "" && art.Backdrop != "" {
-		configValue["backdrop"] = rewriteTMDBImageHost(art.Backdrop, tmdbImgDomain)
-	}
-	if existingVote, hasVote := configValue["vote"]; !hasVote || existingVote == nil || existingVote == float64(0) || existingVote == 0 {
-		if art.Vote > 0 {
-			configValue["vote"] = art.Vote
+	if strings.TrimSpace(poster) == "" || strings.TrimSpace(backdrop) == "" {
+		if art, ok := d.resolveSubscriptionArtwork(ctx, mediaSource, mediaID, mediaType, name, year, season); ok {
+			if strings.TrimSpace(poster) == "" && art.Poster != "" {
+				configValue["poster"] = rewriteTMDBImageHost(art.Poster, tmdbImgDomain)
+			}
+			if strings.TrimSpace(backdrop) == "" && art.Backdrop != "" {
+				configValue["backdrop"] = rewriteTMDBImageHost(art.Backdrop, tmdbImgDomain)
+			}
+			if existingVote, hasVote := configValue["vote"]; !hasVote || existingVote == nil || existingVote == float64(0) || existingVote == 0 {
+				if art.Vote > 0 {
+					configValue["vote"] = art.Vote
+				}
+			}
+			if existingDesc, _ := configValue["description"].(string); strings.TrimSpace(existingDesc) == "" && art.Description != "" {
+				configValue["description"] = art.Description
+			}
+			if isTVSubscriptionType(mediaType) {
+				if curTotal, _ := configIntVal(configValue["total_episode"]); curTotal <= 0 && art.TotalEp > 0 {
+					configValue["total_episode"] = art.TotalEp
+				}
+			}
 		}
 	}
-	if existingDesc, _ := configValue["description"].(string); strings.TrimSpace(existingDesc) == "" && art.Description != "" {
-		configValue["description"] = art.Description
-	}
+	// 对齐 V2 `SubscribeChain.async_add`：新建电视剧订阅尚未有下载事实时，缺省 lack_episode 等于 total_episode，
+	// 避免刚创建的订阅被前端误显示为 100% 已完成。
 	if isTVSubscriptionType(mediaType) {
-		if curTotal, _ := configIntVal(configValue["total_episode"]); curTotal <= 0 && art.TotalEp > 0 {
-			configValue["total_episode"] = art.TotalEp
+		if totalEp, _ := configIntVal(configValue["total_episode"]); totalEp > 0 {
+			if curLack, hasLack := configIntVal(configValue["lack_episode"]); !hasLack || curLack <= 0 {
+				configValue["lack_episode"] = totalEp
+			}
 		}
 	}
 }

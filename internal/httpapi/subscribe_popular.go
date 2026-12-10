@@ -130,13 +130,18 @@ func (d Dependencies) popularSubscribes(w http.ResponseWriter, r *http.Request) 
 }
 
 func (d Dependencies) fetchPopularSubscribes(ctx context.Context, params url.Values) ([]popularSubscribeRecord, error) {
-	cacheKey := params.Encode()
+	base := d.effectiveMPServerBaseURL(ctx)
+	if base == "" {
+		return nil, fmt.Errorf("upstream disabled")
+	}
+	queryStr := params.Encode()
+	cacheKey := base + "|" + queryStr
 	now := time.Now()
 	if cached, ok := defaultPopularSubscribeCache.get(cacheKey, now); ok {
 		return cached, nil
 	}
 
-	endpoint := defaultSubscribeStatisticURL + "?" + cacheKey
+	endpoint := base + "/subscribe/statistic?" + queryStr
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err

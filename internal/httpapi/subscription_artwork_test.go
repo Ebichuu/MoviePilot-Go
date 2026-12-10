@@ -159,6 +159,58 @@ func TestSubscriptionArtworkEnrichmentOnCreateAndLegacyBackfill(t *testing.T) {
 	}
 }
 
+func TestEnrichNewSubscriptionConfigInitializesTVLackEpisode(t *testing.T) {
+	globalSubscriptionArtworkMemo = &subscriptionArtworkMemo{
+		entries: make(map[string]resolvedSubscriptionArtwork),
+	}
+	tmdbProvider := stubArtworkProvider{
+		source: "themoviedb",
+		details: map[string]metadata.Media{
+			"tv:1396": {
+				Source:      "themoviedb",
+				ID:          "1396",
+				TMDBID:      "1396",
+				Type:        "tv",
+				Title:       "绝命毒师",
+				Year:        2008,
+				PosterURL:   "https://image.tmdb.org/t/p/w500/bb.jpg",
+				BackdropURL: "https://image.tmdb.org/t/p/original/bb-bg.jpg",
+				SeasonInfo: []metadata.SeasonInfo{
+					{SeasonNumber: 1, EpisodeCount: 7},
+					{SeasonNumber: 2, EpisodeCount: 13},
+				},
+			},
+		},
+	}
+	coord, err := metadata.NewCoordinator([]metadata.Provider{tmdbProvider}, metadata.Options{
+		Cache:          metadata.NewMemoryCache(32),
+		CacheTTL:       time.Minute,
+		RequestTimeout: 3 * time.Second,
+		MaxResults:     10,
+	})
+	if err != nil {
+		t.Fatalf("NewCoordinator: %v", err)
+	}
+	deps := Dependencies{Metadata: coord}
+
+	season2 := 2
+	cfg := map[string]any{}
+	deps.enrichNewSubscriptionConfig(context.Background(), "themoviedb", "1396", "电视剧", "绝命毒师", "2008", &season2, cfg)
+	if cfg["total_episode"] != 13 {
+		t.Fatalf("total_episode = %#v, want 13", cfg["total_episode"])
+	}
+	if cfg["lack_episode"] != 13 {
+		t.Fatalf("lack_episode = %#v, want 13", cfg["lack_episode"])
+	}
+
+	// Explicit lack_episode must not be overwritten.
+	cfgExplicit := map[string]any{"lack_episode": 4}
+	deps.enrichNewSubscriptionConfig(context.Background(), "themoviedb", "1396", "电视剧", "绝命毒师", "2008", &season2, cfgExplicit)
+	if cfgExplicit["lack_episode"] != 4 {
+		t.Fatalf("explicit lack_episode overwritten: %#v", cfgExplicit["lack_episode"])
+	}
+}
+
 func TestSystemCacheImageRoutesTMDBThroughProxyHost(t *testing.T) {
 	var proxyHits int
 	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

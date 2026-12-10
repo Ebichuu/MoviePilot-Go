@@ -34,6 +34,17 @@ const (
 // 本地存储集成测试可将其置空以保持离线确定性。
 var subscribeShareServerBaseURL = "https://movie-pilot.org"
 
+func (d Dependencies) effectiveMPServerBaseURL(_ context.Context) string {
+	if d.EnvironmentSettings != nil {
+		if raw, ok := d.EnvironmentSettings.Snapshot()["MP_SERVER_HOST"]; ok && raw != nil {
+			if host := strings.TrimRight(strings.TrimSpace(fmt.Sprint(raw)), "/"); host != "" {
+				return host
+			}
+		}
+	}
+	return strings.TrimRight(strings.TrimSpace(subscribeShareServerBaseURL), "/")
+}
+
 type subscribeShareCacheEntry struct {
 	raw       []byte
 	fetchedAt time.Time
@@ -151,12 +162,12 @@ func readShareID(r *http.Request) int64 {
 }
 
 func (d Dependencies) fetchUpstreamSubscribeShareList(ctx context.Context, path string, params url.Values) ([]map[string]any, error) {
-	base := strings.TrimRight(strings.TrimSpace(subscribeShareServerBaseURL), "/")
+	base := d.effectiveMPServerBaseURL(ctx)
 	if base == "" {
 		return nil, fmt.Errorf("upstream disabled")
 	}
 	endpoint := base + path
-	cacheKey := path
+	cacheKey := base + "|" + path
 	if len(params) > 0 {
 		encoded := params.Encode()
 		endpoint += "?" + encoded
@@ -201,7 +212,7 @@ func (d Dependencies) fetchUpstreamSubscribeShareList(ctx context.Context, path 
 }
 
 func (d Dependencies) postUpstreamSubscribeShare(ctx context.Context, payload map[string]any) (bool, string) {
-	base := strings.TrimRight(strings.TrimSpace(subscribeShareServerBaseURL), "/")
+	base := d.effectiveMPServerBaseURL(ctx)
 	if base == "" {
 		return false, "远端订阅分享服务未配置"
 	}
@@ -241,7 +252,7 @@ func (d Dependencies) postUpstreamSubscribeShare(ctx context.Context, payload ma
 }
 
 func (d Dependencies) deleteUpstreamSubscribeShare(ctx context.Context, shareID int64, shareUID string) (bool, string) {
-	base := strings.TrimRight(strings.TrimSpace(subscribeShareServerBaseURL), "/")
+	base := d.effectiveMPServerBaseURL(ctx)
 	if base == "" {
 		return false, "远端订阅分享服务未配置"
 	}
@@ -276,8 +287,8 @@ func (d Dependencies) deleteUpstreamSubscribeShare(ctx context.Context, shareID 
 	return false, fmt.Sprintf("分享服务器返回 HTTP %d", resp.StatusCode)
 }
 
-func (d Dependencies) notifyUpstreamSubscribeFork(shareID int64) {
-	base := strings.TrimRight(strings.TrimSpace(subscribeShareServerBaseURL), "/")
+func (d Dependencies) notifyUpstreamSubscribeFork(ctx context.Context, shareID int64) {
+	base := d.effectiveMPServerBaseURL(ctx)
 	if base == "" || shareID <= 0 {
 		return
 	}
@@ -347,7 +358,7 @@ func (d Dependencies) createSubscribeShare(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if shareTitle != "" && strings.TrimSpace(subscribeShareServerBaseURL) != "" {
+	if shareTitle != "" && d.effectiveMPServerBaseURL(r.Context()) != "" {
 		payload := map[string]any{
 			"share_title":   shareTitle,
 			"share_comment": shareComment,
@@ -450,7 +461,7 @@ func (d Dependencies) listSubscribeShares(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if strings.TrimSpace(subscribeShareServerBaseURL) != "" {
+	if d.effectiveMPServerBaseURL(r.Context()) != "" {
 		q := r.URL.Query()
 		page, count := mediaPage(r, 30)
 		params := url.Values{}
@@ -500,7 +511,11 @@ func (d Dependencies) deleteSubscribeShare(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "share_id 无效"})
 		return
 	}
-	if shareUID := strings.TrimSpace(r.URL.Query().Get("share_uid")); shareUID != "" && strings.TrimSpace(subscribeShareServerBaseURL) != "" {
+	if d.effectiveMPServerBaseURL(r.Context()) != "" {
+		shareUID := strings.TrimSpace(r.URL.Query().Get("share_uid"))
+		if shareUID == "" {
+			shareUID = claims.Username
+		}
 		okRemote, msgRemote := d.deleteUpstreamSubscribeShare(r.Context(), shareID, shareUID)
 		writeJSON(w, http.StatusOK, Response{Success: okRemote, Message: msgRemote})
 		return
@@ -529,7 +544,7 @@ func (d Dependencies) subscribeShareStatistics(w http.ResponseWriter, r *http.Re
 		writeJSON(w, http.StatusOK, []any{})
 		return
 	}
-	if strings.TrimSpace(subscribeShareServerBaseURL) != "" {
+	if d.effectiveMPServerBaseURL(r.Context()) != "" {
 		if upstream, err := d.fetchUpstreamSubscribeShareList(r.Context(), "/subscribe/share/statistics", nil); err == nil {
 			if upstream == nil {
 				upstream = []map[string]any{}
@@ -803,7 +818,7 @@ func (d Dependencies) forkSubscribeShare(w http.ResponseWriter, r *http.Request)
 				return
 			}
 			if remoteShareID, ok := anyToInt(payload["id"]); ok && remoteShareID > 0 {
-				d.notifyUpstreamSubscribeFork(int64(remoteShareID))
+				d.notifyUpstreamSubscribeFork(r.Context(), int64(remoteShareID))
 			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"success": true,
@@ -895,13 +910,27 @@ func anyToInt(v any) (int, bool) {
 	}
 }
 
-// checkSubscribeShare 对应 V2 `GET /subscribe/check`，按 share_key 查分享。
+// checkSubscribeShare 对应 V2 `GET /subscribe/check`：
+// 携带 share_key/sharekey 时按分享键查询本地分享；未携带且装配了调度器时，对齐 V2 触发订阅 TMDB 信息检查（仅管理员）。
 func (d Dependencies) checkSubscribeShare(w http.ResponseWriter, r *http.Request) {
 	key := strings.TrimSpace(r.URL.Query().Get("share_key"))
 	if key == "" {
 		key = strings.TrimSpace(r.URL.Query().Get("sharekey"))
 	}
 	if key == "" {
+		if d.Scheduler != nil {
+			claims, ok := claimsFromContext(r.Context())
+			if ok && !claims.SuperUser {
+				writeJSON(w, http.StatusOK, Response{Success: false, Message: "订阅不存在"})
+				return
+			}
+			if _, err := d.Scheduler.RunScheduler(r.Context(), "subscribe_tmdb"); err != nil {
+				writeJSON(w, http.StatusOK, Response{Success: false, Message: "刷新订阅 TMDB 信息失败：" + err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, Response{Success: true})
+			return
+		}
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "share_key 不能为空"})
 		return
 	}
@@ -978,7 +1007,10 @@ func (d Dependencies) subscribeFileList(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if matched == nil {
-		writeJSON(w, http.StatusOK, []any{})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"subscribe": nil,
+			"episodes":  map[string]any{},
+		})
 		return
 	}
 	files, libFiles, listErr := d.Store.ListSubscriptionResolvedFiles(

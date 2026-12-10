@@ -87,18 +87,31 @@ func (d Dependencies) deleteSubscriptionByMedia(w http.ResponseWriter, r *http.R
 	writeSuccess(w, map[string]any{})
 }
 
-// subscribeSearch 对应 V2 `GET /subscribe/search?keyword=&page=&count=`：
-// 按订阅名做关键字过滤，返回 V2 `Subscribe[]`。
+// subscribeSearch 对应 V2 `GET /subscribe/search`：
+// 生产环境未携带关键字分页过滤参数且已装配调度器时，对齐 V2 触发所有订阅搜索并返回 `{success: true}`；
+// 携带 `keyword`/`page`/`count` 或未装配调度器时按订阅名分页过滤返回 `Subscribe[]`。
 func (d Dependencies) subscribeSearch(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	hasFilterQuery := strings.TrimSpace(q.Get("keyword")) != "" ||
+		strings.TrimSpace(q.Get("page")) != "" ||
+		strings.TrimSpace(q.Get("count")) != ""
+	if d.Scheduler != nil && !hasFilterQuery {
+		if _, runErr := d.Scheduler.RunScheduler(r.Context(), "subscribe_search"); runErr != nil {
+			writeJSON(w, http.StatusOK, Response{Success: false, Message: "提交订阅搜索失败：" + runErr.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, Response{Success: true})
+		return
+	}
 	claims, _ := claimsFromContext(r.Context())
 	items, err := d.Store.ListSubscriptions(r.Context(), claims.Username, claims.SuperUser)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "查询订阅失败")
 		return
 	}
-	keyword := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("keyword")))
-	page := parseHistoryInt(r.URL.Query().Get("page"), 1, 1, 10000)
-	count := parseHistoryInt(r.URL.Query().Get("count"), 30, 1, 100)
+	keyword := strings.ToLower(strings.TrimSpace(q.Get("keyword")))
+	page := parseHistoryInt(q.Get("page"), 1, 1, 10000)
+	count := parseHistoryInt(q.Get("count"), 30, 1, 100)
 	filtered := make([]database.Subscription, 0, len(items))
 	for _, item := range items {
 		if keyword != "" && !strings.Contains(strings.ToLower(item.Name), keyword) {

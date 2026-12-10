@@ -218,8 +218,15 @@ func TestSubscribeShareStoreIntegration(t *testing.T) {
 	recorder = httptest.NewRecorder()
 	Dependencies{Store: deps.Store}.subscribeFileList(recorder, httpapiClaimsRequest(http.MethodGet,
 		"/subscribe/files/99999", map[string]string{"subscribe_id": "99999"}, aliceClaims))
-	if files := decodeMapList(t, recorder); len(files) != 0 {
-		t.Fatalf("未知订阅文件 = %d", len(files))
+	var missingFileInfo map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &missingFileInfo); err != nil {
+		t.Fatalf("解析未知订阅文件失败: %v (%s)", err, recorder.Body.String())
+	}
+	if missingFileInfo["subscribe"] != nil {
+		t.Fatalf("未知订阅文件 subscribe 应为 nil: %#v", missingFileInfo)
+	}
+	if eps, ok := missingFileInfo["episodes"].(map[string]any); !ok || len(eps) != 0 {
+		t.Fatalf("未知订阅文件 episodes 应为空对象: %#v", missingFileInfo)
 	}
 	recorder = httptest.NewRecorder()
 	Dependencies{Store: deps.Store}.subscribeFileList(recorder, httpapiClaimsRequest(http.MethodGet,
