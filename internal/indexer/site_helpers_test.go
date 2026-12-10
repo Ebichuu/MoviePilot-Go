@@ -105,13 +105,22 @@ func TestUserDataDateTime(t *testing.T) {
 	}
 
 	// 秒级时间戳；毫秒时间戳会被折算成秒，两者结果一致。
-	seconds := time.Unix(1700000000, 0).Format("2006-01-02 15:04:05")
+	seconds := time.Unix(1700000000, 0).In(siteUserDataLocation()).Format("2006-01-02 15:04:05")
 	for _, raw := range []any{"1700000000", "1700000000123", int64(1700000000)} {
 		got := userDataDateTime(raw)
 		if got == nil || *got != seconds {
 			t.Fatalf("时间戳 %#v = %#v, want %q", raw, got, seconds)
 		}
 	}
+
+	t.Run("explicit TZ=UTC", func(t *testing.T) {
+		t.Setenv("MOVIEPILOT_TIMEZONE", "")
+		t.Setenv("TZ", "UTC")
+		got := userDataDateTime("1700000000")
+		if got == nil || *got != "2023-11-14 22:13:20" {
+			t.Fatalf("UTC 时间戳 = %#v, want %q", got, "2023-11-14 22:13:20")
+		}
+	})
 
 	for raw, want := range map[string]string{
 		"2024-05-06T07:08:09Z": "2024-05-06 07:08:09",

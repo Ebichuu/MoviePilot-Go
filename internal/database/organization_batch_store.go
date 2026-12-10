@@ -56,6 +56,7 @@ func (s *Store) CreateOrganizationBatch(
 		sourceRoot,
 		plan.TargetRoot,
 		encoded,
+		time.Now().UTC(),
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		existing, getErr := scanOrganizationBatch(tx.QueryRow(ctx, getOrganizationBatchByIntentSQL, intentID, username))

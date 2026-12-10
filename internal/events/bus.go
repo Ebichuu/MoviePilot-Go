@@ -146,16 +146,18 @@ func (b *Bus) run(sub *subscriber) {
 
 // Publish 异步广播一条事件，永不阻塞调用方。
 func (b *Bus) Publish(event Event) {
-	if b == nil || b.closed.Load() {
+	if b == nil {
 		return
 	}
 	if event.At.IsZero() {
 		event.At = time.Now().UTC()
 	}
 	b.mu.RLock()
-	subs := b.subs
-	b.mu.RUnlock()
-	for _, sub := range subs {
+	if b.closed.Load() {
+		b.mu.RUnlock()
+		return
+	}
+	for _, sub := range b.subs {
 		select {
 		case sub.ch <- event:
 		default:
@@ -164,6 +166,7 @@ func (b *Bus) Publish(event Event) {
 			b.logger.Warn("事件被丢弃：消费者过载", "subscriber", sub.name, "type", event.Type, "dropped", dropped)
 		}
 	}
+	b.mu.RUnlock()
 }
 
 // Close 停止接收新事件并等待消费者退出。
@@ -172,14 +175,14 @@ func (b *Bus) Close() {
 		return
 	}
 	b.stopOnce.Do(func() {
-		b.closed.Store(true)
 		b.mu.Lock()
+		b.closed.Store(true)
 		subs := b.subs
 		b.subs = nil
-		b.mu.Unlock()
 		for _, sub := range subs {
 			close(sub.ch)
 		}
+		b.mu.Unlock()
 		b.startWG.Wait()
 	})
 }

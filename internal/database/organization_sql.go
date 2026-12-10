@@ -14,7 +14,7 @@ const createOrganizationBatchSQL = `
 	INSERT INTO organization_batches (
 		id, intent_id, state, source_root, target_root, plan, last_error, next_attempt_at
 	)
-	SELECT $1, di.id, 'planned', $4, $5, $6::jsonb, '', now()
+	SELECT $1, di.id, 'planned', $4, $5, $6::jsonb, '', $7
 	FROM download_intents AS di
 	LEFT JOIN subscriptions AS s ON s.id=di.subscription_id AND s.username=di.username
 	WHERE di.id=$2 AND di.username=$3 AND di.state='completed'

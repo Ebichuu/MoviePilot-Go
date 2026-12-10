@@ -210,7 +210,7 @@ func TestEnsureRSSCursorSQLResetsEndpointScopedState(t *testing.T) {
 	for _, fragment := range []string{
 		"last_attempt_at=CASE WHEN site_rss_cursors.endpoint=EXCLUDED.endpoint THEN site_rss_cursors.last_attempt_at ELSE NULL END",
 		"last_success_at=CASE WHEN site_rss_cursors.endpoint=EXCLUDED.endpoint THEN site_rss_cursors.last_success_at ELSE NULL END",
-		"next_poll_at=CASE WHEN site_rss_cursors.endpoint=EXCLUDED.endpoint THEN site_rss_cursors.next_poll_at ELSE now() END",
+		"next_poll_at=CASE WHEN site_rss_cursors.endpoint=EXCLUDED.endpoint THEN site_rss_cursors.next_poll_at ELSE EXCLUDED.next_poll_at END",
 		"lease_token=CASE WHEN site_rss_cursors.endpoint=EXCLUDED.endpoint THEN site_rss_cursors.lease_token ELSE NULL END",
 	} {
 		if !strings.Contains(query, fragment) {

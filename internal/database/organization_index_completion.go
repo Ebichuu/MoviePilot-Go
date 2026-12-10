@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -154,9 +155,9 @@ func insertMediaIndexRequest(
 		INSERT INTO media_index_requests (
 			id, batch_id, server_id, server_name, server_type, server_fingerprint, expected_file_count,
 			state, next_attempt_at, last_error
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', now(), '')`,
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, '')`,
 		requestID, batchID, serverID, plan.RequiredServer.Name, plan.RequiredServer.Type,
-		plan.RequiredServer.Fingerprint, len(plan.Files)); err != nil {
+		plan.RequiredServer.Fingerprint, len(plan.Files), time.Now().UTC()); err != nil {
 		return organizationPersistenceError(ctx)
 	}
 	for ordinal, file := range plan.Files {

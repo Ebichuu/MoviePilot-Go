@@ -219,10 +219,10 @@ func insertScrapeRequests(ctx context.Context, tx pgx.Tx, plan scrapeflow.Plan) 
 				id, batch_id, intent_id, username, kind, media_path, tmdb_id,
 				season, episode, skip_reason, state, next_attempt_at,
 				last_error, completed_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now(),'',$12)`,
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'',$13)`,
 			request.ID, plan.BatchID, plan.IntentID, plan.Username, request.Kind,
 			request.MediaPath, request.TMDBID, request.Season, request.Episode,
-			request.SkipReason, state, completedAt); err != nil {
+			request.SkipReason, state, time.Now().UTC(), completedAt); err != nil {
 			return nil, organizationPersistenceError(ctx)
 		}
 	}
@@ -312,9 +312,9 @@ func insertNotificationRequests(
 			INSERT INTO notifications (
 				id, batch_id, username, channel, source, event_id, idempotency_key, payload,
 				state, last_error, next_attempt_at
-			) VALUES ($1,$2,$3,$4,$5,NULLIF($6,0),$7,$8::jsonb,$9,'',now())`,
+			) VALUES ($1,$2,$3,$4,$5,NULLIF($6,0),$7,$8::jsonb,$9,'',$10)`,
 			request.ID, batchID, username, request.Channel, request.Source,
-			eventID, request.IdempotencyKey, payload, notificationflow.StatePending); err != nil {
+			eventID, request.IdempotencyKey, payload, notificationflow.StatePending, time.Now().UTC()); err != nil {
 			return nil, organizationPersistenceError(ctx)
 		}
 		due = append(due, request.ID)

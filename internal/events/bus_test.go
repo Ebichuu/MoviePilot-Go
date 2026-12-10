@@ -89,6 +89,14 @@ func TestBusDropsWhenSubscriberOverloaded(t *testing.T) {
 	})
 }
 
+func (r *recorder) snapshot() []Event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]Event, len(r.events))
+	copy(out, r.events)
+	return out
+}
+
 func TestBusRecoversHandlerPanic(t *testing.T) {
 	t.Parallel()
 	bus := New(nil, 4)
@@ -99,7 +107,27 @@ func TestBusRecoversHandlerPanic(t *testing.T) {
 	bus.Subscribe("healthy", healthy.handler)
 
 	bus.Publish(Event{Type: TypeSubscribeCompleted})
-	waitFor(t, func() bool { return healthy.len() == 1 })
+	// 消费者 panic 后会恢复并广播一条 system.error（对 system.error 本身不再二次递归广播），
+	// 因此健康订阅者应同时收到原始业务事件与 system.error 两条事件。
+	waitFor(t, func() bool { return healthy.len() >= 2 })
+
+	got := healthy.snapshot()
+	var sawSubscribe, sawSystemError bool
+	for _, ev := range got {
+		switch ev.Type {
+		case TypeSubscribeCompleted:
+			sawSubscribe = true
+		case TypeSystemError:
+			if ev.Payload["subscriber"] == "panics" &&
+				ev.Payload["event_type"] == TypeSubscribeCompleted &&
+				ev.Payload["error"] == "boom" {
+				sawSystemError = true
+			}
+		}
+	}
+	if !sawSubscribe || !sawSystemError {
+		t.Fatalf("healthy events = %#v, want both %s and %s", got, TypeSubscribeCompleted, TypeSystemError)
+	}
 }
 
 func TestBusIgnoresPublishAfterClose(t *testing.T) {

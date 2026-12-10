@@ -283,9 +283,9 @@ func (s *Store) CountTransferHistoryByDay(ctx context.Context, days int) ([]int,
 	}
 	counts := make([]int, days)
 	rows, err := s.db.Pool.Query(ctx, `
-		SELECT (date_trunc('day', created_at))::date AS day, count(*)
+		SELECT (date_trunc('day', created_at AT TIME ZONE 'UTC'))::date AS day, count(*)
 		FROM organization_success_snapshots
-		WHERE created_at >= date_trunc('day', now()) - ($1::int - 1) * interval '1 day'
+		WHERE created_at >= (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') - ($1::int - 1) * interval '1 day'
 		GROUP BY day`, days)
 	if err != nil {
 		return nil, fmt.Errorf("统计整理历史: %w", err)

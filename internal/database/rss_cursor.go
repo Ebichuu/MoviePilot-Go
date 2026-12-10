@@ -11,15 +11,15 @@ import (
 )
 
 const ensureRSSCursorSQL = `
-	INSERT INTO site_rss_cursors (site_id, endpoint)
-	VALUES ($1, $2)
+	INSERT INTO site_rss_cursors (site_id, endpoint, next_poll_at)
+	VALUES ($1, $2, $3)
 	ON CONFLICT (site_id) DO UPDATE SET
 		endpoint=EXCLUDED.endpoint,
 		etag=CASE WHEN site_rss_cursors.endpoint=EXCLUDED.endpoint THEN site_rss_cursors.etag ELSE '' END,
 		last_modified=CASE WHEN site_rss_cursors.endpoint=EXCLUDED.endpoint THEN site_rss_cursors.last_modified ELSE '' END,
 		high_water_published_at=CASE WHEN site_rss_cursors.endpoint=EXCLUDED.endpoint THEN site_rss_cursors.high_water_published_at ELSE NULL END,
 		high_water_item_key=CASE WHEN site_rss_cursors.endpoint=EXCLUDED.endpoint THEN site_rss_cursors.high_water_item_key ELSE '' END,
-		next_poll_at=CASE WHEN site_rss_cursors.endpoint=EXCLUDED.endpoint THEN site_rss_cursors.next_poll_at ELSE now() END,
+		next_poll_at=CASE WHEN site_rss_cursors.endpoint=EXCLUDED.endpoint THEN site_rss_cursors.next_poll_at ELSE EXCLUDED.next_poll_at END,
 		failure_count=CASE WHEN site_rss_cursors.endpoint=EXCLUDED.endpoint THEN site_rss_cursors.failure_count ELSE 0 END,
 		last_error=CASE WHEN site_rss_cursors.endpoint=EXCLUDED.endpoint THEN site_rss_cursors.last_error ELSE '' END,
 		last_attempt_at=CASE WHEN site_rss_cursors.endpoint=EXCLUDED.endpoint THEN site_rss_cursors.last_attempt_at ELSE NULL END,
@@ -39,7 +39,7 @@ func (s *Store) EnsureRSSCursor(ctx context.Context, siteID int64, endpoint stri
 	if siteID < 1 || endpoint == "" || len(endpoint) > maxRSSCursorEndpoint || containsRSSSecretMarker(endpoint) {
 		return RSSCursor{}, ErrInvalidRSSInput
 	}
-	row := s.db.Pool.QueryRow(ctx, ensureRSSCursorSQL, siteID, endpoint)
+	row := s.db.Pool.QueryRow(ctx, ensureRSSCursorSQL, siteID, endpoint, time.Now().UTC())
 	cursor, err := scanRSSCursor(row)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
