@@ -190,19 +190,29 @@ func (d Dependencies) transferHistoryDailyCounter() TransferHistoryDailyCounter 
 }
 
 // dashboardTransfer 对应 V2 `GET /dashboard/transfer`（List[int]：最近 days 天每天的
-// 整理数量），数据来自整理成功快照。
+// 整理数量），数据来自整理成功快照；无整理记录或查询失败时对齐 V2
+// `TransferHistory.async_statistic` 返回空数组 `[]`。
 func (d Dependencies) dashboardTransfer(w http.ResponseWriter, r *http.Request) {
 	days := parseHistoryInt(r.URL.Query().Get("days"), 7, 1, 31)
-	counts := make([]int, days)
+	counts := []int{}
 	if counter := d.transferHistoryDailyCounter(); counter != nil {
 		values, err := counter.CountTransferHistoryByDayInLocation(r.Context(), days, d.Config.Location)
 		if err != nil {
 			d.dashboardFailure("仪表盘整理统计失败", err)
-		} else {
+		} else if hasNonZeroCount(values) {
 			counts = values
 		}
 	}
 	writeJSON(w, http.StatusOK, counts)
+}
+
+func hasNonZeroCount(values []int) bool {
+	for _, v := range values {
+		if v > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // ScheduleProgress 对应 V2 `GET /dashboard/schedule/{job_id}/progress` 的 `data` 字段。

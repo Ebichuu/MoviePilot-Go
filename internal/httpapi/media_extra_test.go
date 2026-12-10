@@ -196,30 +196,34 @@ func TestMediaRecognizeFileProjectsParsedName(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", recorder.Code, recorder.Body.String())
 	}
-	var body struct {
-		MetaInfo  map[string]any `json:"meta_info"`
-		MediaInfo any            `json:"media_info"`
-	}
+	var body map[string]any
 	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
 		t.Fatalf("解析识别结果: %v; body=%s", err, recorder.Body.String())
 	}
-	if body.MetaInfo["path"] != "/downloads/某剧.S01E02.2024.1080p.WEB-DL.mkv" {
-		t.Fatalf("path = %v", body.MetaInfo["path"])
+	if len(body) != 8 {
+		t.Fatalf("top-level keys = %d, want 8 (V2 Context): %#v", len(body), body)
 	}
-	if title, _ := body.MetaInfo["title"].(string); !strings.Contains(title, "某剧") {
-		t.Fatalf("title = %v", body.MetaInfo["title"])
+	metaInfo, _ := body["meta_info"].(map[string]any)
+	if metaInfo["isfile"] != true {
+		t.Fatalf("isfile = %v, want true", metaInfo["isfile"])
 	}
-	if name, _ := body.MetaInfo["name"].(string); !strings.Contains(name, "某剧") {
-		t.Fatalf("name = %v", body.MetaInfo["name"])
+	if metaInfo["path"] != "/downloads/某剧.S01E02.2024.1080p.WEB-DL.mkv" {
+		t.Fatalf("path = %v", metaInfo["path"])
 	}
-	if body.MetaInfo["season_episode"] != "S01E02" {
-		t.Fatalf("season_episode = %v", body.MetaInfo["season_episode"])
+	if metaInfo["title"] != "某剧.S01E02.2024.1080p.WEB-DL.mkv" {
+		t.Fatalf("title = %v, want original filename", metaInfo["title"])
 	}
-	if body.MetaInfo["year"] != "2024" {
-		t.Fatalf("year = %v", body.MetaInfo["year"])
+	if name, _ := metaInfo["name"].(string); !strings.Contains(name, "某剧") {
+		t.Fatalf("name = %v", metaInfo["name"])
 	}
-	if body.MediaInfo != nil {
-		t.Fatalf("没有元数据源时 media_info 应为 null: %#v", body.MediaInfo)
+	if metaInfo["season_episode"] != "S01E02" {
+		t.Fatalf("season_episode = %v", metaInfo["season_episode"])
+	}
+	if metaInfo["year"] != "2024" {
+		t.Fatalf("year = %v", metaInfo["year"])
+	}
+	if body["media_info"] != nil {
+		t.Fatalf("没有元数据源时 media_info 应为 null: %#v", body["media_info"])
 	}
 
 	// 空路径直接 400。

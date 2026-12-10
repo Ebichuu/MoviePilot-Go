@@ -537,13 +537,13 @@ func TestAPITokenHotUpdateAndExternalAPIKeyModes(t *testing.T) {
 		}
 	}
 
-	// Wrong X-API-KEY on protected route returns 403
+	// Wrong X-API-KEY on protected route returns 401 (aligned with V2 verify_apikey)
 	badReq := httptest.NewRequest(http.MethodGet, "/api/v1/system/ping", nil)
 	badReq.Header.Set("X-API-KEY", "wrong-token")
 	badRec := httptest.NewRecorder()
 	router.ServeHTTP(badRec, badReq)
-	if badRec.Code != http.StatusForbidden {
-		t.Fatalf("wrong X-API-KEY status = %d, want 403", badRec.Code)
+	if badRec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong X-API-KEY status = %d, want 401", badRec.Code)
 	}
 
 	// 2. Rotate API_TOKEN via POST /api/v1/system/env and verify immediate hot effect

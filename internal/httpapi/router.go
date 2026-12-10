@@ -306,7 +306,14 @@ func (d Dependencies) registerProtected(router chi.Router) {
 	router.With(d.requireAdmin).Delete("/user/name/{user_name}", d.deleteUserByName)
 	router.Get("/user/{username}", d.getUserV2)
 	router.Post("/user/avatar/{user_id}", d.uploadUserAvatar)
-	router.Get("/system/ping", func(w http.ResponseWriter, _ *http.Request) { writeSuccess(w, "pong") })
+	router.Get("/system/ping", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"success":      true,
+			"message":      nil,
+			"message_i18n": nil,
+			"data":         map[string]any{},
+		})
+	})
 	router.With(d.requireAdmin).Get("/system/doctor", d.systemDoctor)
 	router.With(d.requireAdmin).Get("/monitor/runtime", d.monitorRuntime)
 	commandRegistry := newCommandRegistry(d)
@@ -1184,7 +1191,7 @@ func (d Dependencies) recognizeMedia(w http.ResponseWriter, r *http.Request) {
 	parsed := media.ParseWithSubtitle(title, r.URL.Query().Get("subtitle"), d.mediaParseOptions(r.Context(), customWords))
 	var mediaInfo any
 	matchSource := "unknown"
-	candidateRecognized := parsed.MediaID != ""
+	candidateRecognized := false
 	if d.Metadata != nil {
 		item, found, err := d.identifyMedia(r.Context(), parsed, r.URL.Query().Get("source"), title)
 		if err != nil {
@@ -1201,12 +1208,17 @@ func (d Dependencies) recognizeMedia(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"meta_info": v2MetaInfo(parsed, title, r.URL.Query().Get("subtitle")), "torrent_info": nil, "media_info": mediaInfo,
-		"media_recognize_fail_count": 0, "resource_source": "unknown", "match_source": matchSource,
-		"candidate_recognized": candidateRecognized, "media_info_is_target": false,
-		"allowed_episodes": nil, "confirmed_full_coverage": false,
-	})
+	if mediaInfo == nil {
+		// 对齐 V2 `app/api/endpoints/media.py:118`：未识别到媒体信息时返回空 `schemas.Context()`。
+		writeJSON(w, http.StatusOK, v2Context(nil, nil, "unknown", false))
+		return
+	}
+	writeJSON(w, http.StatusOK, v2Context(
+		v2MetaInfo(parsed, title, r.URL.Query().Get("subtitle")),
+		mediaInfo,
+		matchSource,
+		candidateRecognized,
+	))
 }
 
 type subscriptionRequest struct {

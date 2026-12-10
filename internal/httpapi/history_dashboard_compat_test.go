@@ -216,7 +216,20 @@ func TestDashboardNetworkAndTransferDefaults(t *testing.T) {
 		t.Fatalf("网络 = %v", network)
 	}
 
-	// 默认 7 天、最多 31 天、最少 1 天。
+	// 无数据源时与 V2 空表一致返回 `[]`。
+	emptyStatus, emptyBody := runRawHandler(t, deps.dashboardTransfer, http.MethodGet, "/api/v1/dashboard/transfer?days=7", nil)
+	if emptyStatus != http.StatusOK {
+		t.Fatalf("空数据源状态码 = %d", emptyStatus)
+	}
+	var emptyCounts []int
+	if err := json.Unmarshal(emptyBody, &emptyCounts); err != nil {
+		t.Fatalf("响应不是数组: %v (%s)", err, emptyBody)
+	}
+	if len(emptyCounts) != 0 {
+		t.Fatalf("空数据源应返回 []，实际 = %v", emptyCounts)
+	}
+
+	// 默认 7 天、最多 31 天、最少 1 天（校验透传给统计接口的 days 边界）。
 	daysCases := []struct {
 		query string
 		want  int
@@ -228,7 +241,8 @@ func TestDashboardNetworkAndTransferDefaults(t *testing.T) {
 		{"?days=abc", 7},
 	}
 	for _, testCase := range daysCases {
-		status, body := runRawHandler(t, deps.dashboardTransfer, http.MethodGet, "/api/v1/dashboard/transfer"+testCase.query, nil)
+		fake := &fakeTransferHistoryDailyStore{counts: []int{1}}
+		status, body := runRawHandler(t, (Dependencies{TransferHistory: fake}).dashboardTransfer, http.MethodGet, "/api/v1/dashboard/transfer"+testCase.query, nil)
 		if status != http.StatusOK {
 			t.Fatalf("%q 状态码 = %d", testCase.query, status)
 		}
@@ -236,13 +250,11 @@ func TestDashboardNetworkAndTransferDefaults(t *testing.T) {
 		if err := json.Unmarshal(body, &counts); err != nil {
 			t.Fatalf("响应不是数组: %v (%s)", err, body)
 		}
-		if len(counts) != testCase.want {
-			t.Fatalf("%q 天数 = %d，期望 %d", testCase.query, len(counts), testCase.want)
+		if fake.gotDays != testCase.want {
+			t.Fatalf("%q 透传天数 = %d，期望 %d", testCase.query, fake.gotDays, testCase.want)
 		}
-		for _, count := range counts {
-			if count != 0 {
-				t.Fatalf("%q 计数 = %v", testCase.query, counts)
-			}
+		if len(counts) != 1 || counts[0] != 1 {
+			t.Fatalf("%q 计数 = %v，期望 [1]", testCase.query, counts)
 		}
 	}
 }

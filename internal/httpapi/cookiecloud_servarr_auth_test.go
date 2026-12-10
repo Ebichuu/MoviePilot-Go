@@ -57,23 +57,23 @@ func TestRegularEndpointsAcceptQueryToken(t *testing.T) {
 		t.Fatalf("valid Bearer JWT status = %d, want 200", recBearer.Code)
 	}
 
-	// Security & V2 parity: ?token= ONLY validates API_TOKEN and MUST reject JWT access tokens.
+	// Security & V2 parity: ?token= ONLY validates API_TOKEN and MUST reject JWT access tokens with 401.
 	recJWTQuery := httptest.NewRecorder()
 	router.ServeHTTP(recJWTQuery, httptest.NewRequest(http.MethodGet, "/api/v1/system/ping?token="+jwtToken, nil))
-	if recJWTQuery.Code != http.StatusForbidden {
-		t.Fatalf("JWT via ?token= status = %d, want 403", recJWTQuery.Code)
+	if recJWTQuery.Code != http.StatusUnauthorized {
+		t.Fatalf("JWT via ?token= status = %d, want 401", recJWTQuery.Code)
 	}
 
 	recJWTQueryV2 := httptest.NewRecorder()
 	router.ServeHTTP(recJWTQueryV2, httptest.NewRequest(http.MethodGet, "/api/v2/system/ping?token="+jwtToken, nil))
-	if recJWTQueryV2.Code != http.StatusForbidden {
-		t.Fatalf("v2 JWT via ?token= status = %d, want 403", recJWTQueryV2.Code)
+	if recJWTQueryV2.Code != http.StatusUnauthorized {
+		t.Fatalf("v2 JWT via ?token= status = %d, want 401", recJWTQueryV2.Code)
 	}
 
 	recBad := httptest.NewRecorder()
 	router.ServeHTTP(recBad, httptest.NewRequest(http.MethodGet, "/api/v1/system/ping?token=wrong", nil))
-	if recBad.Code != http.StatusForbidden {
-		t.Fatalf("invalid ?token= status = %d, want 403", recBad.Code)
+	if recBad.Code != http.StatusUnauthorized {
+		t.Fatalf("invalid ?token= status = %d, want 401", recBad.Code)
 	}
 
 	recMissing := httptest.NewRecorder()
@@ -164,11 +164,11 @@ func TestServarrV3Endpoints(t *testing.T) {
 		},
 	})
 
-	// Missing API key -> 403
+	// Missing API key -> 401 (aligned with V2 verify_apikey)
 	recDeny := httptest.NewRecorder()
 	router.ServeHTTP(recDeny, httptest.NewRequest(http.MethodGet, "/api/v3/system/status", nil))
-	if recDeny.Code != http.StatusForbidden {
-		t.Fatalf("missing key status = %d, want 403", recDeny.Code)
+	if recDeny.Code != http.StatusUnauthorized {
+		t.Fatalf("missing key status = %d, want 401", recDeny.Code)
 	}
 
 	// Check core Radarr / Sonarr v3 discovery & list endpoints

@@ -47,7 +47,7 @@ func TestRouterStaticEndpointsIntegration(t *testing.T) {
 		path   string
 		substr string
 	}{
-		{path: "/api/v1/system/ping", substr: "pong"},
+		{path: "/api/v1/system/ping", substr: `"success":true`},
 		{path: "/api/v1/system/global", substr: "PROJECT_NAME"},
 		{path: "/api/v1/plugin/", substr: "[]"},
 		{path: "/api/v1/plugin/installed", substr: "[]"},

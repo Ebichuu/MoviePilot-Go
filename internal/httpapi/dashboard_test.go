@@ -230,7 +230,7 @@ func TestDashboardTransferPassesConfiguredLocation(t *testing.T) {
 		t.Fatalf("UTC pass-through failed: status=%d days=%d loc=%v", recUTC.Code, fakeUTC.gotDays, fakeUTC.gotLoc)
 	}
 
-	// Error falls back to a zero-filled slice of length days.
+	// Error falls back to an empty slice (matching V2 empty TransferHistory.async_statistic).
 	fakeErr := &fakeTransferHistoryDailyStore{err: errors.New("db down")}
 	depsErr := Dependencies{
 		Config:          config.Config{Location: shanghai},
@@ -245,7 +245,7 @@ func TestDashboardTransferPassesConfiguredLocation(t *testing.T) {
 	if err := json.Unmarshal(recErr.Body.Bytes(), &gotErr); err != nil {
 		t.Fatalf("unmarshal error fallback: %v", err)
 	}
-	if !slices.Equal(gotErr, []int{0, 0, 0, 0}) {
-		t.Fatalf("error fallback counts = %v, want [0 0 0 0]", gotErr)
+	if len(gotErr) != 0 {
+		t.Fatalf("error fallback counts = %v, want []", gotErr)
 	}
 }

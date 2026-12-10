@@ -13,6 +13,7 @@ import (
 
 	"github.com/moviepilot-go/moviepilot-go/internal/auth"
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
+	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 )
 
 func TestSubscriptionFlexibleJSONDecoding(t *testing.T) {
@@ -230,15 +231,44 @@ func TestProjectUserV2AlwaysIncludesSettingsAndActiveDefault(t *testing.T) {
 }
 
 func TestRecognizeMediaExposesMetaInfoNameAndNormalizeIdentityStripsTypePrefix(t *testing.T) {
+	// Offline / unmatched returns V2 empty schemas.Context() (8 keys, meta_info=null).
+	offlineRec := httptest.NewRecorder()
+	offlineReq := httptest.NewRequest(http.MethodGet, "/api/v1/media/recognize?title=Frieren.S01E01.2023.1080p.WEB-DL", nil)
+	Dependencies{}.recognizeMedia(offlineRec, offlineReq)
+	if offlineRec.Code != http.StatusOK {
+		t.Fatalf("offline recognizeMedia status = %d body=%s", offlineRec.Code, offlineRec.Body.String())
+	}
+	var offlinePayload map[string]any
+	if err := json.Unmarshal(offlineRec.Body.Bytes(), &offlinePayload); err != nil {
+		t.Fatalf("Unmarshal(offline recognizeMedia) = %v", err)
+	}
+	if len(offlinePayload) != 8 || offlinePayload["meta_info"] != nil || offlinePayload["media_info"] != nil {
+		t.Fatalf("offline recognizeMedia = %#v, want empty 8-key V2 Context", offlinePayload)
+	}
+
+	// Matched returns 8-key V2 Context with populated meta_info.name.
+	metaCoord, err := metadata.NewCoordinator([]metadata.Provider{staticRecognizeProvider{
+		matches: []metadata.Media{{
+			Source: "themoviedb", ID: "209867", Type: "tv", Title: "Frieren", OriginalTitle: "Frieren", Year: 2023,
+		}},
+	}}, metadata.Options{
+		RequestTimeout: time.Second, CacheTTL: time.Hour, MaxResults: 20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/media/recognize?title=Frieren.S01E01.2023.1080p.WEB-DL", nil)
-	Dependencies{}.recognizeMedia(rec, req)
+	Dependencies{Metadata: metaCoord}.recognizeMedia(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("recognizeMedia status = %d body=%s", rec.Code, rec.Body.String())
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("Unmarshal(recognizeMedia) = %v", err)
+	}
+	if len(payload) != 8 {
+		t.Fatalf("recognizeMedia top-level keys = %d, want 8: %#v", len(payload), payload)
 	}
 	metaInfo, _ := payload["meta_info"].(map[string]any)
 	if name, _ := metaInfo["name"].(string); strings.TrimSpace(name) == "" {

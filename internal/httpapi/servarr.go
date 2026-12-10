@@ -106,7 +106,7 @@ func (d Dependencies) requireServarrAPIKey(next http.Handler) http.Handler {
 			provided = strings.TrimSpace(r.URL.Query().Get("token"))
 		}
 		if !d.matchesAPIToken(provided) {
-			writeError(w, http.StatusForbidden, "API_TOKEN 校验失败")
+			writeError(w, http.StatusUnauthorized, "apikey 校验不通过")
 			return
 		}
 		next.ServeHTTP(w, r)

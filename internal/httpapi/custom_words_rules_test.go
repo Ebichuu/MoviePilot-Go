@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/auth"
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
 	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
 
@@ -28,6 +30,17 @@ func TestCustomWordsReleaseGroupsCustomizationAndSearchFilterRulesEndToEnd(t *te
 	}
 	defer coord.Close()
 
+	metaCoord, err := metadata.NewCoordinator([]metadata.Provider{staticRecognizeProvider{
+		matches: []metadata.Media{{
+			Source: "themoviedb", ID: "30983", Type: "tv", Title: "名侦探柯南",
+		}},
+	}}, metadata.Options{
+		RequestTimeout: time.Second, CacheTTL: time.Hour, MaxResults: 20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	zero := 0.0
 	one := 1.0
 	handler := NewRouter(Dependencies{
@@ -35,6 +48,7 @@ func TestCustomWordsReleaseGroupsCustomizationAndSearchFilterRulesEndToEnd(t *te
 		Auth:        authService,
 		Users:       fakeUserLookup{user: adminUser},
 		UserConfigs: store,
+		Metadata:    metaCoord,
 		Search:      coord,
 		SearchAdapters: []indexer.Adapter{
 			stubSiteResourceAdapter{
@@ -178,4 +192,23 @@ func TestCustomWordsReleaseGroupsCustomizationAndSearchFilterRulesEndToEnd(t *te
 	if secondMeta["resource_team"] != "喵萌奶茶屋" || secondMeta["customization"] != "简繁日内封" {
 		t.Fatalf("expected custom release_group & customization in search meta_info, got: %#v", secondMeta)
 	}
+}
+
+type staticRecognizeProvider struct {
+	matches []metadata.Media
+}
+
+func (staticRecognizeProvider) Name() string { return "themoviedb" }
+
+func (p staticRecognizeProvider) Search(context.Context, string) ([]metadata.Media, error) {
+	return p.matches, nil
+}
+
+func (p staticRecognizeProvider) Detail(_ context.Context, id string) (metadata.Media, error) {
+	for _, item := range p.matches {
+		if item.ID == id {
+			return item, nil
+		}
+	}
+	return metadata.Media{}, nil
 }

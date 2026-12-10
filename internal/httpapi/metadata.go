@@ -527,6 +527,7 @@ func v2MetaInfo(parsed media.ParseResult, rawTitle, rawSubtitle string) map[stri
 	}
 
 	out := map[string]any{
+		"isfile":          false,
 		"org_string":      orgString,
 		"title":           orgString,
 		"subtitle":        rawSubtitle,
@@ -575,6 +576,23 @@ func v2MetaInfo(parsed media.ParseResult, rawTitle, rawSubtitle string) map[stri
 		out["episode_group"] = parsed.EpisodeGroup
 	}
 	return out
+}
+
+// v2Context 构造与 V2 `schemas.Context` 顶层 8 键完全对齐的上下文响应对象。
+func v2Context(metaInfo, mediaInfo any, matchSource string, candidateRecognized bool) map[string]any {
+	if matchSource == "" {
+		matchSource = "unknown"
+	}
+	return map[string]any{
+		"meta_info":               metaInfo,
+		"media_info":              mediaInfo,
+		"torrent_info":            nil,
+		"resource_source":         "unknown",
+		"match_source":            matchSource,
+		"candidate_recognized":    candidateRecognized,
+		"media_info_is_target":    false,
+		"confirmed_full_coverage": false,
+	}
 }
 
 func nilIfZero(v int) any {

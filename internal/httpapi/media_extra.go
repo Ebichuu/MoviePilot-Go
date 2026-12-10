@@ -129,7 +129,7 @@ func emptyMediaInfo() map[string]any {
 }
 
 // mediaRecognizeFile 对应 V2 `GET /media/recognize_file?path=`：按文件路径识别媒体信息，
-// 返回 `schemas.Context` 的字段子集（meta_info + media_info）。
+// 返回与 V2 `schemas.Context` 对齐的顶层 8 键上下文，其中 `meta_info.isfile=true` 且保留原始文件名 `title`。
 func (d Dependencies) mediaRecognizeFile(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimSpace(r.URL.Query().Get("path"))
 	if path == "" {
@@ -139,7 +139,7 @@ func (d Dependencies) mediaRecognizeFile(w http.ResponseWriter, r *http.Request)
 	baseName := filepath.Base(strings.ReplaceAll(path, "\\", "/"))
 	parsed := media.ParsePath(path, d.mediaParseOptions(r.Context(), nil))
 	metaInfo := v2MetaInfo(parsed, baseName, "")
-	metaInfo["title"] = strings.TrimSpace(parsed.Name())
+	metaInfo["isfile"] = true
 	metaInfo["en_title"] = strings.TrimSpace(parsed.Name())
 	metaInfo["year"] = strings.TrimSpace(parsed.Year)
 	metaInfo["season"] = strings.TrimSpace(parsed.Season())
@@ -148,14 +148,20 @@ func (d Dependencies) mediaRecognizeFile(w http.ResponseWriter, r *http.Request)
 	metaInfo["original_name"] = strings.TrimSpace(parsed.OriginalName)
 	metaInfo["path"] = path
 	var mediaInfo any
+	matchSource := "unknown"
+	candidateRecognized := false
 	if d.Metadata != nil {
 		if item, found, err := d.identifyMedia(r.Context(), parsed, r.URL.Query().Get("source"), parsed.Name()); err == nil && found {
 			mediaInfo = v2MediaInfo(item, parsed.BeginSeason)
+			candidateRecognized = true
+			if parsed.MediaID != "" {
+				matchSource = metadataMatchSource(item.Source)
+			} else {
+				matchSource = "title"
+			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"meta_info": metaInfo, "media_info": mediaInfo,
-	})
+	writeJSON(w, http.StatusOK, v2Context(metaInfo, mediaInfo, matchSource, candidateRecognized))
 }
 
 // mediaSeasons 对应 V2 `GET /media/seasons?mediaid=&title=&year=&season=`：

@@ -521,10 +521,12 @@ func compareAPIResponse(id string, v2Res, goRes APIProbeResponse) (bool, string)
 		"auth:system_ping_bad_api_key",
 		"cookiecloud:disabled_get_root",
 		"cookiecloud:update_wrong_auth",
-		"cookiecloud:get_missing_uuid",
 		"servarr:missing_api_key",
 		"servarr:wrong_api_key":
 		return compareErrorEnvelope(v2Res, goRes)
+
+	case "cookiecloud:get_missing_uuid":
+		return compareCookieCloudMissingUUID(v2Res, goRes)
 
 	case "auth:system_ping_valid_query_token",
 		"auth:system_ping_valid_x_api_key":
@@ -598,6 +600,55 @@ func compareErrorEnvelope(v2Res, goRes APIProbeResponse) (bool, string) {
 		strings.Join(diffs, "; "), v2Res.StatusCode, truncBody(v2Res.BodyText), goRes.StatusCode, truncBody(goRes.BodyText))
 }
 
+// compareCookieCloudMissingUUID handles GET /cookiecloud/get/{missing_uuid}.
+// Known upstream V2 v2.15.6 bug: app/api/servcookie.py:107 writes
+// `if not file_path.exists():` without `await` on `anyio.Path.exists()`, so the
+// coroutine object is truthy and `aiofiles.open` raises FileNotFoundError (HTTP 500)
+// instead of reaching line 108's intended `HTTPException(status_code=404, detail="Item not found")`.
+// Go intentionally implements the correct HTTP 404 ("Item not found") behavior while
+// accepting V2's upstream 500 (or 404 if upstream fixes the missing await).
+func compareCookieCloudMissingUUID(v2Res, goRes APIProbeResponse) (bool, string) {
+	var diffs []string
+	if goRes.StatusCode != http.StatusNotFound {
+		diffs = append(diffs, fmt.Sprintf("go_status: got=%d want=404", goRes.StatusCode))
+	}
+	if !goRes.IsJSON {
+		diffs = append(diffs, "go_is_json: got=false want=true")
+	} else if goMap, ok := goRes.JSON.(map[string]any); !ok {
+		diffs = append(diffs, fmt.Sprintf("go_json_object: got=%T", goRes.JSON))
+	} else {
+		if goMap["success"] != false {
+			diffs = append(diffs, fmt.Sprintf("go_success: got=%v want=false", goMap["success"]))
+		}
+		if msg, _ := goMap["message"].(string); msg != "Item not found" {
+			diffs = append(diffs, fmt.Sprintf("go_message: got=%q want=%q", msg, "Item not found"))
+		}
+		if keys := sortedMapKeys(goMap); !reflect.DeepEqual(keys, []string{"data", "message", "success"}) {
+			diffs = append(diffs, fmt.Sprintf("go_keys: got=%v want=[data message success]", keys))
+		}
+	}
+
+	switch v2Res.StatusCode {
+	case http.StatusInternalServerError:
+		// Upstream V2 v2.15.6 missing-await bug in app/api/servcookie.py:107.
+	case http.StatusNotFound:
+		if ok, detail := compareErrorEnvelope(v2Res, goRes); !ok {
+			diffs = append(diffs, detail)
+		}
+	default:
+		diffs = append(diffs, fmt.Sprintf("v2_status: unexpected=%d (expected upstream bug 500 or fixed 404)", v2Res.StatusCode))
+	}
+
+	if len(diffs) == 0 {
+		if v2Res.StatusCode == http.StatusInternalServerError {
+			return true, "Go=404 (\"Item not found\") verified; V2=500 known upstream missing-await bug in servcookie.py:107"
+		}
+		return true, "status=404 envelope matched"
+	}
+	return false, fmt.Sprintf("%s | V2=(status=%d body=%s) vs Go=(status=%d body=%s)",
+		strings.Join(diffs, "; "), v2Res.StatusCode, truncBody(v2Res.BodyText), goRes.StatusCode, truncBody(goRes.BodyText))
+}
+
 func compareSystemPingSuccess(v2Res, goRes APIProbeResponse) (bool, string) {
 	var diffs []string
 	if v2Res.StatusCode != goRes.StatusCode {
@@ -639,9 +690,17 @@ func compareWorkflowEventTypes(v2Res, goRes APIProbeResponse) (bool, string) {
 
 	v2Map := make(map[string]string, len(v2List))
 	goMap := make(map[string]string, len(goList))
+	v2Excluded := 0
 	for _, item := range v2List {
 		if m, ok := item.(map[string]any); ok {
-			v2Map[fmt.Sprint(m["value"])] = fmt.Sprint(m["title"])
+			val := fmt.Sprint(m["value"])
+			// Filter AI-excluded events (e.g. `agent.tokens.usage`, marked `ai_excluded: true`
+			// in tools/v2-parity/v2.15.6-parity-manifest.json) to match Go's non-AI parity contract.
+			if strings.HasPrefix(val, "agent.") {
+				v2Excluded++
+				continue
+			}
+			v2Map[val] = fmt.Sprint(m["title"])
 		}
 	}
 	for _, item := range goList {
@@ -670,8 +729,8 @@ func compareWorkflowEventTypes(v2Res, goRes APIProbeResponse) (bool, string) {
 	sort.Strings(extraInGo)
 	sort.Strings(titleDiffs)
 
-	if len(v2List) != len(goList) {
-		diffs = append(diffs, fmt.Sprintf("count: V2=%d vs Go=%d", len(v2List), len(goList)))
+	if len(v2Map) != len(goMap) {
+		diffs = append(diffs, fmt.Sprintf("count: V2=%d (ai_excluded=%d) vs Go=%d", len(v2Map), v2Excluded, len(goMap)))
 	}
 	if len(missingInGo) > 0 {
 		diffs = append(diffs, fmt.Sprintf("missing_in_go=%v", missingInGo))
@@ -683,7 +742,7 @@ func compareWorkflowEventTypes(v2Res, goRes APIProbeResponse) (bool, string) {
 		diffs = append(diffs, fmt.Sprintf("title_diffs=%v", titleDiffs))
 	}
 	if len(diffs) == 0 {
-		return true, fmt.Sprintf("status=%d %d event types matched", goRes.StatusCode, len(goList))
+		return true, fmt.Sprintf("status=%d %d event types matched (%d ai_excluded filtered)", goRes.StatusCode, len(goMap), v2Excluded)
 	}
 	return false, strings.Join(diffs, "; ")
 }

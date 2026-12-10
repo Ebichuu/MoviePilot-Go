@@ -161,7 +161,7 @@ func extractRequestAPIToken(r *http.Request) string {
 }
 
 // extractExplicitAPIKey 仅提取显式 API Key（`X-API-KEY` 请求头或 `?apikey=` / `?api_key=` 查询参数），
-// 供常规 `/api/v1/*` 与 `/api/v2/*` 鉴权路由区分「未携带凭据(401)」与「API Key 错误(403)」。
+// 供常规 `/api/v1/*` 与 `/api/v2/*` 鉴权路由按 V2 `verify_apikey` 语义校验（失败返回 401）。
 func extractExplicitAPIKey(r *http.Request) (string, bool) {
 	if r == nil {
 		return "", false
@@ -266,7 +266,7 @@ func (d Dependencies) authenticate(next http.Handler) http.Handler {
 				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
-			writeError(w, http.StatusForbidden, "API_TOKEN 校验失败")
+			writeError(w, http.StatusUnauthorized, "apikey 校验不通过")
 			return
 		}
 		if r.URL != nil && r.URL.Query().Has("token") {
@@ -277,7 +277,7 @@ func (d Dependencies) authenticate(next http.Handler) http.Handler {
 				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
-			writeError(w, http.StatusForbidden, "token校验不通过")
+			writeError(w, http.StatusUnauthorized, "token 校验不通过")
 			return
 		}
 		w.Header().Set("WWW-Authenticate", "Bearer")
