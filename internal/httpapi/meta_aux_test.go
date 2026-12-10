@@ -118,7 +118,7 @@ func TestBangumiPassthroughSuccess(t *testing.T) {
 	recorder = httptest.NewRecorder()
 	deps.bangumiPersonCredits(recorder, chiRequest("GET", "", map[string]string{"person_id": "9"}, ""))
 
-	want := []string{"/v0/subjects/7", "/v0/subjects/7/persons", "/v0/subjects/7/subjects", "/v0/persons/9", "/v0/persons/9/subjects"}
+	want := []string{"/v0/subjects/7", "/v0/subjects/7/characters", "/v0/subjects/7/subjects", "/v0/persons/9", "/v0/persons/9/subjects"}
 	if len(paths) != len(want) {
 		t.Fatalf("请求路径 = %v", paths)
 	}

@@ -79,22 +79,28 @@ func TestDoubanCreditsMergesAndDedupes(t *testing.T) {
 		"doubanid": "1292052", "type_name": "电影",
 	}, ""))
 
-	people := decodeBody[[]doubanMediaPerson](t, recorder)
-	// 与 V2 DoubanModule._process_celebrity_data 对齐：仅保留 actors，跳过空 ID，重复 ID 去重，支持 uri 回退提取 numeric ID。
+	people := decodeBody[[]map[string]any](t, recorder)
+	// 与 V2 DoubanModule._process_celebrity_data 对齐：仅保留 actors，跳过空 ID，重复 ID 去重，
+	// 支持 uri 回退提取 numeric ID，并输出完整的 25 键 V2 `schemas.MediaPerson`（原样保留 avatar 对象）。
 	if len(people) != 2 {
 		t.Fatalf("演职员 = %+v", people)
 	}
-	if people[0].ID != float64(1001) || people[0].Name != "演员乙" || people[0].Avatar != "https://img/l/public/a1.jpg" {
+	if len(people[0]) != 25 || len(people[1]) != 25 {
+		t.Fatalf("MediaPerson 键数 = (%d, %d)，期望 25", len(people[0]), len(people[1]))
+	}
+	av1, _ := people[0]["avatar"].(map[string]any)
+	if people[0]["id"] != float64(1001) || people[0]["name"] != "演员乙" || av1["large"] != "https://img/l/public/a1.jpg" {
 		t.Fatalf("演员1 = %+v", people[0])
 	}
-	if len(people[0].AlsoKnownAs) != 1 || people[0].AlsoKnownAs[0] != "Actor B" {
-		t.Fatalf("演员1别名 = %+v", people[0].AlsoKnownAs)
+	if people[0]["latin_name"] != "Actor B" {
+		t.Fatalf("演员1 latin_name = %+v", people[0]["latin_name"])
 	}
-	// 演职员接口把角色名放 character，与 V2 schema 一致（biography 是人物简介）。
-	if people[0].Character != "角色乙" {
-		t.Fatalf("角色 = %q", people[0].Character)
+	// 演职员接口把角色名放 character，与 V2 schema 一致（biography 是人物简介，为空时为 null）。
+	if people[0]["character"] != "角色乙" || people[0]["biography"] != nil {
+		t.Fatalf("角色/简介 = %#v / %#v", people[0]["character"], people[0]["biography"])
 	}
-	if people[1].ID != float64(1002) || people[1].Name != "URI演员" || people[1].Avatar != "https://img/a2.jpg" {
+	av2, _ := people[1]["avatar"].(map[string]any)
+	if people[1]["id"] != float64(1002) || people[1]["name"] != "URI演员" || av2["normal"] != "https://img/a2.jpg" {
 		t.Fatalf("演员2 = %+v", people[1])
 	}
 }

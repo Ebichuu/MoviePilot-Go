@@ -961,28 +961,32 @@ func compareMediaRecognizeFile(v2Res, goRes APIProbeResponse) (bool, string) {
 	if !v2MetaOK || !goMetaOK {
 		diffs = append(diffs, fmt.Sprintf("meta_info_object: V2=%T vs Go=%T", v2Map["meta_info"], goMap["meta_info"]))
 	} else {
-		coreMetaFields := []string{
-			"isfile",
-			"title",
-			"name",
-			"en_name",
-			"year",
-			"type",
-			"resource_pix",
-			"resource_type",
-			"edition",
-		}
-		for _, field := range coreMetaFields {
-			if !reflect.DeepEqual(v2Meta[field], goMeta[field]) {
-				diffs = append(diffs, fmt.Sprintf("meta_info.%s: V2=%#v vs Go=%#v", field, v2Meta[field], goMeta[field]))
-			}
-		}
+		diffs = append(diffs, compareMetaInfoMaps(v2Meta, goMeta)...)
 	}
 
 	if len(diffs) == 0 {
-		return true, fmt.Sprintf("status=%d recognize_file context & core meta_info matched", goRes.StatusCode)
+		return true, fmt.Sprintf("status=%d recognize_file context & full meta_info (%d keys) matched", goRes.StatusCode, len(goMeta))
 	}
 	return false, strings.Join(diffs, "; ")
+}
+
+func compareMetaInfoMaps(v2Meta, goMeta map[string]any) []string {
+	var diffs []string
+	v2Keys := sortedMapKeys(v2Meta)
+	goKeys := sortedMapKeys(goMeta)
+	if !reflect.DeepEqual(v2Keys, goKeys) {
+		diffs = append(diffs, fmt.Sprintf("meta_info keys mismatch (V2=%d Go=%d): missing_in_go=%v extra_in_go=%v",
+			len(v2Keys), len(goKeys), searchMediaDiffKeyDiff(v2Keys, goKeys), searchMediaDiffKeyDiff(goKeys, v2Keys)))
+	}
+	for _, k := range v2Keys {
+		if _, ok := goMeta[k]; !ok {
+			continue
+		}
+		if !reflect.DeepEqual(v2Meta[k], goMeta[k]) {
+			diffs = append(diffs, fmt.Sprintf("meta_info.%s: V2=%#v vs Go=%#v", k, v2Meta[k], goMeta[k]))
+		}
+	}
+	return diffs
 }
 
 func compareDashboardTransfer(v2Res, goRes APIProbeResponse) (bool, string) {

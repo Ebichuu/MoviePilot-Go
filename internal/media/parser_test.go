@@ -20,9 +20,22 @@ func TestParseBilingualBracketedTitleAndNexusPHPSubtitle(t *testing.T) {
 		t.Fatalf("Season/Episode/Year=(%d,%d,%q), want (1,15,2026)", res.BeginSeason, res.BeginEpisode, res.Year)
 	}
 
-	// 2. NexusPHP 副标题带 (新) [热门] 剩余时间 与 语言标签，不应把 [热门] 误认为片名
-	subRes := ParseWithSubtitle(
+	// 2. 对齐 V2 MetaVideo：主标题已有非拼音英文片名时保留英文名，不被副标题覆盖；
+	// 当主标题为中文拼音或无英文片名时，从 NexusPHP 副标题剥离 (新) [热门] 剩余时间 与语言标签后补全中文片名。
+	enSubRes := ParseWithSubtitle(
 		"Oh! My Guard 2026 S01E13 1080p NowPlayer WEB-DL H264 AAC-UBWEB",
+		"(新) [热门] 剩余时间：1天22时中字分集不着边际的你 | 第13集 | 导演: Lee Seung-hoon-X | 主演: 郑容和 [韩语/简繁中字]",
+		Options{},
+	)
+	if enSubRes.EnglishName != "Oh! My Guard" || enSubRes.ChineseName != "" || enSubRes.Name() != "Oh! My Guard" {
+		t.Fatalf("enSubRes=(cn=%q en=%q name=%q), want (\"\", \"Oh! My Guard\", \"Oh! My Guard\")",
+			enSubRes.ChineseName, enSubRes.EnglishName, enSubRes.Name())
+	}
+	if enSubRes.ResourceTeam != "UBWEB" {
+		t.Fatalf("enSubRes.ResourceTeam=%q, want UBWEB", enSubRes.ResourceTeam)
+	}
+	subRes := ParseWithSubtitle(
+		"Bu.Zhuo.Bian.Ji.De.Ni.2026.S01E13.1080p.WEB-DL.H264.AAC-UBWEB",
 		"(新) [热门] 剩余时间：1天22时中字分集不着边际的你 | 第13集 | 导演: Lee Seung-hoon-X | 主演: 郑容和 [韩语/简繁中字]",
 		Options{},
 	)

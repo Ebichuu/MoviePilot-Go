@@ -103,31 +103,23 @@ func (d Dependencies) tmdbCredits(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, persons)
 		return
 	}
-	list, callErr := client.Credits(r.Context(), kind, tmdbID, creditsPageFromRequest(r), tmdbCreditsPageSize)
+	path := kind + "/" + strconv.Itoa(tmdbID) + "/credits"
+	raw, callErr := client.Raw(r.Context(), path, nil)
 	if callErr != nil {
 		// V2 在模块内部吞掉异常返回空表；这里同样降级为空表，但留下日志便于排查。
 		slog.WarnContext(r.Context(), "TMDB 演职员查询失败", "tmdbid", tmdbID, "type", kind, "error", callErr)
 		writeJSON(w, http.StatusOK, persons)
 		return
 	}
-	for _, item := range list {
-		var personID any = item.ID
-		if n, convErr := strconv.Atoi(strings.TrimSpace(item.ID)); convErr == nil {
-			personID = n
+	rawCast, _ := raw["cast"].([]any)
+	for _, entry := range rawCast {
+		obj, ok := entry.(map[string]any)
+		if !ok {
+			continue
 		}
-		entry := map[string]any{
-			"source":    item.Source,
-			"id":        personID,
-			"type":      item.Type,
-			"name":      item.Name,
-			"character": item.Character,
-		}
-		if item.ProfilePath != "" {
-			entry["profile_path"] = item.ProfilePath
-		}
-		persons = append(persons, entry)
+		persons = append(persons, v2MediaPerson("themoviedb", obj))
 	}
-	writeJSON(w, http.StatusOK, persons)
+	writeJSON(w, http.StatusOK, paginateMaps(persons, creditsPageFromRequest(r), tmdbCreditsPageSize))
 }
 
 // tmdbClient 取当前生效的 TMDB 客户端；未配置密钥时 ok 为 false。
@@ -189,15 +181,11 @@ func (d Dependencies) tmdbPerson(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "TMDB 请求失败，请检查网络与凭据"})
 		return
 	}
-	if result != nil {
-		if _, hasSource := result["source"]; !hasSource {
-			result["source"] = "themoviedb"
-		}
-		if _, hasType := result["type"]; !hasType {
-			result["type"] = 1
-		}
+	if result == nil {
+		writeJSON(w, http.StatusOK, v2MediaPersonDefaults())
+		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, v2MediaPerson("themoviedb", result))
 }
 
 // tmdbPersonCredits 对应 V2 `GET /tmdb/person/credits/{person_id}`，返回 `List[MediaInfo]`。

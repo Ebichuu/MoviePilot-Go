@@ -219,20 +219,26 @@ func TestMediaRecognizeFileProjectsParsedName(t *testing.T) {
 		t.Fatalf("top-level keys = %d, want 8 (V2 Context): %#v", len(body), body)
 	}
 	metaInfo, _ := body["meta_info"].(map[string]any)
+	if len(metaInfo) != 34 {
+		t.Fatalf("meta_info keys = %d, want 34 (V2 schemas.MetaInfo): %#v", len(metaInfo), metaInfo)
+	}
 	if metaInfo["isfile"] != true {
 		t.Fatalf("isfile = %v, want true", metaInfo["isfile"])
-	}
-	if metaInfo["path"] != "/downloads/某剧.S01E02.2024.1080p.WEB-DL.mkv" {
-		t.Fatalf("path = %v", metaInfo["path"])
 	}
 	if metaInfo["title"] != "某剧.S01E02.2024.1080p.WEB-DL.mkv" {
 		t.Fatalf("title = %v, want original filename", metaInfo["title"])
 	}
+	if metaInfo["org_string"] != "某剧.S01E02.2024.1080p.WEB-DL" {
+		t.Fatalf("org_string = %v, want extension-stripped filename", metaInfo["org_string"])
+	}
 	if name, _ := metaInfo["name"].(string); !strings.Contains(name, "某剧") {
 		t.Fatalf("name = %v", metaInfo["name"])
 	}
-	if metaInfo["season_episode"] != "S01E02" {
-		t.Fatalf("season_episode = %v", metaInfo["season_episode"])
+	if metaInfo["season_episode"] != "S01 E02" {
+		t.Fatalf("season_episode = %v, want S01 E02", metaInfo["season_episode"])
+	}
+	if metaInfo["total_season"] != float64(1) || metaInfo["total_episode"] != float64(1) {
+		t.Fatalf("total_season/total_episode = %v/%v, want 1/1", metaInfo["total_season"], metaInfo["total_episode"])
 	}
 	if metaInfo["year"] != "2024" {
 		t.Fatalf("year = %v", metaInfo["year"])

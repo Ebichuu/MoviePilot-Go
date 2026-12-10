@@ -42,9 +42,16 @@ func TestTMDBPassthroughEndpointPaths(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("人物: 状态码 = %d", recorder.Code)
 	}
-	// 人物详情原始 JSON 原样透传，供 PersonDetailView 读取 birthday/biography 等字段。
-	if !strings.Contains(recorder.Body.String(), `"origin":"tmdb"`) {
+	// 人物详情归一化为完整的 25 键 V2 `schemas.MediaPerson`，透传 birthday/biography 等标准字段并剥离非 schema 私有键。
+	var person map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &person); err != nil {
+		t.Fatalf("人物: 非合法 JSON: %v body=%s", err, recorder.Body.String())
+	}
+	if len(person) != 25 || person["source"] != "themoviedb" || person["id"] != float64(7) || person["type"] != float64(1) {
 		t.Fatalf("人物: 响应体 = %s", recorder.Body.String())
+	}
+	if _, hasExtra := person["origin"]; hasExtra {
+		t.Fatalf("人物: 不应包含非 schemas.MediaPerson 键 origin: %s", recorder.Body.String())
 	}
 	if gotPath != "/3/person/5" {
 		t.Fatalf("人物: 上游路径 = %q，期望 /3/person/5", gotPath)

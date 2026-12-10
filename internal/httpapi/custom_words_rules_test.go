@@ -138,7 +138,7 @@ func TestCustomWordsReleaseGroupsCustomizationAndSearchFilterRulesEndToEnd(t *te
 		t.Fatal(err)
 	}
 	metaInfo, _ := recPayload["meta_info"].(map[string]any)
-	if metaInfo["cn_name"] != "名侦探柯南" || metaInfo["season_episode"] != "S01E1150" || metaInfo["customization"] != "简日双语" {
+	if len(metaInfo) != 34 || metaInfo["cn_name"] != "名侦探柯南" || metaInfo["season_episode"] != "S01 E1150" || metaInfo["resource_team"] != "SBSUB" {
 		t.Fatalf("unexpected recognize meta_info: %#v", metaInfo)
 	}
 
@@ -189,8 +189,8 @@ func TestCustomWordsReleaseGroupsCustomizationAndSearchFilterRulesEndToEnd(t *te
 		t.Fatalf("expected pri_order [100, 99], got [%v, %v]", firstTorrent["pri_order"], secondTorrent["pri_order"])
 	}
 	secondMeta, _ := searchPayload.Data[1]["meta_info"].(map[string]any)
-	if secondMeta["resource_team"] != "喵萌奶茶屋" || secondMeta["customization"] != "简繁日内封" {
-		t.Fatalf("expected custom release_group & customization in search meta_info, got: %#v", secondMeta)
+	if len(secondMeta) != 34 || secondMeta["resource_team"] != "喵萌奶茶屋" {
+		t.Fatalf("expected custom release_group in 34-key search meta_info, got: %#v", secondMeta)
 	}
 }
 

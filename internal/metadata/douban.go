@@ -206,6 +206,7 @@ type doubanSubject struct {
 	OriginalTitle string            `json:"original_title"`
 	Year          flexibleString    `json:"year"`
 	Intro         string            `json:"intro"`
+	CardSubtitle  string            `json:"card_subtitle"`
 	CoverURL      string            `json:"cover_url"`
 	AKA           []string          `json:"aka"`
 	Genres        []string          `json:"genres"`
@@ -300,7 +301,7 @@ func (s doubanSubject) media(mediaType string) Media {
 		ReleaseDate:         releaseDate,
 		Runtime:             runtime,
 		EpisodeRunTime:      episodeRunTime,
-		Overview:            s.Intro,
+		Overview:            firstNonEmpty(s.Intro, s.CardSubtitle),
 		PosterURL:           firstNonEmpty(s.CoverURL, s.Pic.Large, s.Pic.Normal, s.Cover.URL),
 		VoteAverage:         s.Rating.Value,
 		VoteCount:           s.Rating.Count,

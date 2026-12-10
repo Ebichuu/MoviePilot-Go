@@ -78,9 +78,16 @@ func (d Dependencies) bangumiCredits(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, persons)
 		return
 	}
-	result, err := bangumi.Raw(r.Context(), "v0/subjects/"+chi.URLParam(r, "bangumiid")+"/persons", nil)
+	subjectID := chi.URLParam(r, "bangumiid")
+	// 对齐 V2 `BangumiApi.credits`：优先查询 `/v0/subjects/{id}/characters`，取每个角色首位声优并把角色名写入 `career`。
+	// 若上游仅提供 `/persons`（兼容旧测试桩）则回退。
+	result, err := bangumi.Raw(r.Context(), "v0/subjects/"+subjectID+"/characters", nil)
+	usedCharacters := err == nil
 	if err != nil {
-		slog.WarnContext(r.Context(), "Bangumi 演职员查询失败", "bangumiid", chi.URLParam(r, "bangumiid"), "error", err)
+		result, err = bangumi.Raw(r.Context(), "v0/subjects/"+subjectID+"/persons", nil)
+	}
+	if err != nil {
+		slog.WarnContext(r.Context(), "Bangumi 演职员查询失败", "bangumiid", subjectID, "error", err)
 		writeJSON(w, http.StatusOK, persons)
 		return
 	}
@@ -94,17 +101,36 @@ func (d Dependencies) bangumiCredits(w http.ResponseWriter, r *http.Request) {
 		if !itemOK {
 			continue
 		}
-		person := map[string]any{"source": "bangumi"}
-		// 只保留 MediaPerson 里有的字段，避免把 bangumi 的私有结构灌给前端。
-		for _, key := range []string{"id", "name", "type", "images", "relation", "career"} {
-			if value, exists := item[key]; exists {
-				if key == "images" {
-					value = normalizeBangumiImages(value)
-				}
-				person[key] = value
+		if usedCharacters {
+			actors, _ := item["actors"].([]any)
+			if len(actors) == 0 {
+				continue
 			}
+			actorObj, ok := actors[0].(map[string]any)
+			if !ok || actorObj == nil {
+				continue
+			}
+			fields := make(map[string]any, len(actorObj)+1)
+			for k, v := range actorObj {
+				if k == "images" {
+					v = normalizeBangumiImages(v)
+				}
+				fields[k] = v
+			}
+			if charName, ok := item["name"].(string); ok && strings.TrimSpace(charName) != "" {
+				fields["career"] = []string{charName}
+			}
+			persons = append(persons, v2MediaPerson("bangumi", fields))
+			continue
 		}
-		persons = append(persons, person)
+		fields := make(map[string]any, len(item))
+		for k, v := range item {
+			if k == "images" {
+				v = normalizeBangumiImages(v)
+			}
+			fields[k] = v
+		}
+		persons = append(persons, v2MediaPerson("bangumi", fields))
 	}
 	page := creditsPageFromRequest(r)
 	count := parseHistoryInt(r.URL.Query().Get("count"), tmdbMediaListPageSize, 1, 100)
@@ -138,20 +164,26 @@ func (d Dependencies) bangumiPerson(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "Bangumi 请求失败，请检查网络"})
 		return
 	}
-	if obj, ok := result.(map[string]any); ok {
-		if _, hasBio := obj["biography"]; !hasBio {
-			if summary, ok := obj["summary"].(string); ok {
-				obj["biography"] = summary
-			}
-		}
-		if _, hasSource := obj["source"]; !hasSource {
-			obj["source"] = "bangumi"
-		}
-		if imgs, hasImgs := obj["images"]; hasImgs {
-			obj["images"] = normalizeBangumiImages(imgs)
+	obj, ok := result.(map[string]any)
+	if !ok || obj == nil {
+		writeJSON(w, http.StatusOK, nil)
+		return
+	}
+	fields := map[string]any{
+		"id":        obj["id"],
+		"name":      obj["name"],
+		"images":    normalizeBangumiImages(obj["images"]),
+		"biography": obj["summary"],
+		"gender":    obj["gender"],
+	}
+	if bd, exists := obj["birth_day"]; exists && bd != nil {
+		if n, okInt := anyToInt(bd); okInt {
+			fields["birthday"] = strconv.Itoa(n)
+		} else {
+			fields["birthday"] = strings.TrimSpace(anyToTrimmedString(bd))
 		}
 	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, v2MediaPerson("bangumi", fields))
 }
 
 func normalizeBangumiImages(raw any) any {
@@ -282,14 +314,14 @@ func (d Dependencies) bangumiMediaListEndpoint(w http.ResponseWriter, r *http.Re
 }
 
 const (
-	anilistSubjectQuery = "query($id:Int){Media(id:$id,type:ANIME){id format title{romaji english native} seasonYear startDate{year month day} endDate{year month day} description(asHtml:false) coverImage{extraLarge large} bannerImage averageScore episodes synonyms}}"
+	anilistSubjectQuery = "query($id:Int){Media(id:$id,type:ANIME){id format title{romaji english native} seasonYear startDate{year month day} endDate{year month day} description(asHtml:false) coverImage{extraLarge large} bannerImage averageScore popularity duration episodes status isAdult countryOfOrigin genres synonyms studios(isMain:true){nodes{name}}}}"
 	// 演职员照 V2 的写法取「角色边 + 日语配音演员」：给出来的 id 是 Staff id，
 	// 前端点进去才落到正确的人物页（直接拿角色 id 会查错人）。
 	anilistCreditsQuery       = "query($id:Int,$page:Int,$count:Int){Media(id:$id,type:ANIME){characters(page:$page,perPage:$count,sort:[ROLE,RELEVANCE]){edges{role node{name{full native}} voiceActors(language:JAPANESE,sort:[RELEVANCE]){id name{full native alternative} image{large medium} siteUrl}}}}}"
 	anilistDiscoverQuery      = "query{Page(page:1,perPage:20){media(sort:POPULARITY_DESC,type:ANIME){id format title{romaji english native} coverImage{large} averageScore}}}"
 	anilistPersonQuery        = "query($id:Int){Staff(id:$id){id name{full native alternative} image{large medium} description(asHtml:false) dateOfBirth{year month day} dateOfDeath{year month day} gender homeTown primaryOccupations siteUrl}}"
-	anilistPersonCreditsQuery = "query($id:Int,$page:Int,$count:Int){Staff(id:$id){characterMedia(page:$page,perPage:$count,sort:[POPULARITY_DESC]){nodes{id format title{romaji english native} seasonYear startDate{year} description(asHtml:false) coverImage{extraLarge large} bannerImage averageScore episodes synonyms}} staffMedia(page:$page,perPage:$count,sort:START_DATE_DESC){nodes{id format title{romaji english native} seasonYear startDate{year} description(asHtml:false) coverImage{extraLarge large} bannerImage averageScore episodes synonyms}}}}"
-	anilistRecommendQuery     = "query($id:Int,$page:Int,$count:Int){Media(id:$id){recommendations(page:$page,perPage:$count,sort:[RATING_DESC,ID]){nodes{mediaRecommendation{id format title{romaji english native} seasonYear startDate{year} description(asHtml:false) coverImage{extraLarge large} bannerImage averageScore episodes synonyms}}}}}"
+	anilistPersonCreditsQuery = "query($id:Int,$page:Int,$count:Int){Staff(id:$id){characterMedia(page:$page,perPage:$count,sort:[POPULARITY_DESC]){nodes{id format title{romaji english native} seasonYear startDate{year month day} endDate{year month day} description(asHtml:false) coverImage{extraLarge large} bannerImage averageScore popularity duration episodes status isAdult countryOfOrigin genres synonyms studios(isMain:true){nodes{name}}}} staffMedia(page:$page,perPage:$count,sort:START_DATE_DESC){nodes{id format title{romaji english native} seasonYear startDate{year month day} endDate{year month day} description(asHtml:false) coverImage{extraLarge large} bannerImage averageScore popularity duration episodes status isAdult countryOfOrigin genres synonyms studios(isMain:true){nodes{name}}}}}}"
+	anilistRecommendQuery     = "query($id:Int,$page:Int,$count:Int){Media(id:$id){recommendations(page:$page,perPage:$count,sort:[RATING_DESC,ID]){nodes{mediaRecommendation{id format title{romaji english native} seasonYear startDate{year month day} endDate{year month day} description(asHtml:false) coverImage{extraLarge large} bannerImage averageScore popularity duration episodes status isAdult countryOfOrigin genres synonyms studios(isMain:true){nodes{name}}}}}}}"
 )
 
 func (d Dependencies) anilistPassthrough(w http.ResponseWriter, r *http.Request, query string, variables map[string]any) {
@@ -414,27 +446,26 @@ func (d Dependencies) anilistCredits(w http.ResponseWriter, r *http.Request) {
 		nameMap, _ := actor["name"].(map[string]any)
 		origName, _ := nameMap["full"].(string)
 		altNames := anilistStringSlice(nameMap["alternative"])
-		person := map[string]any{
-			"source":        "anilist",
+		fields := map[string]any{
 			"id":            actor["id"],
 			"name":          name,
-			"original_name": strings.TrimSpace(origName),
+			"original_name": optionalText(strings.TrimSpace(origName)),
 			"also_known_as": altNames,
 			"type":          1,
 		}
 		if character, charOK := edge["node"].(map[string]any); charOK {
 			if characterName := anilistPersonName(character); characterName != "" {
-				person["character"] = characterName
+				fields["character"] = characterName
 			}
 		}
 		if image, hasImage := actor["image"]; hasImage {
-			person["images"] = image
-			person["avatar"] = image
+			fields["images"] = image
+			fields["avatar"] = image
 		}
 		if siteURL, hasURL := actor["siteUrl"]; hasURL {
-			person["url"] = siteURL
+			fields["url"] = siteURL
 		}
-		persons = append(persons, person)
+		persons = append(persons, v2MediaPerson("anilist", fields))
 	}
 	writeJSON(w, http.StatusOK, persons)
 }
@@ -518,16 +549,15 @@ func (d Dependencies) anilistPerson(w http.ResponseWriter, r *http.Request) {
 	origName, _ := nameMap["full"].(string)
 	aliases := anilistStringSlice(nameMap["alternative"])
 	desc, _ := staff["description"].(string)
-	person := map[string]any{
-		"source":         "anilist",
+	fields := map[string]any{
 		"id":             staff["id"],
 		"type":           1,
 		"name":           anilistPersonName(staff),
-		"original_name":  strings.TrimSpace(origName),
+		"original_name":  optionalText(strings.TrimSpace(origName)),
 		"also_known_as":  aliases,
 		"images":         staff["image"],
 		"avatar":         staff["image"],
-		"biography":      desc,
+		"biography":      optionalText(desc),
 		"birthday":       anilistFuzzyDate(staff["dateOfBirth"]),
 		"deathday":       anilistFuzzyDate(staff["dateOfDeath"]),
 		"gender":         staff["gender"],
@@ -535,7 +565,7 @@ func (d Dependencies) anilistPerson(w http.ResponseWriter, r *http.Request) {
 		"career":         anilistStringSlice(staff["primaryOccupations"]),
 		"url":            staff["siteUrl"],
 	}
-	writeJSON(w, http.StatusOK, person)
+	writeJSON(w, http.StatusOK, v2MediaPerson("anilist", fields))
 }
 
 // anilistPersonCredits 对应 V2 `GET /anilist/person/credits/{person_id}`，返回 `List[MediaInfo]`。

@@ -192,25 +192,53 @@ func (d Dependencies) doubanCredits(w http.ResponseWriter, r *http.Request) {
 		slog.InfoContext(r.Context(), "豆瓣演职员按另一种类型取到", "doubanid", id,
 			"requested", slug, "used", alternate)
 	}
-	var credits struct {
-		Actors    []doubanCreditEntry `json:"actors"`
-		Directors []doubanCreditEntry `json:"directors"`
-	}
-	if err := doubanDecode(payload, &credits); err != nil {
-		slog.WarnContext(r.Context(), "豆瓣演职员解析失败", "doubanid", id, "error", err)
+	rawMap, ok := payload.(map[string]any)
+	if !ok {
+		slog.WarnContext(r.Context(), "豆瓣演职员解析失败", "doubanid", id, "error", "payload is not a JSON object")
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "豆瓣返回数据无法解析"})
 		return
 	}
-	people := make([]doubanMediaPerson, 0, len(credits.Actors))
-	seen := make(map[string]bool, len(credits.Actors))
-	// 对齐 V2 `DoubanModule._process_celebrity_data`：演职员表仅返回 actors（导演已在详情页头部渲染）。
-	for _, entry := range credits.Actors {
-		rid := entry.resolvedID()
-		if rid == "" || seen[rid] {
+	var rawActors []any
+	if actorsField, exists := rawMap["actors"]; exists && actorsField != nil {
+		arr, isArr := actorsField.([]any)
+		if !isArr {
+			slog.WarnContext(r.Context(), "豆瓣演职员解析失败", "doubanid", id, "error", "actors is not a JSON array")
+			writeJSON(w, http.StatusOK, Response{Success: false, Message: "豆瓣返回数据无法解析"})
+			return
+		}
+		rawActors = arr
+	}
+	people := make([]map[string]any, 0, len(rawActors))
+	seen := make(map[string]bool, len(rawActors))
+	// 对齐 V2 `DoubanModule._process_celebrity_data`：演职员表仅返回 actors（导演已在详情页头部渲染），
+	// 并原样透传 avatar 对象 / roles / title / url / latin_name 等 25 键 `schemas.MediaPerson` 字段。
+	for _, rawActor := range rawActors {
+		actorObj, ok := rawActor.(map[string]any)
+		if !ok {
 			continue
 		}
-		seen[rid] = true
-		people = append(people, entry.person())
+		uri, _ := actorObj["uri"].(string)
+		rawID := strings.TrimSpace(anyToTrimmedString(actorObj["id"]))
+		if idx := strings.Index(uri, "?subject_id="); idx >= 0 {
+			if sub := strings.TrimSpace(uri[idx+len("?subject_id="):]); sub != "" {
+				rawID = sub
+			}
+		}
+		if rawID == "" || seen[rawID] {
+			continue
+		}
+		seen[rawID] = true
+		fields := make(map[string]any, len(actorObj)+1)
+		for k, v := range actorObj {
+			fields[k] = v
+		}
+		fields["id"] = doubanPersonIDValue(rawID)
+		if strings.TrimSpace(anyToTrimmedString(fields["name"])) == "" {
+			if title := strings.TrimSpace(anyToTrimmedString(fields["title"])); title != "" {
+				fields["name"] = title
+			}
+		}
+		people = append(people, v2MediaPerson("douban", fields))
 	}
 	writeJSON(w, http.StatusOK, people)
 }
@@ -244,15 +272,14 @@ func (d Dependencies) doubanPerson(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	avatarURL := strings.ReplaceAll(celebrity.CoverImg.URL, "/l/public/", "/s/public/")
-	writeJSON(w, http.StatusOK, doubanMediaPerson{
-		ID:          doubanPersonIDValue(celebrity.ID),
-		Type:        1,
-		Name:        celebrity.Title,
-		Avatar:      avatarURL,
-		Biography:   celebrity.Extra.ShortInfo,
-		AlsoKnownAs: alsoKnownAs,
-		Source:      "douban",
-	})
+	fields := map[string]any{
+		"id":            doubanPersonIDValue(celebrity.ID),
+		"name":          optionalText(celebrity.Title),
+		"avatar":        optionalText(avatarURL),
+		"biography":     optionalText(celebrity.Extra.ShortInfo),
+		"also_known_as": alsoKnownAs,
+	}
+	writeJSON(w, http.StatusOK, v2MediaPerson("douban", fields))
 }
 
 // doubanPersonCredits 对应 V2 `GET /douban/person/credits/{person_id}`。

@@ -44,6 +44,8 @@ type tmdbListItem struct {
 	PosterPath       string   `json:"poster_path"`
 	BackdropPath     string   `json:"backdrop_path"`
 	VoteAverage      float64  `json:"vote_average"`
+	VoteCount        int      `json:"vote_count"`
+	Popularity       float64  `json:"popularity"`
 	GenreIDs         []int    `json:"genre_ids"`
 	OriginCountries  []string `json:"origin_country"`
 }
@@ -62,9 +64,11 @@ func (item tmdbListItem) media(mediaType string) Media {
 	return Media{
 		Source: "themoviedb", ID: strconv.Itoa(item.ID), Type: kind,
 		Title: title, OriginalTitle: original, OriginalLanguage: item.OriginalLanguage,
-		Year: yearFromDate(date), Overview: item.Overview,
+		Year: yearFromDate(date), ReleaseDate: date, Overview: item.Overview,
 		PosterURL: tmdbPoster(item.PosterPath), BackdropURL: tmdbBackdrop(item.BackdropPath),
 		VoteAverage:     item.VoteAverage,
+		VoteCount:       item.VoteCount,
+		Popularity:      item.Popularity,
 		GenreIDs:        append([]int(nil), item.GenreIDs...),
 		OriginCountries: append([]string(nil), item.OriginCountries...),
 	}

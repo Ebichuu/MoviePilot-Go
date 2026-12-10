@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 
+	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 )
 
@@ -74,13 +76,18 @@ func assertMediaInfoFrontendFields(t *testing.T, name string, info map[string]an
 			t.Fatalf("%s 的 %q 必须是数组，实际 %T(%v)", name, key, value, value)
 		}
 	}
-	for _, key := range []string{"runtime", "vote_average", "number_of_seasons", "number_of_episodes"} {
+	if _, ok := decoded["vote_average"].(float64); !ok {
+		t.Fatalf("%s 的 vote_average 必须是数值，实际 %T(%v)", name, decoded["vote_average"], decoded["vote_average"])
+	}
+	for _, key := range []string{"runtime", "number_of_seasons", "number_of_episodes", "vote_count", "popularity"} {
 		value, ok := decoded[key]
 		if !ok {
 			t.Fatalf("%s 缺字段 %q", name, key)
 		}
-		if _, isNumber := value.(float64); !isNumber {
-			t.Fatalf("%s 的 %q 必须是数值，实际 %T(%v)", name, key, value, value)
+		if value != nil {
+			if _, isNumber := value.(float64); !isNumber {
+				t.Fatalf("%s 的 %q 必须是数值或 null，实际 %T(%v)", name, key, value, value)
+			}
 		}
 	}
 	// V2 `schemas.MediaInfo` 一共 58 个字段，少一个前端就可能读到 undefined。
@@ -174,5 +181,125 @@ func TestV2MediaInfoToDictIncludesAll68Fields(t *testing.T) {
 	movie := v2MediaInfoToDict(metadata.Media{Source: "themoviedb", ID: "438631", Type: "movie", Title: "沙丘", Year: 2021}, 0)
 	if msy, ok := movie["season_years"].(map[string]any); !ok || len(msy) != 0 {
 		t.Fatalf("movie season_years = %#v，应为 {}", movie["season_years"])
+	}
+}
+
+func TestV2MediaPersonFull25Keys(t *testing.T) {
+	wantKeys := []string{
+		"also_known_as", "avatar", "biography", "birthday", "career", "character", "credit_id",
+		"deathday", "gender", "id", "images", "imdb_id", "known_for_department", "latin_name",
+		"name", "original_name", "place_of_birth", "popularity", "profile_path", "relation",
+		"roles", "source", "title", "type", "url",
+	}
+	raw, err := json.Marshal(v2MediaPerson("themoviedb", map[string]any{
+		"id":            "1190668",
+		"name":          "Timothée Chalamet",
+		"profile_path":  "/chalamet.jpg",
+		"gender":        2,
+		"adult":         false, // 非 schemas.MediaPerson 字段应被剥离
+		"unknown_extra": "ignored",
+	}))
+	if err != nil {
+		t.Fatalf("marshal MediaPerson: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal MediaPerson: %v", err)
+	}
+	if len(decoded) != 25 {
+		t.Fatalf("MediaPerson keys = %d, want 25: %#v", len(decoded), decoded)
+	}
+	for _, k := range wantKeys {
+		if _, ok := decoded[k]; !ok {
+			t.Fatalf("MediaPerson missing key %q", k)
+		}
+	}
+	if decoded["source"] != "themoviedb" || decoded["id"] != float64(1190668) || decoded["type"] != float64(1) {
+		t.Fatalf("MediaPerson core fields mismatch: %#v", decoded)
+	}
+	for _, arrKey := range []string{"also_known_as", "roles", "career"} {
+		if arr, ok := decoded[arrKey].([]any); !ok || len(arr) != 0 {
+			t.Fatalf("MediaPerson.%s = %#v, want []", arrKey, decoded[arrKey])
+		}
+	}
+	if imgs, ok := decoded["images"].(map[string]any); !ok || len(imgs) != 0 {
+		t.Fatalf("MediaPerson.images = %#v, want {}", decoded["images"])
+	}
+}
+
+func TestV2MetaInfoFull34Keys(t *testing.T) {
+	wantKeys := []string{
+		"anilistid", "apply_words", "audio_encode", "bangumiid", "begin_episode", "begin_season",
+		"cn_name", "doubanid", "edition", "en_name", "end_episode", "end_season", "episode_group",
+		"episode_list", "isfile", "media_id", "media_source", "name", "org_string", "part",
+		"resource_effect", "resource_pix", "resource_team", "resource_type", "season_episode",
+		"subtitle", "title", "tmdbid", "total_episode", "total_season", "type", "video_encode",
+		"web_source", "year",
+	}
+	parsed := media.Parse("Andor.S01E02.2022.2160p.WEB-DL.DDP5.1.H265-GROUP.mkv", media.Options{
+		CustomWords: []string{"WEB-DL => "},
+	})
+	raw, err := json.Marshal(v2MetaInfo(parsed, "Andor.S01E02.2022.2160p.WEB-DL.DDP5.1.H265-GROUP.mkv", ""))
+	if err != nil {
+		t.Fatalf("marshal MetaInfo: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal MetaInfo: %v", err)
+	}
+	if len(decoded) != 34 {
+		t.Fatalf("MetaInfo keys = %d, want 34: %#v", len(decoded), decoded)
+	}
+	for _, k := range wantKeys {
+		if _, ok := decoded[k]; !ok {
+			t.Fatalf("MetaInfo missing key %q", k)
+		}
+	}
+	if decoded["isfile"] != true || decoded["title"] != "Andor.S01E02.2022.2160p.WEB-DL.DDP5.1.H265-GROUP.mkv" {
+		t.Fatalf("isfile/title = %v/%v", decoded["isfile"], decoded["title"])
+	}
+	if decoded["org_string"] != "Andor.S01E02.2022.2160p..DDP5.1.H265-GROUP" {
+		t.Fatalf("org_string = %#v", decoded["org_string"])
+	}
+	if decoded["season_episode"] != "S01 E02" || decoded["total_season"] != float64(1) || decoded["total_episode"] != float64(1) {
+		t.Fatalf("season/episode = %v / %v / %v", decoded["season_episode"], decoded["total_season"], decoded["total_episode"])
+	}
+	if !reflect.DeepEqual(decoded["episode_list"], []any{float64(2)}) {
+		t.Fatalf("episode_list = %#v, want [2]", decoded["episode_list"])
+	}
+	if decoded["audio_encode"] != "DDP 5.1" || decoded["resource_team"] != nil {
+		t.Fatalf("audio_encode/resource_team = %#v / %#v", decoded["audio_encode"], decoded["resource_team"])
+	}
+	if decoded["cn_name"] != nil || decoded["subtitle"] != nil || decoded["web_source"] != nil {
+		t.Fatalf("nullable string defaults = cn:%#v sub:%#v web:%#v", decoded["cn_name"], decoded["subtitle"], decoded["web_source"])
+	}
+}
+
+func TestV2MediaInfoDetailLinkAndSourceFields(t *testing.T) {
+	empty := emptyMediaInfo()
+	if empty["runtime"] != nil || empty["number_of_episodes"] != 0 || empty["number_of_seasons"] != 0 {
+		t.Fatalf("emptyMediaInfo defaults mismatch: runtime=%#v eps=%#v seasons=%#v",
+			empty["runtime"], empty["number_of_episodes"], empty["number_of_seasons"])
+	}
+	tmdbMovie := v2MediaInfo(metadata.Media{
+		Source: "themoviedb", ID: "693134", Type: "movie", Title: "沙丘2", OriginalTitle: "Dune: Part Two", Year: 2024,
+	}, 0)
+	if tmdbMovie["detail_link"] != "https://www.themoviedb.org/movie/693134" || tmdbMovie["en_title"] != nil {
+		t.Fatalf("tmdb detail_link/en_title = %#v / %#v", tmdbMovie["detail_link"], tmdbMovie["en_title"])
+	}
+	anilistTV := v2MediaInfo(metadata.Media{
+		Source: "anilist", ID: "154587", Type: "tv", Title: "葬送のフリーレン",
+		EnglishTitle: "Frieren: Beyond Journey's End", Year: 2023,
+		ReleaseDate: "2023-09-29", LastAirDate: "2024-03-22", Status: "FINISHED",
+		Genres: []string{"Fantasy"}, ProductionCompanies: []string{"MADHOUSE"},
+		OriginCountries: []string{"JP"}, OriginalLanguage: "ja",
+		Runtime: 24, Popularity: 320000, NumberOfSeasons: 1, NumberOfEpisodes: 28,
+	}, 0)
+	if anilistTV["detail_link"] != "https://anilist.co/anime/154587" ||
+		anilistTV["en_title"] != "Frieren: Beyond Journey's End" ||
+		anilistTV["first_air_date"] != "2023-09-29" ||
+		anilistTV["last_air_date"] != "2024-03-22" ||
+		anilistTV["status"] != "FINISHED" {
+		t.Fatalf("anilist rich fields mismatch: %#v", anilistTV)
 	}
 }

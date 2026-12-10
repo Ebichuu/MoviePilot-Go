@@ -24,6 +24,8 @@ const (
 
 // ParseResult 是标题解析后供搜索、订阅和整理共用的不可变结果。
 type ParseResult struct {
+	IsFile         bool      `json:"isfile,omitempty"`
+	OrgString      string    `json:"org_string,omitempty"`
 	OriginalName   string    `json:"original_name,omitempty"`
 	ChineseName    string    `json:"cn_name,omitempty"`
 	EnglishName    string    `json:"en_name,omitempty"`
@@ -227,11 +229,15 @@ var noiseBracketWords = map[string]struct{}{
 func Parse(title string, options Options) ParseResult {
 	opts := effectiveOptions(options)
 	result := ParseResult{Type: TypeUnknown}
-	rawWorking := trimVideoExtension(strings.TrimSpace(title))
-	working := rawWorking
-	result.OriginalName = cleanDisplay(working)
-	working, result.AppliedWords = applyCustomWords(working, opts.CustomWords)
+	trimmed := strings.TrimSpace(title)
+	rawWorking, _ := splitMediaExtension(trimmed)
+	result.OriginalName = cleanDisplay(rawWorking)
+	// 对齐 V2 `metainfo.py:_build_meta_info`：先应用识别词与显式元数据标签，再判断是否媒体文件并剥离扩展名。
+	var working string
+	working, result.AppliedWords = applyCustomWords(trimmed, opts.CustomWords)
 	working = extractMetaTags(working, &result)
+	working, result.IsFile = splitMediaExtension(strings.TrimSpace(working))
+	result.OrgString = strings.TrimSpace(working)
 	result.Customization = extractCustomization(working, opts.Customization)
 	if result.Customization == "" && rawWorking != working {
 		result.Customization = extractCustomization(rawWorking, opts.Customization)
@@ -380,13 +386,31 @@ func ParseWithSubtitle(title, subtitle string, options Options) ParseResult {
 		}
 	}
 
+	// 对齐 V2 `MetaVideo.__init__`：仅在无英文片名，或英文片名为中文拼音且词数与中文片名等长时从副标题补全中文名。
 	if result.ChineseName == "" {
 		if cn := extractChineseTitleFromSubtitle(sub); cn != "" {
-			result.ChineseName = cn
+			if result.EnglishName == "" || (isLikelyPinyinTitle(result.EnglishName) && len([]rune(cn)) == len(strings.Fields(result.EnglishName))) {
+				result.ChineseName = cn
+			}
 		}
 	}
 	return result
 }
+
+func isLikelyPinyinTitle(name string) bool {
+	fields := strings.Fields(strings.ToLower(strings.TrimSpace(name)))
+	if len(fields) == 0 {
+		return false
+	}
+	for _, token := range fields {
+		if !pinyinSyllableRE.MatchString(token) {
+			return false
+		}
+	}
+	return true
+}
+
+var pinyinSyllableRE = regexp.MustCompile(`^(?:[bpmfdtnlgkhjqxrzcsyw]?h?)?(?:a|o|e|i|u|v|ai|ei|ui|ao|ou|iu|ie|ve|er|an|en|in|un|vn|ang|eng|ing|ong|ia|iao|ian|iang|iong|ua|uo|uai|uan|uang)$`)
 
 func extractChineseTitleFromSubtitle(sub string) string {
 	// 移除副标题中的方括号字幕/版本说明（如 [国语/多语字幕]、[软字幕版]）
@@ -866,6 +890,52 @@ func isPureCustomReleaseGroupTag(tag string, groups []string) bool {
 	return true
 }
 
+var builtinReleaseGroupRE = regexp.MustCompile(
+	`(?i)(?:^|[\s.\-_@\[\(【])(` +
+		`FF(?:(?:A|WE)B|CD|E(?:DU|B)|TV)|` +
+		`Audies|AD(?:Audio|E(?:book|)|Music|Web)|` +
+		`BeiTai|Bts(?:CHOOL|HD|PAD|TV)|Zone|CarPT|` +
+		`CHD(?:Bits|PAD|(?:|HK)TV|WEB|)|StBOX|OneHD|Lee|xiaopie|` +
+		`(?:(?:iNT|(?:HALFC|Mini(?:S|H|FH)D))-|)TLF|` +
+		`(?:DG|GBWE)B|Hares(?:(?:M|T)V|Web|)|` +
+		`HDA(?:pad|rea|TV)|EPiC|` +
+		`HDC(?:hina|TV|)|k9611|tudou|iHD|` +
+		`D(?:ream|BTV)|(?:HD|QHstudI)o|beAst(?:TV|)|` +
+		`HDH(?:ome|Pad|TV|WEB|)|HDPT(?:Web|)|` +
+		`HDS(?:ky|TV|Pad|WEB|)|AQLJ|HDZ(?:one|)|` +
+		`HHWEB|HTPT|FRDS|Yumi|cXcY|` +
+		`L(?:eague(?:(?:C|H)D|(?:M|T)V|NF|WEB)|HD)|i18n|CiNT|` +
+		`MTeam(?:TV|)|MPAD|MWeb|` +
+		`Our(?:Bits|TV)|FLTTH|Ao|PbK|MGs|iLove(?:HD|TV)|` +
+		`Panda|AilMWeb|PiGo(?:NF|(?:H|WE)B)|` +
+		`PTer(?:DIY|Game|(?:M|T)V|WEB|)|` +
+		`PTH(?:Audio|eBook|music|ome|tv|WEB|)|` +
+		`PTsbao|OPS|F(?:Fans(?:AIeNcE|BD|D(?:VD|IY)|TV|WEB)|HDMv)|SGXT|` +
+		`PuTao|CMCT(?:V|)|Shark(?:WEB|DIY|TV|MV|)|TJUPT|` +
+		`TTG|WiKi|NGB|DoA|(?:ARi|ExRE)N|` +
+		`B(?:MDru|eyondHD|TN)|C(?:fandora|trlhd|MRG)|DON|EVO|FLUX|HONE(?:yG|)|` +
+		`N(?:oGroup|T(?:b|G))|PandaMoon|SMURF|T(?:EPES|aengoo|rollHD)|` +
+		`ANi|HYSUB|KTXP|LoliHouse|MCE|Nekomoe kissaten|SweetSub|MingY|` +
+		`(?:Lilith|NC)-Raws|织梦字幕组|枫叶字幕组|猎户手抄部|喵萌奶茶屋|漫猫字幕社|` +
+		`霜庭云花Sub|北宇治字幕组|氢气烤肉架|云歌字幕组|萌樱字幕组|极影字幕社|悠哈璃羽字幕社|` +
+		`❀拨雪寻春❀|沸羊羊(?:制作|字幕组)|(?:桜|樱)都字幕组|` +
+		`FROG(?:E|Web|)|UB(?:its|WEB|TV)` +
+		`)(?:$|[\s.\-_@\]\)】])`,
+)
+
+func matchBuiltinReleaseGroups(input string) string {
+	trimmed := strings.TrimSpace(input)
+	if trimmed == "" {
+		return ""
+	}
+	matches := builtinReleaseGroupRE.FindAllStringSubmatch(trimmed, -1)
+	if len(matches) == 0 {
+		return ""
+	}
+	// 对齐 V2 `ReleaseGroupsMatcher.match`：取最后一个命中的已知制作组，避免误把标题词当作制作组。
+	return strings.TrimSpace(matches[len(matches)-1][1])
+}
+
 func extractResourceTeam(working, rawWorking string, customGroups []string) string {
 	if team := matchCustomReleaseGroups(working, customGroups); team != "" {
 		return team
@@ -875,19 +945,19 @@ func extractResourceTeam(working, rawWorking string, customGroups []string) stri
 			return team
 		}
 	}
-	if team := extractTrailingReleaseGroup(working); team != "" {
-		return team
-	}
-	if rawWorking != working {
-		if team := extractTrailingReleaseGroup(rawWorking); team != "" {
-			return team
-		}
-	}
 	if team := extractLeadingSubgroupBracket(working); team != "" {
 		return team
 	}
 	if rawWorking != working {
 		if team := extractLeadingSubgroupBracket(rawWorking); team != "" {
+			return team
+		}
+	}
+	if team := matchBuiltinReleaseGroups(working); team != "" {
+		return team
+	}
+	if rawWorking != working {
+		if team := matchBuiltinReleaseGroups(rawWorking); team != "" {
 			return team
 		}
 	}
@@ -1018,10 +1088,31 @@ func resourceEffect(value string) string {
 	return ""
 }
 
+var audioCodecChannelSplitRE = regexp.MustCompile(`(?i)\b(DDP|DD\+|DD|AAC|DTS|LPCM|FLAC|OPUS|VORBIS|TRUEHD)(\d(?:\.\d)?)\b`)
+
 func normalizeAudio(value string) string {
-	value = strings.ReplaceAll(strings.TrimSpace(value), ".", " ")
-	value = strings.Join(strings.Fields(value), " ")
-	return value
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return ""
+	}
+	// 保护声道小数点（如 5.1 / 7.1 / 2.0），对齐 V2 `MetaVideo.__init_audio_encode` 输出 `DDP 5.1`。
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] == '.' {
+			prevDigit := i > 0 && trimmed[i-1] >= '0' && trimmed[i-1] <= '9'
+			nextDigit := i+1 < len(trimmed) && trimmed[i+1] >= '0' && trimmed[i+1] <= '9'
+			if prevDigit && nextDigit {
+				b.WriteByte('.')
+			} else {
+				b.WriteByte(' ')
+			}
+			continue
+		}
+		b.WriteByte(trimmed[i])
+	}
+	normalized := audioCodecChannelSplitRE.ReplaceAllString(b.String(), "$1 $2")
+	return strings.Join(strings.Fields(normalized), " ")
 }
 
 func part(value string) string {
@@ -1043,14 +1134,22 @@ func cleanDisplay(value string) string {
 	return strings.Join(strings.Fields(value), " ")
 }
 
-func trimVideoExtension(value string) string {
-	extension := strings.ToLower(filepath.Ext(value))
-	switch extension {
-	case ".mkv", ".mp4", ".avi", ".mov", ".wmv", ".m2ts", ".ts", ".flv", ".webm", ".iso":
-		return strings.TrimSuffix(value, filepath.Ext(value))
+func splitMediaExtension(value string) (string, bool) {
+	ext := filepath.Ext(value)
+	switch strings.ToLower(ext) {
+	case ".mkv", ".mp4", ".avi", ".mov", ".wmv", ".m2ts", ".ts", ".flv", ".webm", ".iso",
+		".rmvb", ".rm", ".asf", ".divx", ".mpg", ".mpeg", ".mpe", ".vob", ".3gp", ".strm",
+		".srt", ".ass", ".ssa", ".sup", ".sub", ".vtt",
+		".mp3", ".flac", ".aac", ".m4a", ".wav", ".ogg", ".ape":
+		return strings.TrimSuffix(value, ext), true
 	default:
-		return value
+		return value, false
 	}
+}
+
+func trimVideoExtension(value string) string {
+	trimmed, _ := splitMediaExtension(value)
+	return trimmed
 }
 
 func isTechnical(value string) bool {

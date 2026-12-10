@@ -299,7 +299,7 @@ func v2MediaInfoDefaults() map[string]any {
 		"genre_ids":            []int{},
 		"vote_count":           0,
 		"popularity":           0.0,
-		"runtime":              0,
+		"runtime":              nil,
 		"next_episode_to_air":  map[string]any{},
 		"episode_groups":       []any{},
 		"episode_group":        nil,
@@ -316,14 +316,30 @@ func v2MediaInfo(item metadata.Media, season int) map[string]any {
 	}
 	seasons, seasonInfo := v2MediaSeasons(item, season)
 	info := v2MediaInfoDefaults()
+	// 与 V2 `MediaInfo.to_dict()` 一致：非空媒体对象中未由数据源提供的数值属性为 null（空 `schemas.MediaInfo()` 仍保持 0）。
+	info["number_of_episodes"] = nil
+	info["number_of_seasons"] = nil
+	info["vote_count"] = nil
+	info["popularity"] = nil
+	info["runtime"] = nil
+	source := strings.ToLower(strings.TrimSpace(item.Source))
 	info["source"] = item.Source
 	info["type"] = mediaType
 	info["title"] = item.Title
-	info["en_title"] = item.OriginalTitle
+	if strings.TrimSpace(item.EnglishTitle) != "" {
+		info["en_title"] = strings.TrimSpace(item.EnglishTitle)
+	} else if source == "douban" {
+		info["en_title"] = optionalText(item.OriginalTitle)
+	} else {
+		info["en_title"] = nil
+	}
 	info["year"] = strconv.Itoa(item.Year)
-	info["original_title"] = item.OriginalTitle
+	info["original_title"] = optionalText(item.OriginalTitle)
+	if source == "themoviedb" && mediaType == "电视剧" && strings.TrimSpace(item.OriginalTitle) != "" {
+		info["original_name"] = item.OriginalTitle
+	}
 	info["overview"] = item.Overview
-	info["poster_path"] = item.PosterURL
+	info["poster_path"] = optionalText(item.PosterURL)
 	// Aliases 为空时给空数组：前端会直接 names.map，null 会抛异常。
 	aliases := item.Aliases
 	if aliases == nil {
@@ -335,20 +351,33 @@ func v2MediaInfo(item metadata.Media, season int) map[string]any {
 	info["media_id"] = cleanID
 	info["seasons"] = seasons
 	info["season_info"] = seasonInfo
-	info["backdrop_path"] = item.BackdropURL
+	info["backdrop_path"] = optionalText(item.BackdropURL)
 	info["vote_average"] = item.VoteAverage
-	info["original_language"] = item.OriginalLanguage
-	if item.OriginCountries != nil {
+	info["original_language"] = optionalText(item.OriginalLanguage)
+	if source != "douban" && item.OriginCountries != nil {
 		info["origin_country"] = item.OriginCountries
 	}
 	if len(item.ProductionCountries) > 0 {
 		countries := make([]any, 0, len(item.ProductionCountries))
 		for _, country := range item.ProductionCountries {
 			if trimmed := strings.TrimSpace(country); trimmed != "" {
-				countries = append(countries, map[string]any{"iso_3166_1": trimmed, "name": trimmed})
+				if source == "douban" {
+					countries = append(countries, map[string]any{"id": trimmed, "name": trimmed})
+				} else {
+					countries = append(countries, map[string]any{"iso_3166_1": trimmed, "name": trimmed})
+				}
 			}
 		}
 		info["production_countries"] = countries
+	}
+	if len(item.ProductionCompanies) > 0 {
+		companies := make([]any, 0, len(item.ProductionCompanies))
+		for _, company := range item.ProductionCompanies {
+			if trimmed := strings.TrimSpace(company); trimmed != "" {
+				companies = append(companies, map[string]any{"name": trimmed})
+			}
+		}
+		info["production_companies"] = companies
 	}
 	if item.GenreIDs != nil {
 		info["genre_ids"] = item.GenreIDs
@@ -363,13 +392,17 @@ func v2MediaInfo(item metadata.Media, season int) map[string]any {
 		info["season"] = season
 	}
 	// 详情页的「类型 / 片长 / 演员 / 导演」区块读这些字段：数据源给了就填，
-	// 没给就保持空数组/0，前端不渲染整块，而不是显示空白卡片。
+	// 没给就保持空数组/null，前端不渲染整块，而不是显示空白卡片。
 	info["actors"] = v2MediaPersons(item.Actors)
 	info["directors"] = v2MediaDirectors(item.Directors)
 	if len(item.Genres) > 0 {
 		genres := make([]any, 0, len(item.Genres))
 		for _, name := range item.Genres {
-			genres = append(genres, map[string]any{"id": 0, "name": name})
+			if source == "douban" || source == "bangumi" || source == "anilist" {
+				genres = append(genres, map[string]any{"id": name, "name": name})
+			} else {
+				genres = append(genres, map[string]any{"id": 0, "name": name})
+			}
 		}
 		info["genres"] = genres
 	}
@@ -392,11 +425,20 @@ func v2MediaInfo(item metadata.Media, season int) map[string]any {
 	}
 	if item.ReleaseDate != "" {
 		info["release_date"] = item.ReleaseDate
-		if mediaType == "电视剧" {
+		if (source == "themoviedb" && mediaType == "电视剧") || source == "anilist" {
 			info["first_air_date"] = item.ReleaseDate
 		}
 	}
-	if item.VoteCount > 0 {
+	if item.LastAirDate != "" {
+		info["last_air_date"] = item.LastAirDate
+	}
+	if item.Status != "" {
+		info["status"] = item.Status
+	}
+	if item.Adult {
+		info["adult"] = true
+	}
+	if source != "douban" && item.VoteCount > 0 {
 		info["vote_count"] = item.VoteCount
 	}
 	if item.Popularity > 0 {
@@ -487,6 +529,92 @@ func v2MediaSeasonYears(item metadata.Media, requestedSeason int) map[string]any
 	return years
 }
 
+// v2MediaPersonDefaults 返回 V2 `schemas.MediaPerson` 的完整 25 键默认映射。
+func v2MediaPersonDefaults() map[string]any {
+	return map[string]any{
+		"source":               nil,
+		"id":                   nil,
+		"type":                 1,
+		"name":                 nil,
+		"character":            nil,
+		"images":               map[string]any{},
+		"profile_path":         nil,
+		"gender":               nil,
+		"original_name":        nil,
+		"credit_id":            nil,
+		"also_known_as":        []string{},
+		"birthday":             nil,
+		"deathday":             nil,
+		"imdb_id":              nil,
+		"known_for_department": nil,
+		"place_of_birth":       nil,
+		"popularity":           nil,
+		"biography":            nil,
+		"roles":                []string{},
+		"title":                nil,
+		"url":                  nil,
+		"avatar":               nil,
+		"latin_name":           nil,
+		"career":               []string{},
+		"relation":             nil,
+	}
+}
+
+// v2MediaPerson 将任意元数据源的原始人物字段投影为完整的 V2 `schemas.MediaPerson`（精确 25 键）。
+func v2MediaPerson(source string, fields map[string]any) map[string]any {
+	out := v2MediaPersonDefaults()
+	if trimmed := strings.TrimSpace(source); trimmed != "" {
+		out["source"] = trimmed
+	}
+	if fields == nil {
+		return out
+	}
+	for k := range out {
+		if k == "source" {
+			if out["source"] != nil {
+				continue
+			}
+		}
+		val, exists := fields[k]
+		if !exists {
+			continue
+		}
+		switch k {
+		case "id":
+			if val == nil {
+				out[k] = nil
+			} else if n, ok := anyToInt(val); ok {
+				out[k] = n
+			} else if s := strings.TrimSpace(fmt.Sprint(val)); s != "" {
+				out[k] = s
+			}
+		case "type":
+			if val == nil {
+				continue
+			}
+			if s, ok := val.(string); ok && strings.TrimSpace(s) == "" {
+				continue
+			}
+			out[k] = val
+		case "images":
+			if val == nil {
+				out[k] = map[string]any{}
+			} else if m, ok := val.(map[string]any); ok {
+				out[k] = m
+			}
+		case "also_known_as", "roles", "career":
+			if val == nil {
+				out[k] = []string{}
+			} else {
+				out[k] = val
+			}
+		default:
+			out[k] = val
+		}
+	}
+	return out
+}
+
 // v2MediaPersons 把识别层的演职员转成 V2 `schemas.MediaPerson` 的 JSON 形状。
 // 前端 PersonCard 读 source / name / character，头像优先 profile_path（TMDB）或 avatar（豆瓣）。
 func v2MediaPersons(people []metadata.MediaPerson) []any {
@@ -561,16 +689,13 @@ var builtinWebSources = []struct {
 	{regexp.MustCompile(`(?i)(?:^|[\s.\-_\[])(?:CR|Crunchyroll)(?:$|[\s.\-_\]])`), "Crunchyroll"},
 }
 
-// v2MetaInfo 将标题解析结果投影为 V2 `schemas.MetaInfo` JSON 形状：
-// 保留 ParseResult 原有全部字段，同时补齐前端 TorrentCard / TorrentFilterBar /
-// MediaInfoDialog / NameTestView 直接读取的 name、season_episode、org_string、
-// title、subtitle、edition、web_source、resource_team、release_group、resource_term 与 apply_words。
+// v2MetaInfo 将标题解析结果投影为完整的 V2 `schemas.MetaInfo`（精确 34 键）。
 func v2MetaInfo(parsed media.ParseResult, rawTitle, rawSubtitle string) map[string]any {
 	rawTitle = strings.TrimSpace(rawTitle)
 	rawSubtitle = strings.TrimSpace(rawSubtitle)
-	orgString := rawTitle
+	orgString := strings.TrimSpace(parsed.OrgString)
 	if orgString == "" {
-		orgString = strings.TrimSpace(parsed.OriginalName)
+		orgString = rawTitle
 	}
 	name := strings.TrimSpace(parsed.Name())
 	if name == "" {
@@ -578,7 +703,37 @@ func v2MetaInfo(parsed media.ParseResult, rawTitle, rawSubtitle string) map[stri
 	}
 	seasonStr := strings.TrimSpace(parsed.Season())
 	episodeStr := strings.TrimSpace(parsed.Episode())
-	seasonEpisode := strings.TrimSpace(seasonStr + episodeStr)
+	seasonEpisode := ""
+	if parsed.Type == media.TypeTV {
+		if seasonStr != "" && episodeStr != "" {
+			seasonEpisode = seasonStr + " " + episodeStr
+		} else if seasonStr != "" {
+			seasonEpisode = seasonStr
+		} else if episodeStr != "" {
+			seasonEpisode = episodeStr
+		}
+	}
+
+	totalSeason := 0
+	if parsed.BeginSeason > 0 {
+		if parsed.EndSeason > parsed.BeginSeason {
+			totalSeason = parsed.EndSeason - parsed.BeginSeason + 1
+		} else {
+			totalSeason = 1
+		}
+	}
+	totalEpisode := 0
+	if parsed.BeginEpisode > 0 {
+		if parsed.EndEpisode > parsed.BeginEpisode {
+			totalEpisode = parsed.EndEpisode - parsed.BeginEpisode + 1
+		} else {
+			totalEpisode = 1
+		}
+	}
+	episodeList, _ := parsed.EpisodeList()
+	if episodeList == nil {
+		episodeList = []int{}
+	}
 
 	editionParts := make([]string, 0, 2)
 	if rt := strings.TrimSpace(parsed.ResourceType); rt != "" {
@@ -591,72 +746,70 @@ func v2MetaInfo(parsed media.ParseResult, rawTitle, rawSubtitle string) map[stri
 
 	webSource := extractMetaWebSource(orgString)
 	team := strings.TrimSpace(parsed.ResourceTeam)
-	if team == "" {
-		team = extractMetaReleaseGroup(orgString)
-	}
-
-	termParts := make([]string, 0, 4)
-	for _, p := range []string{edition, strings.TrimSpace(parsed.Resolution), strings.TrimSpace(parsed.VideoEncode), strings.TrimSpace(parsed.AudioEncode)} {
-		if p != "" {
-			termParts = append(termParts, p)
-		}
-	}
 
 	applied := parsed.AppliedWords
 	if applied == nil {
 		applied = []string{}
 	}
 
-	out := map[string]any{
-		"isfile":          false,
-		"org_string":      orgString,
-		"title":           orgString,
-		"subtitle":        rawSubtitle,
-		"name":            name,
-		"cn_name":         parsed.ChineseName,
-		"en_name":         parsed.EnglishName,
+	var tmdbID, doubanID, bangumiID, anilistID any
+	mediaSource := strings.TrimSpace(parsed.MediaSource)
+	mediaID := strings.TrimSpace(parsed.MediaID)
+	switch strings.ToLower(mediaSource) {
+	case "themoviedb", "tmdb":
+		if n, err := strconv.Atoi(mediaID); err == nil && n > 0 {
+			tmdbID = n
+		}
+	case "douban":
+		if mediaID != "" {
+			doubanID = mediaID
+		}
+	case "bangumi":
+		if n, err := strconv.Atoi(mediaID); err == nil && n > 0 {
+			bangumiID = n
+		}
+	case "anilist":
+		if n, err := strconv.Atoi(mediaID); err == nil && n > 0 {
+			anilistID = n
+		}
+	}
+
+	return map[string]any{
+		"isfile":          parsed.IsFile,
+		"org_string":      optionalText(orgString),
+		"title":           optionalText(rawTitle),
+		"subtitle":        optionalText(rawSubtitle),
 		"type":            string(parsed.Type),
-		"year":            parsed.Year,
-		"season_episode":  seasonEpisode,
+		"name":            name,
+		"cn_name":         optionalText(parsed.ChineseName),
+		"en_name":         optionalText(parsed.EnglishName),
+		"year":            optionalText(parsed.Year),
+		"total_season":    totalSeason,
 		"begin_season":    nilIfZero(parsed.BeginSeason),
 		"end_season":      nilIfZero(parsed.EndSeason),
+		"total_episode":   totalEpisode,
 		"begin_episode":   nilIfZero(parsed.BeginEpisode),
 		"end_episode":     nilIfZero(parsed.EndEpisode),
-		"total_season":    0,
-		"total_episode":   0,
+		"season_episode":  seasonEpisode,
+		"episode_list":    episodeList,
+		"part":            optionalText(strings.TrimSpace(parsed.Part)),
 		"resource_type":   optionalText(strings.TrimSpace(parsed.ResourceType)),
 		"resource_effect": optionalText(strings.TrimSpace(parsed.ResourceEffect)),
 		"resource_pix":    optionalText(strings.TrimSpace(parsed.Resolution)),
 		"resource_team":   optionalText(team),
-		"release_group":   optionalText(team),
-		"customization":   optionalText(strings.TrimSpace(parsed.Customization)),
 		"video_encode":    optionalText(strings.TrimSpace(parsed.VideoEncode)),
 		"audio_encode":    optionalText(strings.TrimSpace(parsed.AudioEncode)),
 		"edition":         edition,
-		"web_source":      webSource,
-		"resource_term":   strings.Join(termParts, " "),
-		"part":            optionalText(strings.TrimSpace(parsed.Part)),
+		"web_source":      optionalText(webSource),
 		"apply_words":     applied,
+		"episode_group":   optionalText(strings.TrimSpace(parsed.EpisodeGroup)),
+		"media_source":    optionalText(mediaSource),
+		"media_id":        optionalText(mediaID),
+		"tmdbid":          tmdbID,
+		"doubanid":        doubanID,
+		"bangumiid":       bangumiID,
+		"anilistid":       anilistID,
 	}
-	if parsed.OriginalName != "" {
-		out["original_name"] = parsed.OriginalName
-	}
-	if parsed.VideoBit != "" {
-		out["video_bit"] = parsed.VideoBit
-	}
-	if parsed.FPS > 0 {
-		out["fps"] = parsed.FPS
-	}
-	if parsed.MediaSource != "" {
-		out["media_source"] = parsed.MediaSource
-	}
-	if parsed.MediaID != "" {
-		out["media_id"] = parsed.MediaID
-	}
-	if parsed.EpisodeGroup != "" {
-		out["episode_group"] = parsed.EpisodeGroup
-	}
-	return out
 }
 
 // v2Context 构造与 V2 `schemas.Context` 顶层 8 键完全对齐的上下文响应对象。
@@ -769,13 +922,29 @@ func setV2SourceID(info map[string]any, item metadata.Media) {
 	id := strings.TrimPrefix(strings.TrimPrefix(item.ID, "movie:"), "tv:")
 	switch item.Source {
 	case "themoviedb", "tmdb":
-		info["tmdb_id"], _ = strconv.Atoi(id)
+		if n, err := strconv.Atoi(id); err == nil && n > 0 {
+			info["tmdb_id"] = n
+			if strings.EqualFold(item.Type, "movie") {
+				info["detail_link"] = fmt.Sprintf("https://www.themoviedb.org/movie/%d", n)
+			} else {
+				info["detail_link"] = fmt.Sprintf("https://www.themoviedb.org/tv/%d", n)
+			}
+		}
 	case "douban":
-		info["douban_id"] = id
+		if id != "" {
+			info["douban_id"] = id
+			info["detail_link"] = "https://movie.douban.com/subject/" + id
+		}
 	case "bangumi":
-		info["bangumi_id"], _ = strconv.Atoi(id)
+		if n, err := strconv.Atoi(id); err == nil && n > 0 {
+			info["bangumi_id"] = n
+			info["detail_link"] = fmt.Sprintf("http://bgm.tv/subject/%d", n)
+		}
 	case "anilist":
-		info["anilist_id"], _ = strconv.Atoi(id)
+		if n, err := strconv.Atoi(id); err == nil && n > 0 {
+			info["anilist_id"] = n
+			info["detail_link"] = fmt.Sprintf("https://anilist.co/anime/%d", n)
+		}
 	}
 }
 

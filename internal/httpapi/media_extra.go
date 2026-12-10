@@ -129,19 +129,8 @@ func (d Dependencies) mediaSearch(w http.ResponseWriter, r *http.Request) {
 			if !ok || id <= 0 {
 				continue
 			}
-			person := map[string]any{
-				"source":               "themoviedb",
-				"id":                   id,
-				"type":                 1,
-				"name":                 obj["name"],
-				"original_name":        obj["original_name"],
-				"profile_path":         obj["profile_path"],
-				"gender":               obj["gender"],
-				"known_for_department": obj["known_for_department"],
-				"popularity":           obj["popularity"],
-				"images":               map[string]any{},
-				"also_known_as":        []string{},
-			}
+			person := v2MediaPerson("themoviedb", obj)
+			person["id"] = id
 			all = append(all, person)
 		}
 		writeJSON(w, http.StatusOK, paginateMaps(all, page, count))
@@ -283,13 +272,6 @@ func (d Dependencies) mediaRecognizeFile(w http.ResponseWriter, r *http.Request)
 	parsed := media.ParsePath(path, d.mediaParseOptions(r.Context(), nil))
 	metaInfo := v2MetaInfo(parsed, baseName, "")
 	metaInfo["isfile"] = true
-	metaInfo["en_title"] = strings.TrimSpace(parsed.Name())
-	metaInfo["year"] = strings.TrimSpace(parsed.Year)
-	metaInfo["season"] = strings.TrimSpace(parsed.Season())
-	metaInfo["episode"] = strings.TrimSpace(parsed.Episode())
-	metaInfo["type"] = string(parsed.Type)
-	metaInfo["original_name"] = strings.TrimSpace(parsed.OriginalName)
-	metaInfo["path"] = path
 	var mediaInfo any
 	matchSource := "unknown"
 	candidateRecognized := false

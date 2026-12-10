@@ -1953,8 +1953,35 @@ func searchMediaDiffCheckContextItem(v2Raw, goRaw any, expectMediaInfo bool) []s
 	if v2M == nil || goM == nil {
 		diffs = append(diffs, fmt.Sprintf("meta_info object: V2=%T Go=%T", v2Ctx["meta_info"], goCtx["meta_info"]))
 	} else {
-		if !strings.EqualFold(fmt.Sprint(v2M["year"]), fmt.Sprint(goM["year"])) {
-			diffs = append(diffs, fmt.Sprintf("meta_info.year: V2=%v vs Go=%v", v2M["year"], goM["year"]))
+		// V2 `GET /search/last` returns `response_model=List[schemas.Context]` (exact 34-key `schemas.MetaInfo`),
+		// whereas `GET /search/title` & `GET /search/media/{id}` return `schemas.Response(data=[c.to_dict()])`
+		// where `MetaBase.to_dict()` dumps raw `vars(self)` (containing `_`-prefixed Python internal parser attrs).
+		hasPythonPrivateAttrs := false
+		for k := range v2M {
+			if strings.HasPrefix(k, "_") {
+				hasPythonPrivateAttrs = true
+				break
+			}
+		}
+		if hasPythonPrivateAttrs {
+			if len(goM) != 34 {
+				diffs = append(diffs, fmt.Sprintf("meta_info key count in Go = %d (want 34 schemas.MetaInfo keys)", len(goM)))
+			}
+			for _, k := range sortedMapKeys(v2M) {
+				if strings.HasPrefix(k, "_") {
+					continue
+				}
+				goVal, ok := goM[k]
+				if !ok {
+					// Raw MetaBase.to_dict() attrs outside schemas.MetaInfo (e.g. customization, original_name, video_bit).
+					continue
+				}
+				if !reflect.DeepEqual(v2M[k], goVal) {
+					diffs = append(diffs, fmt.Sprintf("meta_info.%s: V2=%#v vs Go=%#v", k, v2M[k], goVal))
+				}
+			}
+		} else {
+			diffs = append(diffs, compareMetaInfoMaps(v2M, goM)...)
 		}
 	}
 	if expectMediaInfo {
@@ -2212,11 +2239,7 @@ func searchMediaDiffCompareRecognizeHit(v2Res, goRes APIProbeResponse, isFile bo
 		if isFile && (v2Meta["isfile"] != true || goMeta["isfile"] != true) {
 			diffs = append(diffs, fmt.Sprintf("meta_info.isfile: V2=%v vs Go=%v", v2Meta["isfile"], goMeta["isfile"]))
 		}
-		for _, k := range []string{"name", "type"} {
-			if !strings.EqualFold(fmt.Sprint(v2Meta[k]), fmt.Sprint(goMeta[k])) {
-				diffs = append(diffs, fmt.Sprintf("meta_info.%s: V2=%v vs Go=%v", k, v2Meta[k], goMeta[k]))
-			}
-		}
+		diffs = append(diffs, compareMetaInfoMaps(v2Meta, goMeta)...)
 	}
 	v2MI, _ := v2Map["media_info"].(map[string]any)
 	goMI, _ := goMap["media_info"].(map[string]any)
@@ -2363,40 +2386,18 @@ func searchMediaDiffCompareMediaInfoList(v2Res, goRes APIProbeResponse) (bool, s
 
 func searchMediaDiffCompareMediaPersonMaps(v2P, goP map[string]any) []string {
 	var diffs []string
-	if fmt.Sprint(v2P["source"]) != fmt.Sprint(goP["source"]) {
-		diffs = append(diffs, fmt.Sprintf("source: V2=%#v vs Go=%#v", v2P["source"], goP["source"]))
+	v2Keys := sortedMapKeys(v2P)
+	goKeys := sortedMapKeys(goP)
+	if !reflect.DeepEqual(v2Keys, goKeys) {
+		diffs = append(diffs, fmt.Sprintf("media_person keys mismatch (V2=%d Go=%d): missing_in_go=%v extra_in_go=%v",
+			len(v2Keys), len(goKeys), searchMediaDiffKeyDiff(v2Keys, goKeys), searchMediaDiffKeyDiff(goKeys, v2Keys)))
 	}
-	if fmt.Sprint(v2P["id"]) != fmt.Sprint(goP["id"]) {
-		diffs = append(diffs, fmt.Sprintf("id: V2=%#v vs Go=%#v", v2P["id"], goP["id"]))
-	}
-	if fmt.Sprint(v2P["name"]) != fmt.Sprint(goP["name"]) {
-		diffs = append(diffs, fmt.Sprintf("name: V2=%#v vs Go=%#v", v2P["name"], goP["name"]))
-	}
-	if v2Char := strings.TrimSpace(fmt.Sprint(v2P["character"])); v2P["character"] != nil && v2Char != "" {
-		if strings.TrimSpace(fmt.Sprint(goP["character"])) != v2Char {
-			diffs = append(diffs, fmt.Sprintf("character: V2=%#v vs Go=%#v", v2P["character"], goP["character"]))
+	for _, k := range v2Keys {
+		if _, ok := goP[k]; !ok {
+			continue
 		}
-	}
-	if v2Bio := strings.TrimSpace(fmt.Sprint(v2P["biography"])); v2P["biography"] != nil && v2Bio != "" {
-		if strings.TrimSpace(fmt.Sprint(goP["biography"])) != v2Bio {
-			diffs = append(diffs, fmt.Sprintf("biography: V2=%#v vs Go=%#v", v2P["biography"], goP["biography"]))
-		}
-	}
-	// Check avatar / profile_path / images presence based on source.
-	switch fmt.Sprint(v2P["source"]) {
-	case "themoviedb":
-		if v2P["profile_path"] != nil && fmt.Sprint(v2P["profile_path"]) != fmt.Sprint(goP["profile_path"]) {
-			diffs = append(diffs, fmt.Sprintf("profile_path: V2=%#v vs Go=%#v", v2P["profile_path"], goP["profile_path"]))
-		}
-	case "douban":
-		if v2P["avatar"] != nil && goP["avatar"] == nil {
-			diffs = append(diffs, fmt.Sprintf("avatar missing in Go (V2=%#v)", v2P["avatar"]))
-		}
-	case "bangumi":
-		if v2Imgs, ok := v2P["images"].(map[string]any); ok && len(v2Imgs) > 0 {
-			if goImgs, ok := goP["images"].(map[string]any); !ok || len(goImgs) == 0 {
-				diffs = append(diffs, fmt.Sprintf("images missing in Go (V2=%#v Go=%#v)", v2P["images"], goP["images"]))
-			}
+		if !reflect.DeepEqual(v2P[k], goP[k]) {
+			diffs = append(diffs, fmt.Sprintf("%s: V2=%#v vs Go=%#v", k, v2P[k], goP[k]))
 		}
 	}
 	return diffs

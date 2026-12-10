@@ -306,8 +306,9 @@ func (d Dependencies) anilistQueryPage(ctx context.Context, client *metadata.Ani
 	gql := "query (" + strings.Join(varDefs, ", ") + ") {\n" +
 		"  Page(page: $page, perPage: $perPage) {\n" +
 		"    media(" + strings.Join(mediaArgs, ", ") + ") {\n" +
-		"      id format title { romaji english native } seasonYear startDate { year month day }\n" +
-		"      description(asHtml: false) coverImage { extraLarge large } bannerImage averageScore episodes synonyms\n" +
+		"      id format title { romaji english native } seasonYear startDate { year month day } endDate { year month day }\n" +
+		"      description(asHtml: false) coverImage { extraLarge large } bannerImage averageScore popularity duration episodes\n" +
+		"      status isAdult countryOfOrigin genres synonyms studios(isMain: true) { nodes { name } }\n" +
 		"    }\n" +
 		"  }\n" +
 		"}"
@@ -428,14 +429,13 @@ func parseRawAniListMedia(obj map[string]any) (metadata.Media, bool) {
 	seen := map[string]struct{}{}
 	addAlias := func(s string) {
 		trimmed := strings.TrimSpace(s)
-		if trimmed == "" || strings.EqualFold(trimmed, title) {
+		if trimmed == "" || trimmed == title {
 			return
 		}
-		key := strings.ToLower(trimmed)
-		if _, exists := seen[key]; exists {
+		if _, exists := seen[trimmed]; exists {
 			return
 		}
-		seen[key] = struct{}{}
+		seen[trimmed] = struct{}{}
 		aliases = append(aliases, trimmed)
 	}
 	addAlias(english)
@@ -448,19 +448,72 @@ func parseRawAniListMedia(obj map[string]any) (metadata.Media, bool) {
 			}
 		}
 	}
+	releaseDate, _ := anilistFuzzyDate(obj["startDate"]).(string)
+	lastAirDate, _ := anilistFuzzyDate(obj["endDate"]).(string)
+	genres := anilistStringSlice(obj["genres"])
+	var popularity float64
+	if pf, ok := obj["popularity"].(float64); ok {
+		popularity = pf
+	} else if pi, ok := anyToInt(obj["popularity"]); ok {
+		popularity = float64(pi)
+	}
+	runtime, _ := anyToInt(obj["duration"])
+	status, _ := obj["status"].(string)
+	adult, _ := obj["isAdult"].(bool)
+	country, _ := obj["countryOfOrigin"].(string)
+	country = strings.TrimSpace(country)
+	var originCountries []string
+	var origLang string
+	if country != "" {
+		originCountries = []string{country}
+		if country == "JP" {
+			origLang = "ja"
+		}
+	}
+	var prodCompanies []string
+	if studios, ok := obj["studios"].(map[string]any); ok {
+		if nodes, ok := studios["nodes"].([]any); ok {
+			for _, rawNode := range nodes {
+				if node, ok := rawNode.(map[string]any); ok {
+					if studioName, ok := node["name"].(string); ok && strings.TrimSpace(studioName) != "" {
+						prodCompanies = append(prodCompanies, strings.TrimSpace(studioName))
+					}
+				}
+			}
+		}
+	}
+	numSeasons := 0
+	numEpisodes := 0
+	if mediaType == "tv" && episodes > 0 {
+		numSeasons = 1
+		numEpisodes = episodes
+	}
 	return metadata.Media{
-		Source:        "anilist",
-		ID:            strconv.Itoa(id),
-		Type:          mediaType,
-		Title:         title,
-		OriginalTitle: origTitle,
-		Year:          year,
-		Overview:      desc,
-		PosterURL:     strings.TrimSpace(poster),
-		BackdropURL:   strings.TrimSpace(backdrop),
-		VoteAverage:   float64(score) / 10,
-		Aliases:       aliases,
-		EpisodeCount:  episodes,
+		Source:              "anilist",
+		ID:                  strconv.Itoa(id),
+		Type:                mediaType,
+		Title:               title,
+		EnglishTitle:        strings.TrimSpace(english),
+		OriginalTitle:       origTitle,
+		OriginalLanguage:    origLang,
+		Year:                year,
+		ReleaseDate:         releaseDate,
+		LastAirDate:         lastAirDate,
+		Overview:            desc,
+		PosterURL:           strings.TrimSpace(poster),
+		BackdropURL:         strings.TrimSpace(backdrop),
+		VoteAverage:         float64(score) / 10,
+		Popularity:          popularity,
+		Runtime:             runtime,
+		Status:              strings.TrimSpace(status),
+		Adult:               adult,
+		Genres:              genres,
+		OriginCountries:     originCountries,
+		ProductionCompanies: prodCompanies,
+		Aliases:             aliases,
+		EpisodeCount:        episodes,
+		NumberOfSeasons:     numSeasons,
+		NumberOfEpisodes:    numEpisodes,
 	}, true
 }
 

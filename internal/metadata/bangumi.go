@@ -78,6 +78,7 @@ type bangumiSubject struct {
 	NameCN  string `json:"name_cn"`
 	Summary string `json:"summary"`
 	Date    string `json:"date"`
+	AirDate string `json:"air_date"`
 	Images  struct {
 		Large  string `json:"large"`
 		Common string `json:"common"`
@@ -89,13 +90,13 @@ type bangumiSubject struct {
 }
 
 func (s bangumiSubject) media() Media {
+	releaseDate := firstNonEmpty(s.Date, s.AirDate)
 	return Media{
 		Source: "bangumi", ID: strconv.Itoa(s.ID), Type: "tv",
 		Title: firstNonEmpty(s.NameCN, s.Name), OriginalTitle: s.Name,
-		Year: yearFromDate(s.Date), Overview: s.Summary,
+		Year: yearFromDate(releaseDate), ReleaseDate: releaseDate, Overview: s.Summary,
 		PosterURL:    firstNonEmpty(s.Images.Large, s.Images.Common),
 		VoteAverage:  s.Rating.Score,
-		Aliases:      uniqueAliases(s.NameCN, s.Name),
 		EpisodeCount: s.TotalEpisodes,
 	}
 }

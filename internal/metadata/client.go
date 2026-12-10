@@ -29,6 +29,7 @@ type Media struct {
 	TMDBID              string       `json:"tmdb_id,omitempty"`
 	Type                string       `json:"type"`
 	Title               string       `json:"title"`
+	EnglishTitle        string       `json:"en_title,omitempty"`
 	OriginalTitle       string       `json:"original_title,omitempty"`
 	OriginalLanguage    string       `json:"original_language,omitempty"`
 	Year                int          `json:"year,omitempty"`
@@ -42,9 +43,13 @@ type Media struct {
 	GenreIDs            []int        `json:"genre_ids,omitempty"`
 	OriginCountries     []string     `json:"origin_country,omitempty"`
 	ProductionCountries []string     `json:"production_countries,omitempty"`
+	ProductionCompanies []string     `json:"production_companies,omitempty"`
 	// 以下是详情页要用的富字段，V2 的 MediaInfo 里同样有；数据源没给就留零值，
 	// 前端据此决定显不显示「片长 / 类型 / 演员」这些区块。
 	ReleaseDate    string        `json:"release_date,omitempty"`
+	LastAirDate    string        `json:"last_air_date,omitempty"`
+	Status         string        `json:"status,omitempty"`
+	Adult          bool          `json:"adult,omitempty"`
 	Runtime        int           `json:"runtime,omitempty"`
 	EpisodeRunTime []int         `json:"episode_run_time,omitempty"`
 	VoteCount      int           `json:"vote_count,omitempty"`
