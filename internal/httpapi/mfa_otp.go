@@ -191,20 +191,11 @@ func (d Dependencies) mfaOTPDisable(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, Response{Success: true, Data: map[string]any{"enabled": false}})
 }
 
-// mfaStatus 对应 V2 `GET /mfa/status/{username}`：仅允许本人或超级管理员读取。
+// mfaStatus 对应 V2 `GET /mfa/status/{username}`：公开接口，无需登录即可查询指定用户是否开启二次验证。
 func (d Dependencies) mfaStatus(w http.ResponseWriter, r *http.Request) {
-	caller, err := d.currentAuthUser(r)
-	if err != nil || strings.TrimSpace(caller.Username) == "" {
-		writeError(w, http.StatusUnauthorized, "Not authenticated")
-		return
-	}
 	username := strings.TrimSpace(chi.URLParam(r, "username"))
 	if username == "" {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "用户名不能为空"})
-		return
-	}
-	if !caller.SuperUser && !strings.EqualFold(caller.Username, username) {
-		writeError(w, http.StatusBadRequest, "用户权限不足")
 		return
 	}
 	record, found, err := d.getMFARecord(r, username)

@@ -31,8 +31,8 @@ func TestImageProxyRejectsInvalidAndPrivateTargets(t *testing.T) {
 		recorder := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodGet, "/system/img/1?imgurl="+strings.ReplaceAll(raw, " ", "%20"), nil)
 		deps.systemImageProxy(recorder, request)
-		if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "图片地址不合法") {
-			t.Fatalf("%q = (%d, %s)", raw, recorder.Code, recorder.Body.String())
+		if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "null" {
+			t.Fatalf("%q = (%d, %s), want (200, null)", raw, recorder.Code, recorder.Body.String())
 		}
 	}
 
@@ -50,8 +50,8 @@ func TestImageProxyRejectsInvalidAndPrivateTargets(t *testing.T) {
 	for _, raw := range private {
 		recorder := httptest.NewRecorder()
 		deps.systemImageProxy(recorder, httptest.NewRequest(http.MethodGet, "/system/img/1?imgurl="+urlEscape(raw), nil))
-		if recorder.Code != http.StatusForbidden || !strings.Contains(recorder.Body.String(), "图片地址不允许访问") {
-			t.Fatalf("%q 未被拒绝: (%d, %s)", raw, recorder.Code, recorder.Body.String())
+		if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "null" {
+			t.Fatalf("%q 未按 V2 拦截返回 200 null: (%d, %s)", raw, recorder.Code, recorder.Body.String())
 		}
 	}
 }

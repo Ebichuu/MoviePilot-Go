@@ -139,8 +139,8 @@ func TestSiteManagementHidesSecretsAndReloadsAdapters(t *testing.T) {
 	if err := json.Unmarshal(listResponse.Body.Bytes(), &sites); err != nil {
 		t.Fatal(err)
 	}
-	if len(sites) != 1 || sites[0]["cookie"] != nil {
-		t.Fatalf("site response leaked secret: %#v", sites)
+	if len(sites) != 1 || sites[0]["cookie"] != "session=fixture" {
+		t.Fatalf("site response should return plaintext cookie matching V2: %#v", sites)
 	}
 	if config, ok := sites[0]["config"].(map[string]any); !ok || config["cookie"] != nil {
 		t.Fatalf("site config leaked secret: %#v", sites[0]["config"])
@@ -221,8 +221,8 @@ func TestSiteRequestAcceptsV2FieldsAndInfersAdapter(t *testing.T) {
 	if view["is_active"] != false || view["pri"] != 3 || view["proxy"] != 1 || view["timeout"] != 20 {
 		t.Fatalf("V2 response fields missing: %#v", view)
 	}
-	if view["cookie"] != nil || view["apikey"] != nil || view["token"] != nil {
-		t.Fatalf("V2 response leaked credentials: %#v", view)
+	if view["cookie"] != "session=fixture" || view["apikey"] != "api-secret" || view["token"] != "token-secret" {
+		t.Fatalf("V2 response credentials mismatch: %#v", view)
 	}
 }
 

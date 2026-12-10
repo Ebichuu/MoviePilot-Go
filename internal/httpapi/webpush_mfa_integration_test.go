@@ -140,13 +140,17 @@ func TestMFAOTPStoreIntegration(t *testing.T) {
 			t.Fatalf("未登录 status = %d, want 401", recorder.Code)
 		}
 	}
+	// 对齐 V2 GET /api/v1/mfa/status/{username}：无需登录，任意调用方均可查询。
 	recorder := httptest.NewRecorder()
-	deps.mfaStatus(recorder, httpapiClaimsRequest(http.MethodGet, "/mfa/status/", nil, auth.Claims{}))
-	if recorder.Code != http.StatusUnauthorized {
-		t.Fatalf("状态未登录 status = %d, want 401", recorder.Code)
+	deps.mfaStatus(recorder, httpapiClaimsRequest(http.MethodGet, "/mfa/status/alice", map[string]string{"username": "alice"}, auth.Claims{}))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("匿名查询 MFA 状态 status = %d, want 200", recorder.Code)
+	}
+	if body := decodeResponseBody(t, recorder.Body.Bytes()); body.Success {
+		t.Fatalf("未启用时匿名查询应返回 success=false: %+v", body)
 	}
 
-	// 已登录但状态路径用户名为空时拒绝；跨用户操作他人 MFA 必须返回 400（用户权限不足）。
+	// 路径用户名为空时返回 success=false；跨用户修改他人 MFA 仍必须返回 400（用户权限不足）。
 	recorder = httptest.NewRecorder()
 	deps.mfaStatus(recorder, httpapiClaimsRequest(http.MethodGet, "/mfa/status/", nil, aliceClaims))
 	if body := decodeResponseBody(t, recorder.Body.Bytes()); body.Success || body.Message != "用户名不能为空" {
@@ -159,8 +163,8 @@ func TestMFAOTPStoreIntegration(t *testing.T) {
 	}
 	recorder = httptest.NewRecorder()
 	deps.mfaStatus(recorder, httpapiClaimsRequest(http.MethodGet, "/mfa/status/alice", map[string]string{"username": "alice"}, bobClaims))
-	if recorder.Code != http.StatusBadRequest {
-		t.Fatalf("跨用户查询 MFA 状态 status = %d, want 400", recorder.Code)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("跨用户查询 MFA 状态应与 V2 一致返回 200, got %d", recorder.Code)
 	}
 
 	// 未生成密钥时校验/关闭都要提示先配置。

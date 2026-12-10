@@ -60,16 +60,15 @@ type CoverageSummary struct {
 // ParityConditionCategory constants classify every documented non-byte-identical
 // differential comparison in tools/v2-parity.
 const (
-	ConditionCategorySecurityHardening    = "SECURITY_HARDENING"
 	ConditionCategoryUpstreamV2Bug        = "UPSTREAM_V2_BUG"
 	ConditionCategoryClosedSourceV2Stub   = "CLOSED_SOURCE_V2_STUB"
 	ConditionCategoryIntentionalCompat    = "INTENTIONAL_COMPAT_DIFF"
 	ConditionCategoryHarnessNormalization = "HARNESS_NORMALIZATION"
 )
 
-// ParityCondition records a single audited conditional pass, security hardening,
-// confirmed upstream V2 bug, closed-source V2 stub, or semantic comparator
-// normalization inside tools/v2-parity.
+// ParityCondition records a single audited conditional pass, confirmed upstream
+// V2 bug, closed-source V2 stub, or semantic comparator normalization inside
+// tools/v2-parity.
 type ParityCondition struct {
 	Domain     string `json:"domain"`
 	Case       string `json:"case"`
@@ -81,7 +80,6 @@ type ParityCondition struct {
 }
 
 var parityConditionCategoryOrder = []string{
-	ConditionCategorySecurityHardening,
 	ConditionCategoryUpstreamV2Bug,
 	ConditionCategoryClosedSourceV2Stub,
 	ConditionCategoryIntentionalCompat,
@@ -101,44 +99,6 @@ func isValidParityConditionCategory(cat string) bool {
 // every non-strict/conditional parity comparison across all live V2-vs-Go suites.
 func documentedParityConditions() []ParityCondition {
 	return []ParityCondition{
-		// ---- SECURITY_HARDENING ----
-		{
-			Domain:     "api_auth",
-			Case:       "GET /api/v1/mfa/status/{username}",
-			Category:   ConditionCategorySecurityHardening,
-			CodeRef:    "diff_api_auth.go:901",
-			V2Behavior: "Public unauthenticated endpoint exposing any user's MFA enrollment status.",
-			GoBehavior: "Requires authenticated self or superuser; rejects anonymous and cross-user requests.",
-			Reason:     "Intentional security hardening preventing unauthenticated username and MFA status enumeration.",
-		},
-		{
-			Domain:     "api_storage",
-			Case:       "storage:security_* (5 traversal & root-delete cases)",
-			Category:   ConditionCategorySecurityHardening,
-			CodeRef:    "diff_api_files.go:1731",
-			V2Behavior: "LocalStorage is unjailed and allows ../ traversal or host filesystem access outside storage root.",
-			GoBehavior: "Jails local storage to configured root and rejects ../ escape or '.' root delete with HTTP 400 success=false.",
-			Reason:     "Intentional path-traversal sandbox hardening; verifies outside sentinel files remain untouched and unleaked.",
-		},
-		{
-			Domain:     "api_site_read",
-			Case:       "site_read:list_sites, rss_sites_filtered, get_site_*",
-			Category:   ConditionCategorySecurityHardening,
-			CodeRef:    "diff_api_dash_site.go:2173",
-			V2Behavior: "Returns plaintext cookie, apikey, and token credentials in site read JSON responses.",
-			GoBehavior: "Redacts cookie, apikey, and token to null while preserving all 21 V2 schemas.Site keys and non-secret values.",
-			Reason:     "Intentional credential-protection hardening so encrypted site secrets are never leaked back over read APIs.",
-		},
-		{
-			Domain:     "api_system_read",
-			Case:       "img:disallowed_*/invalid_*/non_image_*/svg_*, cache_img:disallowed_host_ssrf",
-			Category:   ConditionCategorySecurityHardening,
-			CodeRef:    "diff_api_sys_read.go:1438",
-			V2Behavior: "Returns HTTP 200 with JSON null when image proxy SSRF, scheme, or content-type validation fails.",
-			GoBehavior: "Rejects disallowed hosts, schemes, non-images, and SVG with explicit HTTP 4xx/502 error (and sets X-Content-Type-Options: nosniff on valid images).",
-			Reason:     "Intentional SSRF/XSS hardening with explicit HTTP error signaling; comparator verifies neither side serves image bytes.",
-		},
-
 		// ---- UPSTREAM_V2_BUG ----
 		{
 			Domain:     "api",
@@ -153,7 +113,7 @@ func documentedParityConditions() []ParityCondition {
 			Domain:     "api_storage",
 			Case:       "storage:qrcode_local, storage:check_local",
 			Category:   ConditionCategoryUpstreamV2Bug,
-			CodeRef:    "diff_api_files.go:1464",
+			CodeRef:    "diff_api_files.go:1479",
 			V2Behavior: "app/modules/filemanager/__init__.py:197,217 returns None instead of (None, errmsg), causing storage.py:34,66 unpack TypeError (HTTP 500).",
 			GoBehavior: "Returns HTTP 200 {\"success\":false,\"message\":\"...\"} consistently with /storage/auth_url/local.",
 			Reason:     "Confirmed upstream MoviePilot v2.15.6 None-unpacking bug on unsupported local storage QR/check endpoints.",
@@ -191,7 +151,7 @@ func documentedParityConditions() []ParityCondition {
 			Domain:     "api_site_read",
 			Case:       "site_read:auth_sites, supporting, category_supported, resource_*",
 			Category:   ConditionCategoryClosedSourceV2Stub,
-			CodeRef:    "diff_api_dash_site.go:2360",
+			CodeRef:    "diff_api_dash_site.go:2355",
 			V2Behavior: "probe_api_dash_site.py stubs closed-source SitesHelper (get_authsites/get_indexers/get_indexer) with shared fixture data while running real SiteChain/SiteSpider.",
 			GoBehavior: "Runs Go built-in site catalog and NexusPHPAdapter; verifies every stubbed auth/supporting site matches exact V2 shape.",
 			Reason:     "Upstream V2 closed-source SitesHelper is absent from OSS checkouts; deterministic fixture stubbing enables live SiteChain/SiteSpider comparison.",
@@ -249,7 +209,7 @@ func documentedParityConditions() []ParityCondition {
 			Domain:     "api_transfer",
 			Case:       "transfer:episode_format_recommend_dir",
 			Category:   ConditionCategoryHarnessNormalization,
-			CodeRef:    "diff_api_files.go:1823",
+			CodeRef:    "diff_api_files.go:1820",
 			V2Behavior: "Recommends an episode_format template string containing {ep} placeholder.",
 			GoBehavior: "Recommends an equivalent episode_format template containing {ep} and non-empty sample_file.",
 			Reason:     "Multiple valid episode extraction templates match the same directory; comparator verifies valid {ep} template and sample_file.",

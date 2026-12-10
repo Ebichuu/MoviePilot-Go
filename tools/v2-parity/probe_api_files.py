@@ -129,7 +129,14 @@ def _substitute_root(obj: Any, root_posix: str) -> Any:
 def _normalize_root(obj: Any, root_posix: str) -> Any:
     if isinstance(obj, str):
         norm = obj.replace("\\", "/")
-        return norm.replace(root_posix, "{{ROOT}}")
+        if root_posix:
+            parent_posix = root_posix.rsplit("/", 1)[0] if "/" in root_posix else ""
+            if parent_posix and parent_posix != "/":
+                norm = norm.replace(root_posix + "/..", parent_posix)
+            norm = norm.replace(root_posix, "{{ROOT}}")
+            if parent_posix and parent_posix != "/":
+                norm = norm.replace(parent_posix, "{{PARENT}}")
+        return norm
     if isinstance(obj, list):
         return [_normalize_root(item, root_posix) for item in obj]
     if isinstance(obj, dict):

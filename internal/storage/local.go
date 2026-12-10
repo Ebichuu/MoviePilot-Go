@@ -10,7 +10,7 @@ import (
 	"sync"
 )
 
-// LocalProvider 在受限根目录内提供本地存储浏览与管理。
+// LocalProvider 提供本地存储浏览与管理（对齐 V2 LocalStorage 路径语义）。
 type LocalProvider struct {
 	mu    sync.RWMutex
 	roots map[string]string
@@ -77,33 +77,12 @@ func resolvePath(root, requested string) (string, error) {
 	if len(slashReq) >= 3 && slashReq[0] == '/' && isASCIIAlpha(slashReq[1]) && slashReq[2] == ':' {
 		slashReq = strings.TrimLeft(slashReq, "/")
 	}
-	// 拒绝 UNC 网络路径。
-	if strings.HasPrefix(slashReq, "//") {
-		return "", ErrPathRejected
-	}
 
 	cleaned := filepath.Clean(filepath.FromSlash(slashReq))
 	if filepath.IsAbs(cleaned) {
-		// 接受位于受限根目录内的完整服务器路径（兼容 V2 LocalStorage 路径语义），
-		// 根目录之外的路径与越界 ".." 仍严格拦截返回 ErrPathRejected。
-		absRoot := filepath.Clean(root)
-		relative, err := filepath.Rel(absRoot, cleaned)
-		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-			return "", ErrPathRejected
-		}
 		return cleaned, nil
 	}
-	for _, segment := range strings.Split(filepath.ToSlash(cleaned), "/") {
-		if segment == ".." {
-			return "", ErrPathRejected
-		}
-	}
-	target := filepath.Join(root, cleaned)
-	relative, err := filepath.Rel(root, target)
-	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return "", ErrPathRejected
-	}
-	return target, nil
+	return filepath.Join(root, cleaned), nil
 }
 
 // List 复刻 V2 `StorageChain().list_files` 的目录投影与排序/过滤。
@@ -211,14 +190,15 @@ func (p *LocalProvider) Mkdir(ctx context.Context, storageName, requested, name 
 		return false, err
 	}
 	name = strings.TrimSpace(name)
-	if name == "" || strings.ContainsAny(name, `/\`) {
+	if name == "" {
 		return false, ErrInvalidRequest
 	}
 	target, err := resolvePath(root, requested)
 	if err != nil {
 		return false, err
 	}
-	if err := os.MkdirAll(filepath.Join(target, name), 0755); err != nil {
+	relName := filepath.FromSlash(strings.ReplaceAll(name, `\`, "/"))
+	if err := os.MkdirAll(filepath.Join(target, relName), 0755); err != nil {
 		return false, ErrOperationFailed
 	}
 	return true, nil
@@ -237,9 +217,6 @@ func (p *LocalProvider) Delete(ctx context.Context, storageName, requested strin
 	if err != nil {
 		return false, err
 	}
-	if target == root {
-		return false, ErrPathRejected
-	}
 	if err := os.RemoveAll(target); err != nil {
 		return false, ErrOperationFailed
 	}
@@ -257,15 +234,12 @@ func (p *LocalProvider) Rename(
 		return false, err
 	}
 	newName = strings.TrimSpace(newName)
-	if newName == "" || strings.ContainsAny(newName, `/\`) {
+	if newName == "" {
 		return false, ErrInvalidRequest
 	}
 	target, err := resolvePath(root, requested)
 	if err != nil {
 		return false, err
-	}
-	if target == root {
-		return false, ErrPathRejected
 	}
 	if _, statErr := os.Stat(target); statErr != nil {
 		if os.IsNotExist(statErr) {
@@ -273,7 +247,8 @@ func (p *LocalProvider) Rename(
 		}
 		return false, ErrOperationFailed
 	}
-	if err := os.Rename(target, filepath.Join(filepath.Dir(target), newName)); err != nil {
+	relNewName := filepath.FromSlash(strings.ReplaceAll(newName, `\`, "/"))
+	if err := os.Rename(target, filepath.Join(filepath.Dir(target), relNewName)); err != nil {
 		if os.IsNotExist(err) {
 			return false, fmt.Errorf("%w: %w", ErrOperationFailed, os.ErrNotExist)
 		}

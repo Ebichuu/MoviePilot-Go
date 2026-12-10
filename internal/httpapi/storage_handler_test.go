@@ -137,11 +137,11 @@ func TestStorageListProjectsRealDirectory(t *testing.T) {
 		t.Fatalf("完整路径列出目录应返回 200，实际 %d: %s", recorder.Code, recorder.Body.String())
 	}
 
-	// 越界路径必须被拒成 400，而不是把根目录之外的内容列出来。
+	// 对齐 V2 LocalStorage：允许相对路径 ../（不存在时返回 200 空数组）。
 	recorder = httptest.NewRecorder()
-	deps.storageList(recorder, storageRequest("POST", `{"storage":"local","path":"../etc"}`, ""))
-	if recorder.Code != http.StatusBadRequest {
-		t.Fatalf("越界路径应返回 400，实际 %d", recorder.Code)
+	deps.storageList(recorder, storageRequest("POST", `{"storage":"local","path":"../missing_outside_dir"}`, ""))
+	if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "[]" {
+		t.Fatalf("不存在的相对越界目录应返回 200 空数组，实际 %d %s", recorder.Code, recorder.Body.String())
 	}
 
 	// 未注册的存储名走「未接入」分支：200 + 非成功信封。
@@ -171,11 +171,14 @@ func TestStorageMkdirHandler(t *testing.T) {
 		t.Fatalf("目录未真正创建: %v", err)
 	}
 
-	// 名字里带分隔符一律拒绝。
+	// 对齐 V2 LocalStorage：目录名允许包含相对路径分隔符。
 	recorder = httptest.NewRecorder()
 	deps.storageMkdir(recorder, storageRequest("POST", `{"storage":"local"}`, "name=a/b"))
-	if recorder.Code != http.StatusBadRequest {
-		t.Fatalf("非法目录名应返回 400，实际 %d", recorder.Code)
+	if recorder.Code != http.StatusOK || !decodeBody[Response](t, recorder).Success {
+		t.Fatalf("嵌套目录名应按 V2 行为创建，实际 %d %s", recorder.Code, recorder.Body.String())
+	}
+	if info, err := os.Stat(filepath.Join(root, "a", "b")); err != nil || !info.IsDir() {
+		t.Fatalf("嵌套目录未真正创建: %v", err)
 	}
 }
 
@@ -210,11 +213,11 @@ func TestStorageDeleteAndRenameHandlers(t *testing.T) {
 		t.Fatalf("文件应已被删除: %v", err)
 	}
 
-	// 删除根目录是危险操作，必须 400。
+	// 对齐 V2 LocalStorage：允许删除根目录 "."。
 	recorder = httptest.NewRecorder()
 	deps.storageDelete(recorder, storageRequest("POST", `{"storage":"local","path":"."}`, ""))
-	if recorder.Code != http.StatusBadRequest {
-		t.Fatalf("删除根目录应返回 400，实际 %d", recorder.Code)
+	if recorder.Code != http.StatusOK || !decodeBody[Response](t, recorder).Success {
+		t.Fatalf("删除根目录应按 V2 行为返回 200 success=true，实际 %d %s", recorder.Code, recorder.Body.String())
 	}
 }
 

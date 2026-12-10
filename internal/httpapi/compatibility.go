@@ -28,6 +28,7 @@ type UserConfigStore interface {
 }
 
 func (d Dependencies) registerPublicCompatibility(router chi.Router) {
+	router.Get("/mfa/status/{username}", d.mfaStatus)
 	router.Post("/mfa/passkey/authenticate/start", d.passkeyAuthenticateStart)
 	router.Post("/mfa/passkey/authenticate/finish", d.passkeyAuthenticateFinish)
 	router.With(d.requireFrontendOrBearerToken).Get("/system/global", d.systemGlobal)
@@ -248,7 +249,6 @@ func (d Dependencies) registerProtectedCompatibility(router chi.Router) {
 	router.Post("/mfa/otp/generate", d.mfaOTPGenerate)
 	router.Post("/mfa/otp/verify", d.mfaOTPVerify)
 	router.Post("/mfa/otp/disable", d.mfaOTPDisable)
-	router.Get("/mfa/status/{username}", d.mfaStatus)
 	router.With(d.requireAdmin).Get("/tmdb/cache", d.tmdbCache)
 	router.With(d.requireAdmin).Get("/tmdb/cache/", d.tmdbCache)
 	router.With(d.requireAdmin).Delete("/tmdb/cache", d.tmdbCacheClear)

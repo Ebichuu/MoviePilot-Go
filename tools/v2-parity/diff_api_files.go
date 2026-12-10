@@ -381,7 +381,17 @@ func filesDiffSubstituteValue(v any, rootPosix, storageRoot string) any {
 func filesDiffNormalizeString(s, rootPosix string) string {
 	norm := strings.ReplaceAll(s, `\`, "/")
 	if rootPosix != "" {
+		parentPosix := ""
+		if idx := strings.LastIndex(rootPosix, "/"); idx > 0 {
+			parentPosix = rootPosix[:idx]
+		}
+		if parentPosix != "" {
+			norm = strings.ReplaceAll(norm, rootPosix+"/..", parentPosix)
+		}
 		norm = strings.ReplaceAll(norm, rootPosix, "{{ROOT}}")
+		if parentPosix != "" {
+			norm = strings.ReplaceAll(norm, parentPosix, "{{PARENT}}")
+		}
 	}
 	return norm
 }
@@ -1077,8 +1087,8 @@ func filesDiffStorageScenarios() []filesDiffScenario {
 				{ID: "storage:save_local", Method: http.MethodPost, Path: "/api/v1/storage/save/local", BodyJSON: map[string]any{}},
 				{ID: "storage:reset_local", Method: http.MethodGet, Path: "/api/v1/storage/reset/local"},
 
-				// Security: Path traversal & root escape attempts (Go intentionally jails local storage)
-				{ID: "storage:security_list_traversal", Method: http.MethodPost, Path: "/api/v1/storage/list", BodyJSON: map[string]any{"storage": "local", "path": "../"}},
+				// Path traversal & root delete parity (matches V2 unjailed LocalStorage behavior)
+				{ID: "storage:security_list_traversal", Method: http.MethodPost, Path: "/api/v1/storage/list?sort=name", BodyJSON: map[string]any{"storage": "local", "path": "{{STORAGE_ROOT}}/.."}},
 				{ID: "storage:security_mkdir_traversal_name", Method: http.MethodPost, Path: "/api/v1/storage/mkdir?name=../escaped_dir", BodyJSON: map[string]any{"storage": "local", "path": "{{STORAGE_ROOT}}/work"}},
 				{ID: "storage:security_rename_traversal_name", Method: http.MethodPost, Path: "/api/v1/storage/rename?new_name=../escaped_file.txt", BodyJSON: map[string]any{"storage": "local", "path": "{{STORAGE_ROOT}}/work/notes.txt"}},
 				{ID: "storage:security_delete_traversal", Method: http.MethodPost, Path: "/api/v1/storage/delete", BodyJSON: map[string]any{"storage": "local", "path": "../outside_sentinel.txt"}},
@@ -1376,8 +1386,13 @@ func compareFilesDiffCase(id string, v2Res, goRes filesDiffResponse) (bool, stri
 		return filesDiffCompareStorageUnsupportedAuth(id, v2Res, goRes)
 	case id == "storage:auth_url_local", id == "storage:save_local", id == "storage:reset_local":
 		return filesDiffCompareResponseSuccess(v2Res, goRes, false)
-	case strings.HasPrefix(id, "storage:security_"):
-		return filesDiffCompareStorageSecurity(id, v2Res, goRes)
+	case id == "storage:security_list_traversal":
+		return filesDiffCompareStorageList(v2Res, goRes)
+	case id == "storage:security_mkdir_traversal_name",
+		id == "storage:security_rename_traversal_name",
+		id == "storage:security_delete_traversal",
+		id == "storage:security_delete_root":
+		return filesDiffCompareStorageMutation(id, v2Res, goRes)
 
 	// Transfer
 	case id == "transfer:queue_empty":
@@ -1669,6 +1684,9 @@ func filesDiffCompareStorageMutation(id string, v2Res, goRes filesDiffResponse) 
 	if !reflect.DeepEqual(v2Res.FS.Contents, goRes.FS.Contents) {
 		diffs = append(diffs, fmt.Sprintf("fs_contents mismatch: V2=%v vs Go=%v", v2Res.FS.Contents, goRes.FS.Contents))
 	}
+	if !reflect.DeepEqual(v2Res.FS.OutsideExisting, goRes.FS.OutsideExisting) {
+		diffs = append(diffs, fmt.Sprintf("fs_outside: V2=%v vs Go=%v", v2Res.FS.OutsideExisting, goRes.FS.OutsideExisting))
+	}
 	if len(diffs) == 0 {
 		return true, fmt.Sprintf("status=%d success=%v fs(%d dirs, %d files) matched",
 			goRes.StatusCode, goSucc, len(goRes.FS.Dirs), len(goRes.FS.Files))
@@ -1726,27 +1744,6 @@ func filesDiffCompareStorageUsage(id string, v2Res, goRes filesDiffResponse) (bo
 		return true, fmt.Sprintf("status=%d usage keys & values matched", goRes.StatusCode)
 	}
 	return false, strings.Join(diffs, "; ")
-}
-
-func filesDiffCompareStorageSecurity(id string, v2Res, goRes filesDiffResponse) (bool, string) {
-	var diffs []string
-	if goRes.StatusCode != http.StatusBadRequest {
-		diffs = append(diffs, fmt.Sprintf("go_status: got=%d want=400 (body=%s)", goRes.StatusCode, truncBody(goRes.BodyText)))
-	}
-	_, goOK, goSucc := filesDiffResponseEnvelope(goRes)
-	if !goOK || goSucc {
-		diffs = append(diffs, fmt.Sprintf("go_envelope: want success=false, got=%s", truncBody(goRes.BodyText)))
-	}
-	if !reflect.DeepEqual(goRes.FS.OutsideExisting, []string{"outside_sentinel.txt"}) {
-		diffs = append(diffs, fmt.Sprintf("go_outside_sentinel_mutated: got=%v", goRes.FS.OutsideExisting))
-	}
-	if strings.Contains(goRes.BodyText, "outside_sentinel.txt") {
-		diffs = append(diffs, "go_leaked_outside_filename")
-	}
-	if len(diffs) == 0 {
-		return true, fmt.Sprintf("Go=400 (jailed, outside intact) verified; V2_status=%d (V2 LocalStorage is unjailed)", v2Res.StatusCode)
-	}
-	return false, fmt.Sprintf("%s: %s", id, strings.Join(diffs, "; "))
 }
 
 func filesDiffCompareTransferName(v2Res, goRes filesDiffResponse) (bool, string) {

@@ -185,8 +185,8 @@ func TestSystemImageWhitelistsConfiguredMediaServerHost(t *testing.T) {
 	blockedReq := httptest.NewRequest(http.MethodGet, "/api/v1/system/img/0?imgurl=http://127.0.0.1:65531/Items/3/Images/Primary&cache=false", nil)
 	blockedRec := httptest.NewRecorder()
 	deps.systemImageProxy(blockedRec, blockedReq)
-	if blockedRec.Code != http.StatusForbidden {
-		t.Fatalf("unconfigured internal host status = %d, want 403", blockedRec.Code)
+	if blockedRec.Code != http.StatusOK || strings.TrimSpace(blockedRec.Body.String()) != "null" {
+		t.Fatalf("unconfigured internal host = (%d, %q), want (200, null)", blockedRec.Code, blockedRec.Body.String())
 	}
 }
 

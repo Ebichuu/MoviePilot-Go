@@ -48,6 +48,35 @@ func (s *Store) SiteByID(ctx context.Context, id int) (Site, error) {
 		FROM sites WHERE id=$1`, id))
 }
 
+func (s *Store) ListRuntimeSites(ctx context.Context) ([]Site, error) {
+	rows, err := s.db.Pool.Query(ctx, `
+		SELECT id, name, domain, url, adapter, enabled, config, COALESCE(secrets, '')
+		FROM sites ORDER BY id`)
+	if err != nil {
+		return nil, fmt.Errorf("查询站点: %w", err)
+	}
+	defer rows.Close()
+	sites := make([]Site, 0)
+	for rows.Next() {
+		site, scanErr := s.scanSiteWithSecrets(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		sites = append(sites, site)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历站点: %w", err)
+	}
+	sort.SliceStable(sites, func(i, j int) bool {
+		left, right := sitePriority(sites[i]), sitePriority(sites[j])
+		if left == right {
+			return sites[i].ID < sites[j].ID
+		}
+		return left < right
+	})
+	return sites, nil
+}
+
 func (s *Store) RuntimeSiteByID(ctx context.Context, id int) (Site, error) {
 	return s.siteWithSecrets(ctx, id)
 }
@@ -120,12 +149,16 @@ func (s *Store) DeleteAllSites(ctx context.Context) (int64, error) {
 }
 
 func (s *Store) siteWithSecrets(ctx context.Context, id int) (Site, error) {
+	return s.scanSiteWithSecrets(s.db.Pool.QueryRow(ctx, `
+		SELECT id, name, domain, url, adapter, enabled, config, COALESCE(secrets, '')
+		FROM sites WHERE id=$1`, id))
+}
+
+func (s *Store) scanSiteWithSecrets(row interface{ Scan(...any) error }) (Site, error) {
 	var site Site
 	var rawConfig []byte
 	var encryptedSecrets string
-	err := s.db.Pool.QueryRow(ctx, `
-		SELECT id, name, domain, url, adapter, enabled, config, COALESCE(secrets, '')
-		FROM sites WHERE id=$1`, id).Scan(
+	err := row.Scan(
 		&site.ID, &site.Name, &site.Domain, &site.URL, &site.Adapter, &site.Enabled, &rawConfig, &encryptedSecrets,
 	)
 	if err != nil {

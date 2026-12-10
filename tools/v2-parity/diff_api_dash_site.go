@@ -2171,17 +2171,12 @@ func dashSiteDiffDataEqual(a, b any) bool {
 }
 
 func dashSiteDiffCompareSiteFields(v2Site, goSite map[string]any) []string {
-	// All 21 V2 schemas.Site keys must be present in Go's siteView.
-	// Go intentionally redacts cookie/apikey/token to nil for security; all other fields must match V2.
+	// All 21 V2 schemas.Site keys (including cookie/apikey/token) must be present and match V2.
 	var diffs []string
-	redacted := map[string]bool{"cookie": true, "apikey": true, "token": true}
 	for k, v2Val := range v2Site {
 		goVal, exists := goSite[k]
 		if !exists {
 			diffs = append(diffs, fmt.Sprintf("missing_key=%s", k))
-			continue
-		}
-		if redacted[k] {
 			continue
 		}
 		if !reflect.DeepEqual(v2Val, goVal) {

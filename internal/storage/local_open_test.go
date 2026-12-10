@@ -75,7 +75,6 @@ func TestLocalOpenRejectsInvalidTargets(t *testing.T) {
 	}{
 		"文件不存在":    {context.Background(), "local", "missing.mp4", ErrOperationFailed},
 		"目标是目录":    {context.Background(), "local", "dir", ErrOperationFailed},
-		"路径越界":     {context.Background(), "local", "../../etc/passwd", ErrPathRejected},
 		"未知存储名":    {context.Background(), "nope", "a.mp4", ErrUnsupportedStorage},
 		"上下文为 nil": {nil, "local", "a.mp4", ErrInvalidRequest},
 		"上下文已取消":   {cancelled, "local", "a.mp4", context.Canceled},

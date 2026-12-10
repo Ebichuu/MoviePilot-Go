@@ -119,7 +119,7 @@ func (d Dependencies) serveProxiedImage(w http.ResponseWriter, r *http.Request, 
 	rawURL = rewriteTMDBImageHost(rawURL, d.effectiveTMDBImageDomain(r.Context()))
 	parsed, err := url.Parse(rawURL)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		writeError(w, http.StatusBadRequest, "图片地址不合法")
+		writeJSON(w, http.StatusOK, nil)
 		return
 	}
 
@@ -129,25 +129,26 @@ func (d Dependencies) serveProxiedImage(w http.ResponseWriter, r *http.Request, 
 	useOutboundProxy := !isConfiguredMediaServer && proxyHost != "" && (explicitProxy || shouldProxyMediaImageHost(host)) && !isDomesticDirectImageHost(host)
 
 	// 当走外部代理访问已知公共媒体图床（如 image.tmdb.org）时，交由代理远端解析 DNS，
-	// 避免宿主本地 DNS 污染（返回 127.0.0.1 / 0.0.0.0 / 解析失败）误触发 403；
+	// 避免宿主本地 DNS 污染（返回 127.0.0.1 / 0.0.0.0 / 解析失败）误触发拦截；
 	// 已启用并由管理员显式配置的媒体服务器（如内网 Emby/Jellyfin/Plex）按精确协议与主机端口白名单放行；
 	// 若配置了 SECURITY_IMAGE_DOMAINS，对齐 V2 `SecurityUtils._check_url_allowlist` 执行域名白名单校验；
 	// 其余域名与所有字面量 IP 强制执行公网校验（同时支持 V2 `IMAGE_PROXY_ALLOWED_PRIVATE_RANGES` 私网放行网段）。
+	// 拦截时对齐 V2 `fetch_image` 返回 None 的行为：HTTP 200 + JSON null。
 	if !isConfiguredMediaServer {
 		if allowedDomains := d.allowedImageDomains(); len(allowedDomains) > 0 && !isAllowedImageDomain(parsed, allowedDomains) {
-			writeError(w, http.StatusForbidden, "图片地址不允许访问")
+			writeJSON(w, http.StatusOK, nil)
 			return
 		}
 		if !(useOutboundProxy && isTrustedMediaImageDomain(host)) {
 			if err := ensureAllowedImageHost(host, d.allowedImagePrivateRanges()); err != nil {
-				writeError(w, http.StatusForbidden, "图片地址不允许访问")
+				writeJSON(w, http.StatusOK, nil)
 				return
 			}
 		}
 	}
 
 	if !d.isAllowedImageSuffix(parsed.Path) {
-		writeError(w, http.StatusForbidden, "图片后缀不允许访问")
+		writeJSON(w, http.StatusOK, nil)
 		return
 	}
 
@@ -183,7 +184,7 @@ func (d Dependencies) serveProxiedImage(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "图片下载失败")
+		writeJSON(w, http.StatusOK, nil)
 		return
 	}
 	if useCache {

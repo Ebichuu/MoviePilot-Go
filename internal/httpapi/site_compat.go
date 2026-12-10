@@ -558,7 +558,7 @@ func (d Dependencies) siteByDomain(w http.ResponseWriter, r *http.Request) {
 	if parsed, err := url.Parse(wanted); err == nil && parsed.Hostname() != "" {
 		wanted = strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
 	}
-	sites, err := store.ListSites(r.Context())
+	sites, err := listSitesWithSecrets(r.Context(), store)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "查询站点失败")
 		return
@@ -770,7 +770,7 @@ func (d Dependencies) rssSites(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "站点存储未初始化")
 		return
 	}
-	sites, err := store.ListSites(r.Context())
+	sites, err := listSitesWithSecrets(r.Context(), store)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "查询站点失败")
 		return

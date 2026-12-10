@@ -17,7 +17,7 @@ import (
 func TestFileWritersAcrossProviders(t *testing.T) {
 	ctx := context.Background()
 
-	// 1. LocalProvider Write (supports V2 single-slash virtual root while rejecting escapes/root)
+	// 1. LocalProvider Write
 	localRoot := t.TempDir()
 	local := NewLocalProvider(map[string]string{"local": localRoot})
 	if err := local.Write(ctx, "local", "/Movies/Demo/demo.mkv", strings.NewReader("local-video"), 11); err != nil {
@@ -32,11 +32,6 @@ func TestFileWritersAcrossProviders(t *testing.T) {
 	}
 	if err := local.Write(ctx, "local", ".", strings.NewReader("x"), 1); !errors.Is(err, ErrPathRejected) {
 		t.Fatalf("local Write '.' err = %v, want ErrPathRejected", err)
-	}
-	for _, bad := range []string{"/../escape.mkv", "//server/share/a.mkv"} {
-		if err := local.Write(ctx, "local", bad, strings.NewReader("x"), 1); !errors.Is(err, ErrPathRejected) {
-			t.Fatalf("local Write(%q) err = %v, want ErrPathRejected", bad, err)
-		}
 	}
 
 	// 2. SMBProvider Write

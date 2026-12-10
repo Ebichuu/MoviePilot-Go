@@ -894,40 +894,6 @@ func evaluateAPIAuthDifferential(
 			continue
 		}
 
-		// Documented intentional security hardening in Go:
-		// V2 exposes GET /api/v1/mfa/status/{username} publicly (allowing unauthenticated
-		// username/MFA enumeration). Go intentionally requires authenticated self-or-superuser
-		// (verified in internal/httpapi/webpush_mfa_integration_test.go).
-		if ep.Method == http.MethodGet && ep.NormalizedPath == "/api/v1/mfa/status/{param}" {
-			anonOut := harness.probeWithTarget(ep, authDiffIDAnonymous, "alice", "")
-			invalidOut := harness.probeWithTarget(ep, authDiffIDInvalidToken, "alice", "")
-			crossOut := harness.probeWithTarget(ep, authDiffIDRegularUser, "manager", "")
-			selfOut := harness.probeWithTarget(ep, authDiffIDRegularUser, "alice", "")
-			adminOut := harness.probeWithTarget(ep, authDiffIDSuperuser, "alice", "")
-			var diffs []string
-			if !anonOut.AuthRejected || anonOut.StatusCode != http.StatusUnauthorized {
-				diffs = append(diffs, fmt.Sprintf("anonymous status=%d want=401", anonOut.StatusCode))
-			}
-			if !invalidOut.AuthRejected || invalidOut.StatusCode != http.StatusForbidden {
-				diffs = append(diffs, fmt.Sprintf("invalid_token status=%d want=403", invalidOut.StatusCode))
-			}
-			if !crossOut.AuthRejected || crossOut.StatusCode != http.StatusBadRequest {
-				diffs = append(diffs, fmt.Sprintf("cross-user status=%d want=400", crossOut.StatusCode))
-			}
-			if selfOut.AuthRejected || selfOut.RouteMissing {
-				diffs = append(diffs, fmt.Sprintf("self rejected (status=%d)", selfOut.StatusCode))
-			}
-			if adminOut.AuthRejected || adminOut.RouteMissing {
-				diffs = append(diffs, fmt.Sprintf("superuser rejected (status=%d)", adminOut.StatusCode))
-			}
-			if len(diffs) == 0 {
-				record(item, true, "intentional Go security hardening (stricter than V2 public): requires authenticated self or superuser (401/403/400)")
-			} else {
-				record(item, false, strings.Join(diffs, " | "))
-			}
-			continue
-		}
-
 		expectations, tierErr := authDiffExpectationsForTier(ep.AuthTier)
 		if tierErr != nil {
 			record(item, false, tierErr.Error())

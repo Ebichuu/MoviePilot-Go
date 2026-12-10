@@ -63,13 +63,22 @@ func (d Dependencies) siteStore() SiteStore {
 	return d.Store
 }
 
+func listSitesWithSecrets(ctx context.Context, store SiteStore) ([]database.Site, error) {
+	if runtimeLister, ok := store.(interface {
+		ListRuntimeSites(context.Context) ([]database.Site, error)
+	}); ok {
+		return runtimeLister.ListRuntimeSites(ctx)
+	}
+	return store.ListSites(ctx)
+}
+
 func (d Dependencies) listSites(w http.ResponseWriter, r *http.Request) {
 	store := d.siteStore()
 	if store == nil {
 		writeError(w, http.StatusServiceUnavailable, "站点存储未初始化")
 		return
 	}
-	sites, err := store.ListSites(r.Context())
+	sites, err := listSitesWithSecrets(r.Context(), store)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "查询站点失败")
 		return
@@ -92,7 +101,7 @@ func (d Dependencies) getSite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "站点 ID 无效")
 		return
 	}
-	site, err := store.SiteByID(r.Context(), id)
+	site, err := store.RuntimeSiteByID(r.Context(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "站点不存在")
 		return
@@ -397,6 +406,12 @@ func siteView(site database.Site) map[string]any {
 			ua = legacyUA
 		}
 	}
+	apiKey := configOrNil(site.Config, "apikey")
+	if apiKeyStr, ok := apiKey.(string); !ok || strings.TrimSpace(apiKeyStr) == "" {
+		if legacyAPIKey := configString(site.Config, "api_key"); legacyAPIKey != "" {
+			apiKey = legacyAPIKey
+		}
+	}
 	pri := configInt(site.Config, "pri", 1)
 	if pri <= 0 {
 		pri = 1
@@ -405,7 +420,8 @@ func siteView(site database.Site) map[string]any {
 		"id": site.ID, "name": site.Name, "url": site.URL, "domain": domain,
 		"adapter": site.Adapter, "parser": site.Adapter, "enabled": site.Enabled, "is_active": site.Enabled,
 		"pri": pri, "rss": configOrNil(site.Config, "rss"),
-		"cookie": nil, "ua": ua, "apikey": nil, "token": nil,
+		"cookie": configOrNil(site.Config, "cookie"), "ua": ua,
+		"apikey": apiKey, "token": configOrNil(site.Config, "token"),
 		"proxy": configInt(site.Config, "proxy", 0), "filter": configOrNil(site.Config, "filter"),
 		"render": configInt(site.Config, "render", 0), "public": configInt(site.Config, "public", 0),
 		"note": configOrNil(site.Config, "note"), "timeout": configInt(site.Config, "timeout", 15),

@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-// 本地存储的全部安全性都压在这一个函数上：任何能逃出根目录的路径都必须被拒。
-func TestResolvePathRejectsEscapes(t *testing.T) {
+// resolvePath 对齐 V2 LocalStorage 路径语义：不做根目录沙箱拦截。
+func TestResolvePathMatchesV2Semantics(t *testing.T) {
 	root := filepath.FromSlash("/srv/media")
 
 	if got, err := resolvePath(root, ""); err != nil || got != root {
@@ -23,36 +23,28 @@ func TestResolvePathRejectsEscapes(t *testing.T) {
 		t.Fatalf("相对路径应落在根目录下: %q %v", got, err)
 	}
 	if got, err := resolvePath(root, "./电影/../音乐"); err != nil || got != filepath.Join(root, "音乐") {
-		t.Fatalf("合法的 . / .. 组合应被清理而非拒绝: %q %v", got, err)
+		t.Fatalf("合法的 . / .. 组合应被清理: %q %v", got, err)
 	}
-
-	escapes := []string{"..", "../etc", "电影/../../etc", "电影/..", "./../x"}
-	for _, requested := range escapes {
-		// 「电影/..」会被清理成 "."，等同于根目录，属于合法；其余必须拒绝。
-		cleaned := filepath.Clean(filepath.FromSlash(requested))
-		if cleaned == "." {
-			continue
-		}
-		if _, err := resolvePath(root, requested); !errors.Is(err, ErrPathRejected) {
-			t.Fatalf("%q 应被判为越界，实际 err=%v", requested, err)
-		}
+	if got, err := resolvePath(root, "../outside"); err != nil || got != filepath.Join(root, "..", "outside") {
+		t.Fatalf("../ 路径应按相对路径解析: %q %v", got, err)
 	}
 
 	absRoot := t.TempDir()
 	if got, err := resolvePath(absRoot, filepath.Join(absRoot, "电影", "2026")); err != nil || got != filepath.Join(absRoot, "电影", "2026") {
 		t.Fatalf("根目录内的完整路径应被允许: %q %v", got, err)
 	}
-	if _, err := resolvePath(absRoot, filepath.Join(absRoot, "..", "outside")); !errors.Is(err, ErrPathRejected) {
-		t.Fatalf("越出根目录的完整路径应被拒绝，实际 err=%v", err)
+	outsideAbs := filepath.Join(absRoot, "..", "outside")
+	if got, err := resolvePath(absRoot, outsideAbs); err != nil || got != filepath.Clean(outsideAbs) {
+		t.Fatalf("根目录外的完整路径应按原样解析: %q %v", got, err)
 	}
 
-	absolute := []string{"/etc/passwd"}
 	if runtime.GOOS == "windows" {
-		absolute = []string{`C:\Windows\win.ini`, `\\server\share`}
-	}
-	for _, requested := range absolute {
-		if _, err := resolvePath(root, requested); !errors.Is(err, ErrPathRejected) {
-			t.Fatalf("绝对路径 %q 必须拒绝，实际 err=%v", requested, err)
+		if got, err := resolvePath(root, "/C:/Windows/win.ini"); err != nil || got != filepath.Clean(`C:\Windows\win.ini`) {
+			t.Fatalf("Windows /C:/ 前缀路径解析错误: %q %v", got, err)
+		}
+	} else {
+		if got, err := resolvePath(root, "/etc/passwd"); err != nil || got != "/etc/passwd" {
+			t.Fatalf("绝对路径解析错误: %q %v", got, err)
 		}
 	}
 }
@@ -221,16 +213,17 @@ func TestLocalProviderListInputValidation(t *testing.T) {
 	if _, err := provider.List(cancelled, "local", "", "", ""); err == nil {
 		t.Fatal("已取消的 context 应返回错误")
 	}
-	if _, err := provider.List(context.Background(), "local", "../etc", "", ""); !errors.Is(err, ErrPathRejected) {
-		t.Fatalf("越界路径应返回 ErrPathRejected，实际 %v", err)
-	}
 	if _, err := provider.List(context.Background(), "local", "不存在", "", ""); !errors.Is(err, ErrOperationFailed) {
 		t.Fatalf("不存在的目录应返回 ErrOperationFailed，实际 %v", err)
 	}
 }
 
 func TestLocalProviderMkdir(t *testing.T) {
-	root := t.TempDir()
+	parent := t.TempDir()
+	root := filepath.Join(parent, "root")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatalf("准备根目录失败: %v", err)
+	}
 	provider := NewLocalProvider(map[string]string{"local": root})
 
 	ok, err := provider.Mkdir(context.Background(), "local", "a", "b")
@@ -241,21 +234,30 @@ func TestLocalProviderMkdir(t *testing.T) {
 		t.Fatalf("目录未创建: %v", err)
 	}
 
-	for _, name := range []string{"", "   ", "a/b", `a\b`} {
+	for _, name := range []string{"", "   "} {
 		if ok, err := provider.Mkdir(context.Background(), "local", "", name); !errors.Is(err, ErrInvalidRequest) || ok {
-			t.Fatalf("非法目录名 %q 应被拒: %v %v", name, ok, err)
+			t.Fatalf("空目录名 %q 应被拒: %v %v", name, ok, err)
 		}
 	}
-	if _, err := provider.Mkdir(context.Background(), "local", "../out", "b"); !errors.Is(err, ErrPathRejected) {
-		t.Fatalf("越界父路径应被拒，实际 %v", err)
+	// 对齐 V2 LocalStorage：允许在目录名或父路径中使用相对段（.. / 子路径）。
+	if ok, err := provider.Mkdir(context.Background(), "local", "a", "../sibling"); err != nil || !ok {
+		t.Fatalf("相对目录名应按 V2 行为创建: %v %v", ok, err)
+	}
+	if info, err := os.Stat(filepath.Join(root, "sibling")); err != nil || !info.IsDir() {
+		t.Fatalf("相对目录未创建: %v", err)
 	}
 }
 
 func TestLocalProviderDelete(t *testing.T) {
-	root := t.TempDir()
+	parent := t.TempDir()
+	root := filepath.Join(parent, "root")
 	target := filepath.Join(root, "a", "b")
 	if err := os.MkdirAll(target, 0o755); err != nil {
 		t.Fatalf("准备目录失败: %v", err)
+	}
+	outside := filepath.Join(parent, "outside.txt")
+	if err := os.WriteFile(outside, []byte("x"), 0o644); err != nil {
+		t.Fatalf("准备外部文件失败: %v", err)
 	}
 	provider := NewLocalProvider(map[string]string{"local": root})
 
@@ -270,40 +272,53 @@ func TestLocalProviderDelete(t *testing.T) {
 	if ok, err := provider.Delete(context.Background(), "local", ""); !errors.Is(err, ErrInvalidRequest) || ok {
 		t.Fatalf("空路径应被拒: %v %v", ok, err)
 	}
-	// 删除根目录是明确禁止的操作，必须拒绝而不是把整个存储清空。
-	if ok, err := provider.Delete(context.Background(), "local", "."); !errors.Is(err, ErrPathRejected) || ok {
-		t.Fatalf("删除根目录应被拒: %v %v", ok, err)
-	}
-	if ok, err := provider.Delete(context.Background(), "local", "../x"); !errors.Is(err, ErrPathRejected) || ok {
-		t.Fatalf("越界路径应被拒: %v %v", ok, err)
-	}
 	if ok, err := provider.Delete(context.Background(), "missing", "a"); !errors.Is(err, ErrUnsupportedStorage) || ok {
 		t.Fatalf("未注册存储应被拒: %v %v", ok, err)
+	}
+	// 对齐 V2 LocalStorage：允许相对路径 ../ 与根目录 . 删除。
+	if ok, err := provider.Delete(context.Background(), "local", "../outside.txt"); err != nil || !ok {
+		t.Fatalf("../ 删除应按 V2 行为成功: %v %v", ok, err)
+	}
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Fatalf("外部文件应已被删除: %v", err)
+	}
+	if ok, err := provider.Delete(context.Background(), "local", "."); err != nil || !ok {
+		t.Fatalf("删除根目录应按 V2 行为成功: %v %v", ok, err)
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("根目录应已被删除: %v", err)
 	}
 }
 
 func TestLocalProviderRename(t *testing.T) {
-	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("x"), 0o644); err != nil {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "root")
+	work := filepath.Join(root, "work")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatalf("准备目录失败: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "a.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatalf("准备文件失败: %v", err)
 	}
 	provider := NewLocalProvider(map[string]string{"local": root})
 
-	ok, err := provider.Rename(context.Background(), "local", "a.txt", "b.txt", false)
+	ok, err := provider.Rename(context.Background(), "local", "work/a.txt", "b.txt", false)
 	if err != nil || !ok {
 		t.Fatalf("重命名失败: %v %v", ok, err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "b.txt")); err != nil {
+	if _, err := os.Stat(filepath.Join(work, "b.txt")); err != nil {
 		t.Fatalf("新名字应存在: %v", err)
 	}
 
-	for _, name := range []string{"", "x/y", `x\y`} {
-		if ok, err := provider.Rename(context.Background(), "local", "b.txt", name, false); !errors.Is(err, ErrInvalidRequest) || ok {
-			t.Fatalf("非法新名 %q 应被拒: %v %v", name, ok, err)
-		}
+	if ok, err := provider.Rename(context.Background(), "local", "work/b.txt", "", false); !errors.Is(err, ErrInvalidRequest) || ok {
+		t.Fatalf("空新名应被拒: %v %v", ok, err)
 	}
-	if ok, err := provider.Rename(context.Background(), "local", ".", "x", false); !errors.Is(err, ErrPathRejected) || ok {
-		t.Fatalf("重命名根目录应被拒: %v %v", ok, err)
+	// 对齐 V2 LocalStorage：允许在 new_name 中使用 ../ 跨目录重命名。
+	if ok, err := provider.Rename(context.Background(), "local", "work/b.txt", "../moved.txt", false); err != nil || !ok {
+		t.Fatalf("相对新名重命名应按 V2 行为成功: %v %v", ok, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "moved.txt")); err != nil {
+		t.Fatalf("移动后的文件应存在: %v", err)
 	}
 }
 

@@ -67,9 +67,9 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
 
 ## V2 对齐进度（双边实测覆盖清单）
 
-> **对齐判定规则**：只有经过上游 Python V2（`v2.15.6`）与 Go 后端**双边实测**且 **100% 通过**的模块才标记为 `ALIGNED`（已对齐）；静态清单检查与 Go 单侧行为测试仅作为覆盖清单，统一标记为 `UNVERIFIED_INVENTORY`，**不计入已对齐**。凡对比器存在安全加固、上游 V2 缺陷、闭源替身、有意兼容差异或字段归一化的域，均在 `条件/说明` 列与下方清单中显式标注（并在 `go run ./tools/v2-parity` 报告与单元测试中强制校验）。
+> **对齐判定规则**：只有经过上游 Python V2（`v2.15.6`）与 Go 后端**双边实测**且 **100% 通过**的模块才标记为 `ALIGNED`（已对齐）；静态清单检查与 Go 单侧行为测试仅作为覆盖清单，统一标记为 `UNVERIFIED_INVENTORY`，**不计入已对齐**。凡对比器存在上游 V2 缺陷、闭源替身、有意兼容差异或字段归一化的域，均在 `条件/说明` 列与下方清单中显式标注（并在 `go run ./tools/v2-parity` 报告与单元测试中强制校验）。
 
-当前实测汇总（`go run ./tools/v2-parity -v2-root <moviepilot_v2> -require-v2`）：**30/30** 个双边实测域全部 `ALIGNED`（**1,282/1,282** 用例通过，0 未记录偏差；其中 **18** 个域为 `0` 条件严格一致，**12** 个域含共 **17** 项显式登记的条件放行，详见下方清单）；另有 16 个静态/Go 单侧检查域（`273/273`）保持 `UNVERIFIED_INVENTORY`。
+当前实测汇总（`go run ./tools/v2-parity -v2-root <moviepilot_v2> -require-v2`）：**30/30** 个双边实测域全部 `ALIGNED`（**1,282/1,282** 用例通过，0 未记录偏差；其中 **20** 个域为 `0` 条件严格一致，**10** 个域含共 **13** 项显式登记的条件放行，详见下方清单）；另有 16 个静态/Go 单侧检查域（`273/273`）保持 `UNVERIFIED_INVENTORY`。
 
 | 域 / 模块 | 分级 | 状态 | 双边实测用例 | 条件/说明 | 覆盖范围 |
 | --- | --- | --- | --- | --- | --- |
@@ -78,9 +78,9 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
 | `subscription` | 核心引擎 | `ALIGNED` | `56/56` | `0`（严格一致） | 订阅匹配、季集过滤、洗版优先级梯度、订阅状态流转 |
 | `search` | 核心引擎 | `ALIGNED` | `28/28` | `0`（严格一致） | 种子标题解析、搜索结果过滤、去重与排序 |
 | `api` | 核心 API | `ALIGNED` | `26/26` | `2 项条件` | 基础 HTTP API 只读与响应契约 |
-| `api_auth` | 全量鉴权 | `ALIGNED` | `312/312` | `1 项条件` | 全量在范围内 V2 HTTP 接口（312/312）鉴权分层与防水平越权（含 `/api/v2` 镜像） |
+| `api_auth` | 全量鉴权 | `ALIGNED` | `312/312` | `0`（严格一致） | 全量在范围内 V2 HTTP 接口（312/312）鉴权分层与防水平越权（含 `/api/v2` 镜像） |
 | `api_history` | Priority-1 | `ALIGNED` | `25/25` | `0`（严格一致） | 整理历史与下载历史查询、删除及关联文件/记录副作用 |
-| `api_storage` | Priority-1 | `ALIGNED` | `31/31` | `2 项条件` | 本地存储浏览、建目录、重命名、删除、上传/下载与路径穿越防护 |
+| `api_storage` | Priority-1 | `ALIGNED` | `31/31` | `1 项条件` | 本地存储浏览、建目录、重命名、删除、上传/下载（与 V2 `LocalStorage` 路径行为一致） |
 | `api_transfer` | Priority-1 | `ALIGNED` | `26/26` | `1 项条件` | 手动整理（`move`/`copy`/`link`/`softlink`）、命名预览与整理队列状态 |
 | `api_download` | Priority-1 | `ALIGNED` | `21/21` | `0`（严格一致） | 下载器任务查询、开始/暂停/删除（含 `delete_files` 联动）与状态对账 |
 | `api_system_write` | Priority-1 | `ALIGNED` | `29/29` | `0`（严格一致） | `/system/env` 持久化、系统设置写入、定时任务触发与重启/升级接口 |
@@ -93,11 +93,11 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
 | `api_message_webhook` | Priority-2 | `ALIGNED` | `32/32` | `0`（严格一致） | Web/Telegram 消息收发、通知设置与历史、WebPush 订阅/410 清理及 Emby/Jellyfin/Plex Webhook |
 | `api_mediaserver` | Priority-2 | `ALIGNED` | `28/28` | `1 项条件` | 媒体服务器列表/媒体库、最近入库、继续观看、入库确认、播放链接与条目同步接口 |
 | `api_dashboard` | Priority-2 | `ALIGNED` | `24/24` | `0`（严格一致） | 仪表板统计、资源占用（CPU/内存/网络/存储）、下载器概况、日程进度与整理趋势（含 `2` 令牌接口） |
-| `api_site_read` | Priority-2 | `ALIGNED` | `31/31` | `2 项条件` | 站点列表/详情/图标/统计/用户数据、站点分类/资源浏览、认证与支持列表只读接口 |
+| `api_site_read` | Priority-2 | `ALIGNED` | `31/31` | `1 项条件` | 站点列表/详情/图标/统计/用户数据、站点分类/资源浏览、认证与支持列表只读接口 |
 | `api_recommend_discover` | Priority-3 | `ALIGNED` | `40/40` | `0`（严格一致） | `/recommend/*`、`/discover/*`、`/anilist/*`（28 个推荐/探索/AniList 展示接口，基于本地伪造 TMDB/豆瓣/Bangumi/AniList 服务双边实测） |
 | `api_torrent_cache` | Priority-3 | `ALIGNED` | `12/12` | `0`（严格一致） | `/torrent/*` 种子缓存查询、重识别、刷新与清理接口 |
 | `api_plugin` | Priority-3 | `ALIGNED` | `38/38` | `0`（严格一致） | Go 原生 `/plugin/*`（22 个在范围内插件列表/配置/数据/表单/页面/远程组件/图标/状态接口） |
-| `api_system_read` | Priority-3 | `ALIGNED` | `70/70` | `1 项条件` | 剩余 `/system/*` 只读、诊断、网络测试、图片代理（含 ETag/SSRF 防护）、日志下载与实时日志/进度 SSE 接口 |
+| `api_system_read` | Priority-3 | `ALIGNED` | `70/70` | `0`（严格一致） | 剩余 `/system/*` 只读、诊断、网络测试、图片代理（含 ETag/SSRF 防护）、日志下载与实时日志/进度 SSE 接口 |
 | `bg_download_transfer` | Background | `ALIGNED` | `22/22` | `0`（严格一致） | 生产运行时 `downloadflow`/`organizationflow`（qBittorrent + Transmission）下载完成扫描、标签流转、自动入库文件树与整理历史落库闭环 |
 | `bg_subscribe_refresh_rss` | Background | `ALIGNED` | `13/13` | `1 项条件` | 生产运行时 `subscriptionflow.RSSHandler` + `downloadflow` 订阅 RSS 轮询、自动匹配、洗版梯度升级、下载提交与状态收敛闭环 |
 | `bg_delete_linkage` | Background | `ALIGNED` | `18/18` | `0`（严格一致） | `app.go` 生产装配 `DownloadDeleteLinkage`（qBittorrent + Transmission）整理历史删除 → 源文件/下载任务联动清理（含 `move` 模式删种判定与下载中删除联动） |
@@ -110,36 +110,27 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
 
 ### 带条件一致 / 放行差异清单
 
-下表与 [`tools/v2-parity/coverage.go`](tools/v2-parity/coverage.go) 中的 `documentedParityConditions()` 一一对应，并由 `TestDocumentedParityConditions` 持续校验每条记录的域、分类与源码行号引用（共 **17** 项）：
+下表与 [`tools/v2-parity/coverage.go`](tools/v2-parity/coverage.go) 中的 `documentedParityConditions()` 一一对应，并由 `TestDocumentedParityConditions` 持续校验每条记录的域、分类与源码行号引用（共 **13** 项）：
 
-#### 1. 安全加固（`SECURITY_HARDENING`，4 项）
-
-| 域 | 用例 | 源码位置 | V2 行为 | Go 行为 | 原因 |
-| --- | --- | --- | --- | --- | --- |
-| `api_auth` | `GET /api/v1/mfa/status/{username}` | `diff_api_auth.go:901` | 公开无鉴权接口，可查询任意用户 MFA 状态 | 仅允许本人或超级管理员访问，拒绝匿名与跨用户查询 | 防止未认证的用户名与 MFA 开启状态枚举 |
-| `api_storage` | `storage:security_*`（5 项路径穿越与根目录删除） | `diff_api_files.go:1731` | `LocalStorage` 无根目录沙箱限制，允许 `../` 越界访问 | 严格锁定配置根目录，拒绝 `../` 越界及 `.` 根目录删除（HTTP 400 `success=false`） | 本地存储沙箱路径穿越防护，校验目录外哨兵文件不被泄露或篡改 |
-| `api_site_read` | `site_read:list_sites, rss_sites_filtered, get_site_*` | `diff_api_dash_site.go:2173` | 站点只读接口明文返回 `cookie`、`apikey`、`token` | 保留全部 21 个 V2 `schemas.Site` 键与非敏感值，敏感凭据脱敏为 `null` | 防止已加密落库的站点凭据经只读 API 回泄 |
-| `api_system_read` | `img:disallowed_*/invalid_*/non_image_*/svg_*`, `cache_img:disallowed_host_ssrf` | `diff_api_sys_read.go:1438` | SSRF / 非法协议 / 非图片 / SVG 校验失败时返回 HTTP 200 `null` | 显式返回 HTTP 4xx/502 错误，合法图片附带 `X-Content-Type-Options: nosniff` | SSRF/XSS 防护与明确错误语义；双边均确保不返回图片字节 |
-
-#### 2. 上游 V2 缺陷（`UPSTREAM_V2_BUG`，3 项）
+#### 1. 上游 V2 缺陷（`UPSTREAM_V2_BUG`，3 项）
 
 | 域 | 用例 | 源码位置 | V2 行为 | Go 行为 | 原因 |
 | --- | --- | --- | --- | --- | --- |
 | `api` | `cookiecloud:get_missing_uuid` | `diff_api.go:610` | `app/api/servcookie.py:107` 调用 `anyio.Path.exists()` 缺少 `await`，触发 `FileNotFoundError`（HTTP 500） | 返回 HTTP 404 `{"success":false,"message":"Item not found","data":null}` | 已确认的上游 `v2.15.6` 漏 `await` 缺陷；Go 按原版 108 行意图返回 404 |
-| `api_storage` | `storage:qrcode_local`, `storage:check_local` | `diff_api_files.go:1464` | `filemanager/__init__.py:197,217` 返回 `None` 导致 `storage.py:34,66` 解包崩溃（HTTP 500） | 返回 HTTP 200 `{"success":false,"message":"..."}`，与 `/storage/auth_url/local` 一致 | 已确认的上游 `v2.15.6` `None` 解包缺陷 |
+| `api_storage` | `storage:qrcode_local`, `storage:check_local` | `diff_api_files.go:1479` | `filemanager/__init__.py:197,217` 返回 `None` 导致 `storage.py:34,66` 解包崩溃（HTTP 500） | 返回 HTTP 200 `{"success":false,"message":"..."}`，与 `/storage/auth_url/local` 一致 | 已确认的上游 `v2.15.6` `None` 解包缺陷 |
 | `api_mediaserver` | `mediaserver:exists_local_tv_season_hit` | `diff_api_msg_ms.go:2350` | `app/db/mediaserver_oper.py:126` 用 `int` 季号查 JSON 字符串键 `seasoninfo`，误判 `success=false` | 统一键类型命中季信息，返回 `success=true` 及 `data.item.id="emby-series-1"` | 已确认的上游 `v2.15.6` JSON 键 `int` vs `str` 缺陷 |
 
-#### 3. 原版闭源模块替身（`CLOSED_SOURCE_V2_STUB`，5 项）
+#### 2. 原版闭源模块替身（`CLOSED_SOURCE_V2_STUB`，5 项）
 
 | 域 | 用例 | 源码位置 | V2 行为 | Go 行为 | 原因 |
 | --- | --- | --- | --- | --- | --- |
 | `api_site_write` | `site_write:*`（CookieCloud 同步与认证站点表） | `diff_api_ops.go:1565` | `probe_api_ops.py` 仅对闭源 `SitesHelper` 注入确定性夹具索引表，实际执行开源 `site.py` 与 `CookieCloudChain` | 真实站点写接口与 CookieCloud 同步对接同一夹具索引与本地伪造服务 | 上游开源仓不含闭源 `app.helper.sites` |
 | `api_search` | `search:title_*`, `search:media_*` | `diff_api_search_media.go:1412` | `probe_api_search_media.py` 注入确定性 `SitesHelper` 夹具指向本地伪造 NexusPHP 服务 | 通过本地测试适配器访问同一 `127.0.0.1` 伪造 NexusPHP 响应 | 上游 `SitesHelper` 闭源且 Go 生产索引器拦截私网回环，双边解析完全一致的 HTML |
-| `api_site_read` | `site_read:auth_sites, supporting, category_supported, resource_*` | `diff_api_dash_site.go:2360` | `probe_api_dash_site.py` 注入确定性 `SitesHelper` 夹具，真实执行开源 `SiteChain`/`SiteSpider` | 真实 Go 内置站点目录与 `NexusPHPAdapter` 解析同一响应 | 上游 `SitesHelper` 闭源；夹具仅提供站点元数据 |
+| `api_site_read` | `site_read:auth_sites, supporting, category_supported, resource_*` | `diff_api_dash_site.go:2355` | `probe_api_dash_site.py` 注入确定性 `SitesHelper` 夹具，真实执行开源 `SiteChain`/`SiteSpider` | 真实 Go 内置站点目录与 `NexusPHPAdapter` 解析同一响应 | 上游 `SitesHelper` 闭源；夹具仅提供站点元数据 |
 | `bg_subscribe_refresh_rss` | `bg_subscribe_refresh_rss`（V2 RSS 站点索引） | `diff_bg_sub_rss.go:1931` | `probe_bg_pipelines.py` 为闭源 `SitesHelper` 提供夹具元数据，真实执行 `SubscribeChain.refresh` | 真实生产 `subscriptionflow.NewRSSHandler` + `downloadflow.Handler` 对接同一伪造 RSS 与 qBittorrent | 闭源 `SitesHelper` 仅提供站点元数据，RSS 解析/洗版/下载提交严格双边一致 |
 | `bg_site_sync` | `harness:live_nexusphp_traffic` | `diff_bg_sync.go:1728` | `probe_bg_sync.py` 注入 `SitesHelper` 夹具，真实执行 `SiteChain.test` 与 `NexusPhpSiteUserInfo` 解析 | 真实 Go `site_signin` 与 NexusPHP 用户数据解析器访问同一伪造站 | 闭源 `SitesHelper` 缺席开源仓；实现双边真实 HTML 解析与通知比对 |
 
-#### 4. 已知有意兼容差异（`INTENTIONAL_COMPAT_DIFF`，3 项——仅 AI 裁剪边界 2 类接口）
+#### 3. 已知有意兼容差异（`INTENTIONAL_COMPAT_DIFF`，3 项——仅 AI 裁剪边界 2 类接口）
 
 | 域 | 用例 | 源码位置 | V2 行为 | Go 行为 | 原因 |
 | --- | --- | --- | --- | --- | --- |
@@ -147,11 +138,11 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
 | `api_workflow` | `wf:event_types` | `diff_api_sub_wf.go:3711` | 包含 AI 事件（`agent.*`） | 不包含 `agent.*`，其余事件完全一致 | Go 设计裁剪边界不含 AI/Agent |
 | `api_search` | `search:recommend_disabled` | `diff_api_search_media.go:2106` | `/search/recommend` 为 AI Agent 推荐接口（未启用时关闭） | 按设计返回 HTTP 200 `Response{success:false}` | AI/Agent 能力不纳入 Go 范围 |
 
-#### 5. 测试夹具与字段归一化（`HARNESS_NORMALIZATION`，2 项）
+#### 4. 测试夹具与字段归一化（`HARNESS_NORMALIZATION`，2 项）
 
 | 域 | 用例 | 源码位置 | V2 行为 | Go 行为 | 原因 |
 | --- | --- | --- | --- | --- | --- |
-| `api_transfer` | `transfer:episode_format_recommend_dir` | `diff_api_files.go:1823` | 推荐含 `{ep}` 占位符的集数提取模板 | 校验返回包含 `{ep}` 的等效模板与非空 `sample_file` | 同一目录存在多种合法集数提取模板表达 |
+| `api_transfer` | `transfer:episode_format_recommend_dir` | `diff_api_files.go:1820` | 推荐含 `{ep}` 占位符的集数提取模板 | 校验返回包含 `{ep}` 的等效模板与非空 `sample_file` | 同一目录存在多种合法集数提取模板表达 |
 | `api_search` | `search:title_hit, media_tmdb_hit, last_*` | `diff_api_search_media.go:1922` | 返回完整 `Context` 字典（`meta_info`、`torrent_info`、`media_info`）；`/search/title` 与 `/search/media/{id}` 的 `MetaBase.to_dict()` 含 `_` 前缀 Python 内部字段 | `/search/last` 对 `meta_info` 执行全 34 键严格比对，其余搜索接口校验 34 键公开 `MetaInfo` 与核心 `torrent_info` / 10 项 `media_info` 字段 | 搜索结果聚焦核心契约；完整 58/68 键 `MediaInfo` 在 `api_media` 与 `api_recommend_discover` 严格校验 |
 
 ## 快速开始
@@ -243,6 +234,15 @@ moviepilot-go migrate-v2 --db /path/to/moviepilot.db             # 写库前自�
 - `POST /api/v1/login/access-token` 内置防爆破保护：同用户名连续失败 5 次触发指数退避锁定（1 分钟起，上限 15 分钟），同来源 IP 10 分钟内失败 20 次同样锁定，成功登录清零；被锁返回 `429` 与 `Retry-After`。
 - `X-Forwarded-For` 仅在直连对端为回环/内网地址时采信。
 - 支持 TOTP MFA 两步验证与 Passkey / WebAuthn 无密码登录。
+
+## 第二阶段待办
+
+第一阶段以与原版 MoviePilot V2 `v2.15.6`（及官方前端 `v2.15.6`）行为完全一致为原则，以下 4 项安全加固统一延期至第二阶段与前端改动协同落地：
+
+1. **站点只读接口凭据脱敏**：当前站点列表/详情接口（`GET /api/v1/site/`、`GET /api/v1/site/{siteid}` 等）按 V2 原版明文返回 `cookie`、`apikey`、`token`，以兼容原版前端的站点备份导出与站点编辑表单（存储层 `sites.secrets` 仍维持加密落库，保存时 `null` 保留原值）。第二阶段连同前端改造为默认脱敏显示、按需显式查看或加密导出。
+2. **`GET /api/v1/mfa/status/{username}` 鉴权收敛**：当前按 V2 原版保持公开免登录访问。第二阶段结合登录流程改造，收敛为仅允许本人或超级管理员查询（或由登录步骤内部协商），避免未认证的用户名与 MFA 状态枚举。
+3. **本地存储根目录沙箱与根目录删除防护**：当前按 V2 `LocalStorage` 行为不限制 `../` 越出根目录及 `.` 根目录删除。第二阶段在明确可配置根目录白名单与前端交互提示后，统一重新启用路径沙箱校验并禁止删除根目录。
+4. **图片代理拦截响应状态码显式化**：当前保留与 V2 一致的域名白名单、私网/SSRF 与图片内容校验，拦截或失败时按 V2 返回 HTTP `200` + `null`（合法图片与 V2 一致返回 `X-Content-Type-Options: nosniff`）。第二阶段连同前端图片占位/错误处理改为返回显式 HTTP `4xx`/`502` 错误语义。
 
 ## 版本注入
 

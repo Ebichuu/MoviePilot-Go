@@ -1416,8 +1416,10 @@ func sysReadDiffComparePNG(v2Res, goRes sysReadDiffProbeResponse, wantPNG []byte
 	if v2Res.Headers["etag"] == "" || goRes.Headers["etag"] == "" {
 		diffs = append(diffs, fmt.Sprintf("etag: V2=%q Go=%q", v2Res.Headers["etag"], goRes.Headers["etag"]))
 	}
-	if strings.ToLower(goRes.Headers["x-content-type-options"]) != "nosniff" {
-		diffs = append(diffs, fmt.Sprintf("go X-Content-Type-Options=%q want=nosniff", goRes.Headers["x-content-type-options"]))
+	if strings.ToLower(v2Res.Headers["x-content-type-options"]) != "nosniff" ||
+		strings.ToLower(goRes.Headers["x-content-type-options"]) != "nosniff" {
+		diffs = append(diffs, fmt.Sprintf("X-Content-Type-Options: V2=%q Go=%q want=nosniff",
+			v2Res.Headers["x-content-type-options"], goRes.Headers["x-content-type-options"]))
 	}
 	if len(diffs) == 0 {
 		return true, fmt.Sprintf("status=200 image/png %d bytes exact match + ETag + nosniff", len(goRaw))
@@ -1436,17 +1438,27 @@ func sysReadDiffCompare304(v2Res, goRes sysReadDiffProbeResponse) (bool, string)
 }
 
 func sysReadDiffCompareImageRejected(v2Res, goRes sysReadDiffProbeResponse) (bool, string) {
-	v2ServedImage := v2Res.StatusCode == http.StatusOK && strings.HasPrefix(strings.ToLower(v2Res.ContentType), "image/")
-	goServedImage := goRes.StatusCode == http.StatusOK && strings.HasPrefix(strings.ToLower(goRes.ContentType), "image/")
-	if v2ServedImage || goServedImage {
-		return false, fmt.Sprintf("disallowed image served! V2=(%d %s) Go=(%d %s)",
-			v2Res.StatusCode, v2Res.ContentType, goRes.StatusCode, goRes.ContentType)
+	var diffs []string
+	if v2Res.StatusCode != goRes.StatusCode {
+		diffs = append(diffs, fmt.Sprintf("status: V2=%d vs Go=%d", v2Res.StatusCode, goRes.StatusCode))
 	}
-	// V2 returns 200 with JSON null when fetch_image returns None; Go returns explicit 4xx/502 error.
-	if goRes.StatusCode < 400 {
-		return false, fmt.Sprintf("Go failed to reject disallowed image with 4xx/5xx: got %d (%s)", goRes.StatusCode, truncBody(goRes.BodyText))
+	if v2Res.StatusCode != http.StatusOK || goRes.StatusCode != http.StatusOK {
+		diffs = append(diffs, fmt.Sprintf("want HTTP 200 null, got V2=%d Go=%d", v2Res.StatusCode, goRes.StatusCode))
 	}
-	return true, fmt.Sprintf("both blocked image (V2=%d/%s, Go=%d)", v2Res.StatusCode, strings.TrimSpace(v2Res.BodyText), goRes.StatusCode)
+	if strings.HasPrefix(strings.ToLower(v2Res.ContentType), "image/") ||
+		strings.HasPrefix(strings.ToLower(goRes.ContentType), "image/") {
+		diffs = append(diffs, fmt.Sprintf("disallowed image served: V2=(%d %s) Go=(%d %s)",
+			v2Res.StatusCode, v2Res.ContentType, goRes.StatusCode, goRes.ContentType))
+	}
+	v2Body := strings.TrimSpace(v2Res.BodyText)
+	goBody := strings.TrimSpace(goRes.BodyText)
+	if v2Body != "null" || goBody != "null" {
+		diffs = append(diffs, fmt.Sprintf("body: V2=%q vs Go=%q (want null)", v2Body, goBody))
+	}
+	if len(diffs) == 0 {
+		return true, "status=200 null matched (image blocked)"
+	}
+	return false, strings.Join(diffs, "; ")
 }
 
 func sysReadDiffCompareGlobal(v2Res, goRes sysReadDiffProbeResponse) (bool, string) {
