@@ -24,6 +24,32 @@ var publicSystemConfigKeys = map[string]struct{}{
 	"FollowSubscribers":           {},
 }
 
+// dashboardScheduleView 对应 V2 `schemas.ScheduleInfo` 的完整响应字段。
+type dashboardScheduleView struct {
+	ID               string            `json:"id"`
+	Name             string            `json:"name"`
+	NameI18N         *string           `json:"name_i18n"`
+	Provider         string            `json:"provider"`
+	ProviderI18N     *string           `json:"provider_i18n"`
+	Status           string            `json:"status"`
+	StatusI18N       *string           `json:"status_i18n"`
+	NextRun          *string           `json:"next_run"`
+	NextRunI18N      *string           `json:"next_run_i18n"`
+	Progress         float64           `json:"progress"`
+	ProgressText     *string           `json:"progress_text"`
+	ProgressTextI18N *string           `json:"progress_text_i18n"`
+	ProgressEnable   bool              `json:"progress_enable"`
+	ProgressDetail   *ScheduleProgress `json:"progress_detail"`
+}
+
+func optionalScheduleString(s string) *string {
+	if s == "" {
+		return nil
+	}
+	v := s
+	return &v
+}
+
 // dashboardSchedule 对应 V2 `GET /dashboard/schedule`（List[ScheduleInfo]）。
 func dashboardSchedule(w http.ResponseWriter, r *http.Request) {
 	(Dependencies{}).dashboardSchedule(w, r)
@@ -32,10 +58,33 @@ func dashboardSchedule(w http.ResponseWriter, r *http.Request) {
 func (d Dependencies) dashboardSchedule(w http.ResponseWriter, r *http.Request) {
 	if lister, ok := d.Scheduler.(ScheduleLister); ok && lister != nil {
 		items := lister.ListSchedules(r.Context())
-		if items == nil {
-			items = []ScheduleInfo{}
+		progressReader, hasProgress := d.Scheduler.(ScheduleProgressReader)
+		views := make([]dashboardScheduleView, 0, len(items))
+		for _, item := range items {
+			view := dashboardScheduleView{
+				ID:           item.ID,
+				Name:         item.Name,
+				NameI18N:     optionalScheduleString(item.Name),
+				Provider:     item.Provider,
+				ProviderI18N: optionalScheduleString(item.Provider),
+				Status:       item.Status,
+				StatusI18N:   optionalScheduleString(item.Status),
+				NextRun:      optionalScheduleString(item.NextRun),
+				NextRunI18N:  optionalScheduleString(item.NextRun),
+			}
+			if hasProgress && progressReader != nil {
+				if progress, found := progressReader.ScheduleProgress(r.Context(), item.ID); found {
+					normalized := normalizeScheduleProgress(item.ID, progress, item.Name, item.Provider)
+					view.Progress = normalized.Value
+					view.ProgressEnable = normalized.Enable
+					view.ProgressText = optionalScheduleString(normalized.Text)
+					view.ProgressTextI18N = normalized.TextI18N
+					view.ProgressDetail = &normalized
+				}
+			}
+			views = append(views, view)
 		}
-		writeJSON(w, http.StatusOK, items)
+		writeJSON(w, http.StatusOK, views)
 		return
 	}
 	writeJSON(w, http.StatusOK, []any{})

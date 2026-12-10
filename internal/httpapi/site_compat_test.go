@@ -458,3 +458,40 @@ func waitForSiteProbeTestSignal(t *testing.T, signal <-chan struct{}, timeoutMes
 		t.Fatal(timeoutMessage)
 	}
 }
+
+func TestSiteReadParityFixes(t *testing.T) {
+	store := &fakeSiteStore{sites: map[int]database.Site{
+		1: {
+			ID: 1, Name: "AlphaPT", Domain: "alpha.example", URL: "https://alpha.example/",
+			Adapter: "nexusphp", Enabled: true, Config: map[string]any{"pri": 1},
+		},
+	}}
+	deps := Dependencies{Sites: store}
+	router := chi.NewRouter()
+	deps.registerSiteCompatibility(router)
+
+	// 1. siteView defaults limit_interval / limit_count / limit_seconds to 0 (matching V2 Site model).
+	view := siteView(store.sites[1])
+	if view["limit_interval"] != 0 || view["limit_count"] != 0 || view["limit_seconds"] != 0 {
+		t.Fatalf("siteView rate-limit defaults = (%v, %v, %v), want (0, 0, 0)",
+			view["limit_interval"], view["limit_count"], view["limit_seconds"])
+	}
+
+	// 2. GET /site/domain/{site_url} matches subdomains against registered site domain.
+	subRec := httptest.NewRecorder()
+	router.ServeHTTP(subRec, httptest.NewRequest(http.MethodGet, "/site/domain/sub.alpha.example", nil))
+	if subRec.Code != http.StatusOK {
+		t.Fatalf("subdomain lookup status = %d body=%s", subRec.Code, subRec.Body.String())
+	}
+	var siteBody map[string]any
+	if err := json.Unmarshal(subRec.Body.Bytes(), &siteBody); err != nil || siteBody["domain"] != "alpha.example" {
+		t.Fatalf("subdomain lookup body = %s", subRec.Body.String())
+	}
+
+	// 3. GET /site/resource/{site_id} returns 404 when site does not exist (matching V2).
+	missingRes := httptest.NewRecorder()
+	deps.siteResources(missingRes, siteParamRequest(http.MethodGet, "/site/resource/999", "site_id", "999", ""))
+	if missingRes.Code != http.StatusNotFound {
+		t.Fatalf("missing site resource status = %d, want 404; body=%s", missingRes.Code, missingRes.Body.String())
+	}
+}

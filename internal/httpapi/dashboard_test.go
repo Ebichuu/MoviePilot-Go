@@ -249,3 +249,64 @@ func TestDashboardTransferPassesConfiguredLocation(t *testing.T) {
 		t.Fatalf("error fallback counts = %v, want []", gotErr)
 	}
 }
+
+type fakeDashboardScheduleRuntime struct {
+	items    []ScheduleInfo
+	progress map[string]ScheduleProgress
+}
+
+func (f fakeDashboardScheduleRuntime) RunScheduler(context.Context, string) (bool, error) {
+	return true, nil
+}
+
+func (f fakeDashboardScheduleRuntime) ListSchedules(context.Context) []ScheduleInfo {
+	return append([]ScheduleInfo(nil), f.items...)
+}
+
+func (f fakeDashboardScheduleRuntime) ScheduleProgress(_ context.Context, jobID string) (ScheduleProgress, bool) {
+	p, ok := f.progress[jobID]
+	return p, ok
+}
+
+func TestDashboardScheduleIncludesV2I18NAndProgressFields(t *testing.T) {
+	status := "running"
+	deps := Dependencies{
+		Scheduler: fakeDashboardScheduleRuntime{
+			items: []ScheduleInfo{{
+				ID: "cookiecloud", Name: "同步CookieCloud站点", Provider: "[系统]", Status: "等待", NextRun: "5分钟",
+			}},
+			progress: map[string]ScheduleProgress{
+				"cookiecloud": {
+					Enable: true, Value: 45, Text: "同步中", Status: &status, Data: map[string]any{"finished": 1},
+				},
+			},
+		},
+	}
+
+	rec := httptest.NewRecorder()
+	deps.dashboardSchedule(rec, httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/schedule", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &items); err != nil || len(items) != 1 {
+		t.Fatalf("unmarshal schedule: err=%v body=%s", err, rec.Body.String())
+	}
+	row := items[0]
+	for _, key := range []string{
+		"id", "name", "name_i18n", "provider", "provider_i18n", "status", "status_i18n",
+		"next_run", "next_run_i18n", "progress", "progress_text", "progress_text_i18n",
+		"progress_enable", "progress_detail",
+	} {
+		if _, ok := row[key]; !ok {
+			t.Fatalf("missing V2 ScheduleInfo field %q in %v", key, row)
+		}
+	}
+	if row["progress"] != float64(45) || row["progress_enable"] != true || row["progress_text"] != "同步中" {
+		t.Fatalf("unexpected progress fields: %v", row)
+	}
+	detail, ok := row["progress_detail"].(map[string]any)
+	if !ok || detail["id"] != "cookiecloud" || detail["name"] != "同步CookieCloud站点" || detail["provider"] != "[系统]" {
+		t.Fatalf("unexpected progress_detail: %#v", row["progress_detail"])
+	}
+}

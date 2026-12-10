@@ -409,9 +409,9 @@ func siteView(site database.Site) map[string]any {
 		"proxy": configInt(site.Config, "proxy", 0), "filter": configOrNil(site.Config, "filter"),
 		"render": configInt(site.Config, "render", 0), "public": configInt(site.Config, "public", 0),
 		"note": configOrNil(site.Config, "note"), "timeout": configInt(site.Config, "timeout", 15),
-		"limit_interval": configOrNil(site.Config, "limit_interval"),
-		"limit_count":    configOrNil(site.Config, "limit_count"),
-		"limit_seconds":  configOrNil(site.Config, "limit_seconds"),
+		"limit_interval": configInt(site.Config, "limit_interval", 0),
+		"limit_count":    configInt(site.Config, "limit_count", 0),
+		"limit_seconds":  configInt(site.Config, "limit_seconds", 0),
 		"downloader":     configOrNil(site.Config, "downloader"), "config": publicConfig,
 	}
 }

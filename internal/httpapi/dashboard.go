@@ -215,11 +215,56 @@ func hasNonZeroCount(values []int) bool {
 	return false
 }
 
-// ScheduleProgress 对应 V2 `GET /dashboard/schedule/{job_id}/progress` 的 `data` 字段。
+// ScheduleProgress 对应 V2 `schemas.ScheduleProgress`（`GET /dashboard/schedule/{job_id}/progress` 的 `data` 字段）。
 type ScheduleProgress struct {
-	Enable bool    `json:"enable"`
-	Value  float64 `json:"value"`
-	Text   string  `json:"text"`
+	ID           string         `json:"id"`
+	Name         string         `json:"name"`
+	NameI18N     *string        `json:"name_i18n"`
+	Provider     string         `json:"provider"`
+	ProviderI18N *string        `json:"provider_i18n"`
+	Enable       bool           `json:"enable"`
+	Value        float64        `json:"value"`
+	Text         string         `json:"text"`
+	TextI18N     *string        `json:"text_i18n"`
+	Status       *string        `json:"status"`
+	Success      *bool          `json:"success"`
+	StartedAt    *string        `json:"started_at"`
+	FinishedAt   *string        `json:"finished_at"`
+	Error        *string        `json:"error"`
+	ErrorI18N    *string        `json:"error_i18n"`
+	Data         map[string]any `json:"data"`
+}
+
+func normalizeScheduleProgress(jobID string, progress ScheduleProgress, fallbackName, fallbackProvider string) ScheduleProgress {
+	if progress.ID == "" && jobID != "" {
+		progress.ID = jobID
+	}
+	if progress.Name == "" && fallbackName != "" {
+		progress.Name = fallbackName
+	}
+	if progress.Name != "" && progress.NameI18N == nil {
+		v := progress.Name
+		progress.NameI18N = &v
+	}
+	if progress.Provider == "" && fallbackProvider != "" {
+		progress.Provider = fallbackProvider
+	}
+	if progress.Provider != "" && progress.ProviderI18N == nil {
+		v := progress.Provider
+		progress.ProviderI18N = &v
+	}
+	if progress.Text != "" && progress.TextI18N == nil {
+		v := progress.Text
+		progress.TextI18N = &v
+	}
+	if progress.Error != nil && *progress.Error != "" && progress.ErrorI18N == nil {
+		v := *progress.Error
+		progress.ErrorI18N = &v
+	}
+	if progress.Data == nil {
+		progress.Data = map[string]any{}
+	}
+	return progress
 }
 
 // ScheduleProgressReader 查询指定调度任务的实时运行状态与进度；未知 jobID 返回 false。
@@ -244,7 +289,25 @@ func (d Dependencies) dashboardScheduleProgress(w http.ResponseWriter, r *http.R
 	if rawID != "" {
 		if reader, ok := d.Scheduler.(ScheduleProgressReader); ok && reader != nil {
 			if progress, found := reader.ScheduleProgress(r.Context(), rawID); found {
-				writeSuccess(w, progress)
+				var fallbackName, fallbackProvider string
+				if progress.Name == "" || progress.Provider == "" {
+					if lister, ok := d.Scheduler.(ScheduleLister); ok && lister != nil {
+						for _, item := range lister.ListSchedules(r.Context()) {
+							if item.ID == rawID {
+								fallbackName = item.Name
+								fallbackProvider = item.Provider
+								break
+							}
+						}
+					}
+				}
+				normalized := normalizeScheduleProgress(rawID, progress, fallbackName, fallbackProvider)
+				writeJSON(w, http.StatusOK, map[string]any{
+					"success":      true,
+					"message":      nil,
+					"message_i18n": nil,
+					"data":         normalized,
+				})
 				return
 			}
 		}

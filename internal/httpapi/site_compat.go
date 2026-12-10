@@ -554,21 +554,36 @@ func (d Dependencies) siteByDomain(w http.ResponseWriter, r *http.Request) {
 	if decoded, err := url.PathUnescape(raw); err == nil {
 		raw = decoded
 	}
-	wanted := strings.ToLower(strings.TrimSpace(raw))
+	wanted := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), ".")
 	if parsed, err := url.Parse(wanted); err == nil && parsed.Hostname() != "" {
-		wanted = strings.ToLower(parsed.Hostname())
+		wanted = strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
 	}
 	sites, err := store.ListSites(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "查询站点失败")
 		return
 	}
+	var suffixMatch map[string]any
+	var suffixLen int
 	for _, site := range sites {
 		view := siteView(site)
-		if strings.EqualFold(view["domain"].(string), wanted) {
+		domain := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(view["domain"].(string))), ".")
+		if domain == "" {
+			continue
+		}
+		if domain == wanted {
 			writeJSON(w, http.StatusOK, view)
 			return
 		}
+		// 对齐 V2 `StringUtils.get_url_domain(site_url)`：支持子域名（如 sub.alpha.example）归并匹配主域名站点。
+		if strings.HasSuffix(wanted, "."+domain) && len(domain) > suffixLen {
+			suffixMatch = view
+			suffixLen = len(domain)
+		}
+	}
+	if suffixMatch != nil {
+		writeJSON(w, http.StatusOK, suffixMatch)
+		return
 	}
 	writeError(w, http.StatusNotFound, "站点不存在")
 }
@@ -608,13 +623,21 @@ func (d Dependencies) siteResources(w http.ResponseWriter, r *http.Request) {
 	}
 	var siteDomain, siteAdapter string
 	if store := d.siteStore(); store != nil {
-		if site, siteErr := store.RuntimeSiteByID(r.Context(), siteID); siteErr == nil {
-			siteDomain = siteStatisticDomain(site)
-			siteAdapter = site.Adapter
-			if len(adapters) == 0 && d.BuildSiteAdapter != nil {
-				if built, buildErr := d.BuildSiteAdapter(site); buildErr == nil && built != nil {
-					adapters = []indexer.Adapter{built}
-				}
+		site, siteErr := store.RuntimeSiteByID(r.Context(), siteID)
+		if errors.Is(siteErr, pgx.ErrNoRows) {
+			// 对齐 V2 app/api/endpoints/site.py:406-410：站点不存在时返回 404。
+			writeError(w, http.StatusNotFound, fmt.Sprintf("站点 %d 不存在", siteID))
+			return
+		}
+		if siteErr != nil {
+			writeError(w, http.StatusInternalServerError, "查询站点失败")
+			return
+		}
+		siteDomain = siteStatisticDomain(site)
+		siteAdapter = site.Adapter
+		if len(adapters) == 0 && d.BuildSiteAdapter != nil {
+			if built, buildErr := d.BuildSiteAdapter(site); buildErr == nil && built != nil {
+				adapters = []indexer.Adapter{built}
 			}
 		}
 	}
@@ -812,6 +835,9 @@ func (d Dependencies) siteStatistic(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "查询站点统计失败")
 		return
+	}
+	if !found && statistic.Domain == "" {
+		statistic.Domain = domain
 	}
 	writeJSON(w, http.StatusOK, newSiteStatisticResponse(statistic, found))
 }
