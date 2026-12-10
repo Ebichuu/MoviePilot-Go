@@ -3,9 +3,13 @@ package app
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
+	"time"
 
+	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
+	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
 )
 
 // DownloaderTransferAdapter adapts any internal/downloader.TransferClient
@@ -17,11 +21,64 @@ type DownloaderTransferAdapter struct {
 }
 
 var (
-	_ DownloadTransferClient           = (*DownloaderTransferAdapter)(nil)
 	_ DownloadDeleteLinkageClient      = (*DownloaderTransferAdapter)(nil)
 	_ NamedDownloadDeleteLinkageClient = (*downloadRuntime)(nil)
-	_ DownloadTransferClient           = (*downloadRuntime)(nil)
 )
+
+// staticDownloaderRuntimeStore adapts a static downloader slice into loadDownloadRuntime.
+type staticDownloaderRuntimeStore struct {
+	settings []downloadconfig.Downloader
+}
+
+func (s staticDownloaderRuntimeStore) LoadDownloaders(context.Context) ([]downloadconfig.Downloader, bool, error) {
+	return append([]downloadconfig.Downloader(nil), s.settings...), len(s.settings) > 0, nil
+}
+
+// DownloadDeleteLinkageRuntime wraps the production multi-downloader runtime
+// constructed via loadDownloadRuntime (qBittorrent + Transmission + rTorrent).
+type DownloadDeleteLinkageRuntime struct {
+	*downloadRuntime
+}
+
+// NewDownloadDeleteLinkageRuntime constructs the production multi-downloader
+// runtime from configured downloadconfig.Downloader entries (the exact same
+// loadDownloadRuntime path wired in internal/app/app.go).
+func NewDownloadDeleteLinkageRuntime(
+	ctx context.Context,
+	settings []downloadconfig.Downloader,
+	requestTimeout time.Duration,
+	logger *slog.Logger,
+) (*DownloadDeleteLinkageRuntime, error) {
+	rt, err := loadDownloadRuntime(ctx, staticDownloaderRuntimeStore{settings: settings}, requestTimeout, logger)
+	if err != nil {
+		return nil, err
+	}
+	return &DownloadDeleteLinkageRuntime{downloadRuntime: rt}, nil
+}
+
+// SubmitterProvider returns the underlying downloadflow.SubmitterProvider
+// (identical to downloadRuntime.submitters wired into ReconciliationHandler,
+// PlanningService, and OrganizationHandler in internal/app/app.go).
+func (r *DownloadDeleteLinkageRuntime) SubmitterProvider() downloadflow.SubmitterProvider {
+	if r == nil || r.downloadRuntime == nil {
+		return nil
+	}
+	return r.downloadRuntime.submitters
+}
+
+// TransferClient returns the underlying downloader.TransferClient for the named
+// (or default) downloader so callers can pass it directly to organization.CanDeleteMovedTorrent.
+func (r *DownloadDeleteLinkageRuntime) TransferClient(name string) (downloader.TransferClient, bool) {
+	if r == nil || r.downloadRuntime == nil {
+		return nil, false
+	}
+	entry, ok := r.downloadRuntime.controlClient(name)
+	if !ok {
+		return nil, false
+	}
+	tc, ok := entry.client.(downloader.TransferClient)
+	return tc, ok
+}
 
 // NewDownloaderTransferAdapter wraps an existing internal/downloader TransferClient
 // (*downloader.QBittorrent or *downloader.Transmission) with its logical downloader name.
@@ -139,28 +196,6 @@ func (a *DownloaderTransferAdapter) RemoveTorrent(ctx context.Context, hash stri
 		return errors.New("下载器客户端不可用")
 	}
 	return a.client.DeleteTorrent(ctx, hash, deleteFiles)
-}
-
-// AddTorrent submits raw .torrent bytes or a download URL via the wrapped downloader.
-func (a *DownloaderTransferAdapter) AddTorrent(ctx context.Context, req QBittorrentAddRequest) error {
-	if a == nil || a.client == nil {
-		return errors.New("下载器客户端不可用")
-	}
-	if len(req.TorrentBytes) > 0 {
-		if bytesClient, ok := a.client.(downloader.TorrentBytesClient); ok {
-			return bytesClient.AddTorrentBytes(ctx, req.TorrentBytes, req.SavePath, req.Tags, req.Paused)
-		}
-	}
-	if strings.TrimSpace(req.URLs) != "" {
-		if qb, ok := a.client.(*downloader.QBittorrent); ok {
-			return qb.Add(ctx, downloader.Candidate{
-				DownloadURL: strings.TrimSpace(req.URLs),
-				SavePath:    req.SavePath,
-				Paused:      req.Paused,
-			}, req.Tags)
-		}
-	}
-	return errors.New("下载器不支持该添加方式")
 }
 
 func (r *downloadRuntime) snapshotClients(downloaderName string) []downloadClientEntry {
@@ -388,27 +423,4 @@ func (r *downloadRuntime) AddTorrentTag(ctx context.Context, hash string, tag st
 		return tagger.AddTags(ctx, h, []string{tag})
 	}
 	return errors.New("下载任务不存在")
-}
-
-// AddTorrent submits a torrent to the default active downloader.
-func (r *downloadRuntime) AddTorrent(ctx context.Context, req QBittorrentAddRequest) error {
-	if r == nil || ctx == nil {
-		return errors.New("下载器运行时不可用")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	entry, ok := r.controlClient("")
-	if !ok {
-		return errors.New("没有可用的下载器")
-	}
-	tc, ok := entry.client.(downloader.TransferClient)
-	if !ok {
-		return errors.New("默认下载器不支持传输操作")
-	}
-	adapter, err := NewDownloaderTransferAdapter(entry.name, tc)
-	if err != nil {
-		return err
-	}
-	return adapter.AddTorrent(ctx, req)
 }

@@ -178,6 +178,81 @@ func (s *TorrentBytesSubmitter) ObserveTasks(
 
 var _ TaskInspector = (*TorrentBytesSubmitter)(nil)
 var _ TaskContentInspector = (*TorrentBytesSubmitter)(nil)
+var _ TorrentTagger = (*TorrentBytesSubmitter)(nil)
+var _ TorrentDeleter = (*TorrentBytesSubmitter)(nil)
+var _ TorrentFileLister = (*TorrentBytesSubmitter)(nil)
+
+// AddTags delegates torrent tagging to the underlying client when supported.
+func (s *TorrentBytesSubmitter) AddTags(ctx context.Context, torrentHash string, tags []string) error {
+	if ctx == nil {
+		return ErrReconciliationUnavailable
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s == nil || s.client == nil {
+		return ErrReconciliationUnavailable
+	}
+	tagger, ok := s.client.(TorrentTagger)
+	if !ok {
+		return ErrReconciliationUnavailable
+	}
+	return tagger.AddTags(ctx, torrentHash, tags)
+}
+
+// DeleteTorrent delegates explicit torrent removal to the underlying client when supported.
+func (s *TorrentBytesSubmitter) DeleteTorrent(ctx context.Context, torrentHash string, deleteFiles bool) error {
+	if ctx == nil {
+		return ErrReconciliationUnavailable
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s == nil || s.client == nil {
+		return ErrReconciliationUnavailable
+	}
+	deleter, ok := s.client.(TorrentDeleter)
+	if !ok {
+		return ErrReconciliationUnavailable
+	}
+	return deleter.DeleteTorrent(ctx, torrentHash, deleteFiles)
+}
+
+// ListTorrentFiles delegates torrent file listing to the underlying client when supported.
+func (s *TorrentBytesSubmitter) ListTorrentFiles(ctx context.Context, torrentHash string) ([]TorrentFile, error) {
+	if ctx == nil {
+		return nil, ErrReconciliationUnavailable
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s == nil || s.client == nil {
+		return nil, ErrReconciliationUnavailable
+	}
+	lister, ok := s.client.(TorrentFileLister)
+	if !ok {
+		return nil, ErrReconciliationUnavailable
+	}
+	return lister.ListTorrentFiles(ctx, torrentHash)
+}
+
+// InspectControlTask delegates hash-based task inspection to the underlying client when supported.
+func (s *TorrentBytesSubmitter) InspectControlTask(ctx context.Context, torrentHash string) (Task, bool, error) {
+	if ctx == nil {
+		return Task{}, false, ErrReconciliationUnavailable
+	}
+	if err := ctx.Err(); err != nil {
+		return Task{}, false, err
+	}
+	if s == nil || s.client == nil {
+		return Task{}, false, ErrReconciliationUnavailable
+	}
+	controller, ok := s.client.(TaskController)
+	if !ok {
+		return Task{}, false, ErrReconciliationUnavailable
+	}
+	return controller.InspectControlTask(ctx, torrentHash)
+}
 
 // Reconcile 只按确定性标签和已知 Hash 对账，绝不会调用 AddTorrentBytes。
 // found 为 false 且 err 为 nil 表示下载器当前确实没有可见任务。

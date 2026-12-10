@@ -3,6 +3,7 @@ package organizationflow
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 
 	"github.com/google/uuid"
@@ -51,7 +52,13 @@ type PlanningStore interface {
 	GetOrganizationBatchByIntent(context.Context, string, uuid.UUID) (database.OrganizationBatch, error)
 }
 
-// PlanningService confirms exact qBittorrent content, builds one immutable
+// TransferHistoryLookup checks whether a source file has already been
+// successfully organized (mirrors V2 TransferHistoryOper.get_by_src).
+type TransferHistoryLookup interface {
+	HasSuccessfulTransferSource(ctx context.Context, sourcePath string) (bool, error)
+}
+
+// PlanningService confirms exact downloader content, builds one immutable
 // local plan, persists it idempotently, and requests durable execution.
 type PlanningService struct {
 	store             PlanningStore
@@ -59,6 +66,27 @@ type PlanningService struct {
 	enqueuer          OrganizationEnqueuer
 	namingTemplatesFn func() organization.NamingTemplates
 	excludeWordsFn    func(context.Context) []string
+	historyLookup     TransferHistoryLookup
+}
+
+// SetTransferHistoryLookup injects an optional transfer-history deduplication lookup.
+func (s *PlanningService) SetTransferHistoryLookup(lookup TransferHistoryLookup) {
+	if s != nil {
+		s.historyLookup = lookup
+	}
+}
+
+func (s *PlanningService) effectiveHistoryLookup() TransferHistoryLookup {
+	if s == nil {
+		return nil
+	}
+	if s.historyLookup != nil {
+		return s.historyLookup
+	}
+	if lookup, ok := s.store.(TransferHistoryLookup); ok {
+		return lookup
+	}
+	return nil
 }
 
 // SetNamingTemplatesProvider 注入自定义命名模板读取函数（热读取系统配置）。
@@ -133,6 +161,11 @@ func (s *PlanningService) HandleDownloadCompleted(
 	if !found || !sameCompletedTask(content.Task, intent) {
 		return ErrOrganizationTaskContentUnavailable
 	}
+	// Mirror V2 list_torrents(status=TorrentStatus.TRANSFER): skip torrents
+	// already tagged with "已整理" so they are never re-transferred.
+	if downloader.HasTag(content.Task.Tags, downloader.TransferredTorrentTag) {
+		return nil
+	}
 
 	if s.excludeWordsFn != nil {
 		if excludeWords := s.excludeWordsFn(ctx); len(excludeWords) > 0 {
@@ -143,6 +176,31 @@ func (s *PlanningService) HandleDownloadCompleted(
 				}
 			}
 			content.Files = filteredFiles
+		}
+	}
+	if lookup := s.effectiveHistoryLookup(); lookup != nil && len(content.Files) > 0 {
+		if saveRoot, pathErr := normalizedAbsolutePath(content.Task.SavePath); pathErr == nil {
+			remaining := make([]downloader.TaskContentFile, 0, len(content.Files))
+			skippedHistory := 0
+			for _, f := range content.Files {
+				source := filepath.Clean(filepath.Join(saveRoot, filepath.FromSlash(f.RelativePath)))
+				done, checkErr := lookup.HasSuccessfulTransferSource(ctx, source)
+				if checkErr == nil && done {
+					skippedHistory++
+					continue
+				}
+				remaining = append(remaining, f)
+			}
+			content.Files = remaining
+			if skippedHistory > 0 && len(content.Files) == 0 {
+				// Mirror V2 TransferChain tag backfill (app/chain/transfer.py:3671-3681):
+				// every file in this completed torrent already has a successful transfer
+				// history record; backfill "已整理" so future polls skip it cleanly.
+				if tagger, ok := submitter.(downloader.TorrentTagger); ok {
+					_ = tagger.AddTags(ctx, content.Task.Hash, []string{downloader.TransferredTorrentTag})
+				}
+				return nil
+			}
 		}
 	}
 	directories, err := s.loadDirectories(ctx)

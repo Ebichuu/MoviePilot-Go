@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
+	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
 	"github.com/moviepilot-go/moviepilot-go/internal/events"
 	"github.com/moviepilot-go/moviepilot-go/internal/jobs"
 	"github.com/moviepilot-go/moviepilot-go/internal/mediaindex"
@@ -217,6 +218,12 @@ type NFOScraper interface {
 	ScrapeEpisodeNFO(ctx context.Context, tmdbID int, season, episode int, mediaPath string) error
 }
 
+// IntentTorrentLocator resolves the downloader instance ID and torrent hash
+// associated with an organization batch's originating download intent.
+type IntentTorrentLocator interface {
+	ResolveIntentTorrent(ctx context.Context, intentID uuid.UUID) (downloaderID, torrentHash string, found bool, err error)
+}
+
 // Handler executes one persisted immutable plan under a renewable database
 // lease. It never derives target paths inside the worker.
 type Handler struct {
@@ -239,6 +246,29 @@ type Handler struct {
 	execute              func(context.Context, string, organizer.Plan) error
 	// eventBus 是旁路事件总线；为空表示不广播整理完成事件。
 	eventBus *events.Bus
+	// Post-organization torrent finalization (V2 "已整理" tag + move-mode cleanup).
+	torrentLocator     IntentTorrentLocator
+	downloadSubmitters downloadflow.SubmitterProvider
+	excludeWordsFn     func(context.Context) []string
+	torrentTagFn       func() string
+}
+
+// SetTorrentFinalizer wires post-organization downloader finalization:
+// tagging completed torrents with "已整理" and removing moved torrents when
+// organization.CanDeleteMovedTorrent confirms no sibling media remains on disk.
+func (h *Handler) SetTorrentFinalizer(
+	locator IntentTorrentLocator,
+	submitters downloadflow.SubmitterProvider,
+	excludeWordsFn func(context.Context) []string,
+	torrentTagFn func() string,
+) {
+	if h == nil {
+		return
+	}
+	h.torrentLocator = locator
+	h.downloadSubmitters = submitters
+	h.excludeWordsFn = excludeWordsFn
+	h.torrentTagFn = torrentTagFn
 }
 
 // SetEventBus 注入域事件总线，用于广播 organization.completed。

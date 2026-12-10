@@ -186,6 +186,12 @@ func inspectOrganizationPath(ctx context.Context, candidate string) (os.FileInfo
 func selectLocalRule(contentPath string, directories []downloadconfig.Directory) (localRule, bool) {
 	rules := make([]localRule, 0, len(directories))
 	for _, directory := range directories {
+		if directory.MonitorType != nil {
+			if monitorType := strings.TrimSpace(*directory.MonitorType); monitorType != "" &&
+				!strings.EqualFold(monitorType, "downloader") {
+				continue
+			}
+		}
 		downloadRoot, downloadOK := directory.LocalDownloadPath()
 		libraryRoot, libraryOK := directory.LocalLibraryPath()
 		mode, modeOK := organizationMode(directory.TransferType)

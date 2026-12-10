@@ -6,9 +6,11 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,11 +23,20 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/moviepilot-go/moviepilot-go/internal/app"
+	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
+	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
+	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
 	"github.com/moviepilot-go/moviepilot-go/internal/events"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
+	"github.com/moviepilot-go/moviepilot-go/internal/mediaindex"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
+	"github.com/moviepilot-go/moviepilot-go/internal/organizationflow"
+	"github.com/moviepilot-go/moviepilot-go/internal/organizer"
+	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 	"github.com/moviepilot-go/moviepilot-go/internal/torrentmeta"
 )
 
@@ -109,10 +120,11 @@ type bgPipeDiffQBTorrent struct {
 }
 
 type bgPipeDiffQBFile struct {
-	Index    int    `json:"index"`
-	Name     string `json:"name"`
-	Size     int64  `json:"size"`
-	Priority int    `json:"priority"`
+	Index    int     `json:"index"`
+	Name     string  `json:"name"`
+	Size     int64   `json:"size"`
+	Priority int     `json:"priority"`
+	Progress float64 `json:"progress"`
 }
 
 type bgPipeDiffQBTagCall struct {
@@ -484,6 +496,314 @@ func bgPipeDiffSplitNonEmpty(raw, sep string) []string {
 }
 
 // ============================================================================
+// Shared Local Fake Transmission RPC Server (RPC v17)
+// ============================================================================
+
+type bgPipeDiffTRFile struct {
+	Name           string
+	Length         int64
+	BytesCompleted int64
+	Wanted         bool
+	Priority       int
+}
+
+type bgPipeDiffTRTorrent struct {
+	ID          int
+	HashString  string
+	Name        string
+	Labels      []string
+	Status      int     // 0=stopped, 4=downloading, 6=seeding
+	PercentDone float64 // 0..1
+	TotalSize   int64
+	DownloadDir string
+	Files       []bgPipeDiffTRFile
+}
+
+type bgPipeDiffTRTagCall struct {
+	Hashes []string `json:"hashes"`
+	Labels []string `json:"labels"`
+}
+
+type bgPipeDiffTRDeleteCall struct {
+	Hashes          []string `json:"hashes"`
+	DeleteLocalData bool     `json:"delete_local_data"`
+}
+
+type bgPipeDiffFakeTRServer struct {
+	server      *httptest.Server
+	mu          sync.Mutex
+	torrents    map[string]*bgPipeDiffTRTorrent
+	byNumericID map[int]string
+	tagCalls    []bgPipeDiffTRTagCall
+	deleteCalls []bgPipeDiffTRDeleteCall
+}
+
+func newBGPipeDiffFakeTRServer() *bgPipeDiffFakeTRServer {
+	f := &bgPipeDiffFakeTRServer{
+		torrents:    make(map[string]*bgPipeDiffTRTorrent),
+		byNumericID: make(map[int]string),
+	}
+	f.server = httptest.NewServer(http.HandlerFunc(f.handle))
+	return f
+}
+
+func (f *bgPipeDiffFakeTRServer) Close() {
+	if f != nil && f.server != nil {
+		f.server.Close()
+	}
+}
+
+func (f *bgPipeDiffFakeTRServer) URL() string {
+	return f.server.URL
+}
+
+func (f *bgPipeDiffFakeTRServer) RPCURL() string {
+	return f.server.URL + "/transmission/rpc"
+}
+
+func (f *bgPipeDiffFakeTRServer) Reset(torrents []bgPipeDiffTRTorrent) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.torrents = make(map[string]*bgPipeDiffTRTorrent, len(torrents))
+	f.byNumericID = make(map[int]string, len(torrents))
+	for i, t := range torrents {
+		cp := t
+		if cp.ID <= 0 {
+			cp.ID = i + 1
+		}
+		cp.HashString = strings.ToLower(strings.TrimSpace(cp.HashString))
+		cp.Labels = append([]string(nil), t.Labels...)
+		cp.Files = append([]bgPipeDiffTRFile(nil), t.Files...)
+		f.torrents[cp.HashString] = &cp
+		f.byNumericID[cp.ID] = cp.HashString
+	}
+	f.tagCalls = nil
+	f.deleteCalls = nil
+}
+
+func (f *bgPipeDiffFakeTRServer) Snapshot() ([]bgPipeDiffTRTagCall, []bgPipeDiffTRDeleteCall, map[string][]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	tags := append([]bgPipeDiffTRTagCall(nil), f.tagCalls...)
+	dels := append([]bgPipeDiffTRDeleteCall(nil), f.deleteCalls...)
+	remaining := make(map[string][]string, len(f.torrents))
+	for h, t := range f.torrents {
+		cp := append([]string(nil), t.Labels...)
+		sort.Strings(cp)
+		remaining[h] = cp
+	}
+	return tags, dels, remaining
+}
+
+func (f *bgPipeDiffFakeTRServer) resolveIDsLocked(raw any) []string {
+	if raw == nil {
+		return nil
+	}
+	var out []string
+	addOne := func(v any) {
+		switch x := v.(type) {
+		case string:
+			h := strings.ToLower(strings.TrimSpace(x))
+			if h != "" {
+				out = append(out, h)
+			}
+		case float64:
+			if h, ok := f.byNumericID[int(x)]; ok {
+				out = append(out, h)
+			}
+		case int:
+			if h, ok := f.byNumericID[x]; ok {
+				out = append(out, h)
+			}
+		}
+	}
+	switch v := raw.(type) {
+	case []any:
+		for _, item := range v {
+			addOne(item)
+		}
+	default:
+		addOne(v)
+	}
+	return out
+}
+
+func (f *bgPipeDiffFakeTRServer) handle(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("X-Transmission-Session-Id") == "" {
+		w.Header().Set("X-Transmission-Session-Id", "bg-parity-tr-sid")
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	var req struct {
+		Method    string         `json:"method"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	switch req.Method {
+	case "session-get":
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"result": "success",
+			"arguments": map[string]any{
+				"rpc-version":          17,
+				"rpc-version-minimum":  14,
+				"version":              "4.0.5",
+				"download-dir":         "/downloads",
+				"rename-partial-files": true,
+			},
+		})
+	case "session-set", "torrent-start", "torrent-stop":
+		_ = json.NewEncoder(w).Encode(map[string]any{"result": "success", "arguments": map[string]any{}})
+	case "torrent-get":
+		f.handleTorrentGet(w, req.Arguments)
+	case "torrent-set":
+		f.handleTorrentSet(w, req.Arguments)
+	case "torrent-remove":
+		f.handleTorrentRemove(w, req.Arguments)
+	default:
+		_ = json.NewEncoder(w).Encode(map[string]any{"result": "unrecognized method"})
+	}
+}
+
+func (f *bgPipeDiffFakeTRServer) handleTorrentGet(w http.ResponseWriter, args map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	wantIDs := f.resolveIDsLocked(args["ids"])
+	wantSet := make(map[string]struct{}, len(wantIDs))
+	for _, h := range wantIDs {
+		wantSet[h] = struct{}{}
+	}
+	keys := make([]string, 0, len(f.torrents))
+	for k := range f.torrents {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	out := make([]map[string]any, 0, len(keys))
+	for _, k := range keys {
+		if len(wantSet) > 0 {
+			if _, ok := wantSet[k]; !ok {
+				continue
+			}
+		}
+		t := f.torrents[k]
+		files := make([]map[string]any, 0, len(t.Files))
+		stats := make([]map[string]any, 0, len(t.Files))
+		priorities := make([]int, 0, len(t.Files))
+		wanted := make([]int, 0, len(t.Files))
+		for _, fl := range t.Files {
+			files = append(files, map[string]any{
+				"name":           fl.Name,
+				"length":         fl.Length,
+				"bytesCompleted": fl.BytesCompleted,
+			})
+			stats = append(stats, map[string]any{
+				"wanted":         fl.Wanted,
+				"priority":       fl.Priority,
+				"bytesCompleted": fl.BytesCompleted,
+			})
+			priorities = append(priorities, fl.Priority)
+			if fl.Wanted {
+				wanted = append(wanted, 1)
+			} else {
+				wanted = append(wanted, 0)
+			}
+		}
+		left := int64(0)
+		if t.PercentDone < 1.0 {
+			left = max(t.TotalSize-int64(float64(t.TotalSize)*t.PercentDone), int64(1))
+		}
+		out = append(out, map[string]any{
+			"id":                 t.ID,
+			"hashString":         t.HashString,
+			"name":               t.Name,
+			"labels":             append([]string(nil), t.Labels...),
+			"status":             t.Status,
+			"percentDone":        t.PercentDone,
+			"totalSize":          t.TotalSize,
+			"leftUntilDone":      left,
+			"downloadDir":        t.DownloadDir,
+			"doneDate":           1704067200,
+			"addedDate":          1704067100,
+			"activityDate":       1704067200,
+			"rateDownload":       0,
+			"rateUpload":         0,
+			"eta":                0,
+			"error":              0,
+			"errorString":        "",
+			"queuePosition":      0,
+			"recheckProgress":    0,
+			"peersGettingFromUs": 0,
+			"peersSendingToUs":   0,
+			"uploadRatio":        1.0,
+			"uploadedEver":       t.TotalSize,
+			"downloadedEver":     t.TotalSize,
+			"trackers":           []any{},
+			"trackerStats":       []any{},
+			"trackerList":        "",
+			"files":              files,
+			"fileStats":          stats,
+			"priorities":         priorities,
+			"wanted":             wanted,
+		})
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"result":    "success",
+		"arguments": map[string]any{"torrents": out},
+	})
+}
+
+func (f *bgPipeDiffFakeTRServer) handleTorrentSet(w http.ResponseWriter, args map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	hashes := f.resolveIDsLocked(args["ids"])
+	sort.Strings(hashes)
+	var labels []string
+	if rawLabels, ok := args["labels"].([]any); ok {
+		for _, item := range rawLabels {
+			if s, ok := item.(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					labels = append(labels, trimmed)
+				}
+			}
+		}
+	}
+	sort.Strings(labels)
+	if len(hashes) > 0 && len(labels) > 0 {
+		f.tagCalls = append(f.tagCalls, bgPipeDiffTRTagCall{Hashes: hashes, Labels: labels})
+		for _, h := range hashes {
+			if t, ok := f.torrents[h]; ok {
+				t.Labels = append([]string(nil), labels...)
+			}
+		}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"result": "success", "arguments": map[string]any{}})
+}
+
+func (f *bgPipeDiffFakeTRServer) handleTorrentRemove(w http.ResponseWriter, args map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	hashes := f.resolveIDsLocked(args["ids"])
+	sort.Strings(hashes)
+	delLocal, _ := args["delete-local-data"].(bool)
+	f.deleteCalls = append(f.deleteCalls, bgPipeDiffTRDeleteCall{
+		Hashes:          hashes,
+		DeleteLocalData: delLocal,
+	})
+	for _, h := range hashes {
+		if t, ok := f.torrents[h]; ok {
+			delete(f.byNumericID, t.ID)
+			delete(f.torrents, h)
+		}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"result": "success", "arguments": map[string]any{}})
+}
+
+// ============================================================================
 // Shared Local Fake RSS XML + .torrent Server
 // ============================================================================
 
@@ -664,6 +984,11 @@ func bgPipeDiffRecordCheck(stats *APIDiffStats, addResult func(domain, item stri
 
 // ============================================================================
 // FLOW 1: Download-Completed Auto-Transfer (`diff_bg_download_transfer`)
+// Executes the REAL production pipeline wired in internal/app/app.go:
+//   app.NewDownloadDeleteLinkageRuntime (loadDownloadRuntime -> *downloader.QBittorrent + *downloader.Transmission)
+//   -> downloadflow.NewReconciliationHandler
+//   -> organizationflow.NewPlanningService
+//   -> organizationflow.NewHandler (organizer.ExecuteWithinSourceRoot + organization.FinalizeLocalVideoTransfer + finalizeBatchTorrent)
 // ============================================================================
 
 type bgPipeDiffTransferHistoryView struct {
@@ -683,61 +1008,15 @@ type bgPipeDiffTransferResult struct {
 	LibraryFiles    map[string]string               `json:"library_files"`
 	DownloadFiles   map[string]string               `json:"download_files"`
 	TransferHistory []bgPipeDiffTransferHistoryView `json:"transfer_history"`
-	TaggedHashes    []string                        `json:"tagged_hashes"`
-}
-
-type bgPipeDiffMemTransferStore struct {
-	dirs     []downloadconfig.Directory
-	dlHist   map[string]app.DownloadHistoryLookup
-	trHist   []app.TransferHistoryRecord
-	excludes []string
-	dlRoot   string
-	libRoot  string
-}
-
-func (s *bgPipeDiffMemTransferStore) ListDirectories(_ context.Context) ([]downloadconfig.Directory, error) {
-	return s.dirs, nil
-}
-
-func (s *bgPipeDiffMemTransferStore) GetDownloadHistoryByHash(_ context.Context, hash string) (app.DownloadHistoryLookup, bool, error) {
-	h, ok := s.dlHist[strings.ToLower(strings.TrimSpace(hash))]
-	return h, ok, nil
-}
-
-func (s *bgPipeDiffMemTransferStore) HasSuccessfulTransfer(_ context.Context, srcPath string) (bool, error) {
-	norm := filepath.ToSlash(filepath.Clean(filepath.FromSlash(srcPath)))
-	for _, r := range s.trHist {
-		if r.Status && strings.EqualFold(filepath.ToSlash(filepath.Clean(filepath.FromSlash(r.Src))), norm) {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-func (s *bgPipeDiffMemTransferStore) RecordTransferHistory(_ context.Context, rec app.TransferHistoryRecord) error {
-	rec.ID = int64(len(s.trHist) + 1)
-	s.trHist = append(s.trHist, rec)
-	return nil
-}
-
-func (s *bgPipeDiffMemTransferStore) TransferExcludeWords(_ context.Context) ([]string, error) {
-	return s.excludes, nil
-}
-
-type bgPipeDiffTransferScenario struct {
-	dlRoot       string
-	libRoot      string
-	outsideRoot  string
-	torrents     []bgPipeDiffQBTorrent
-	filesByHash  map[string][]bgPipeDiffQBFile
-	mediaCatalog []map[string]any
-	seedDLHist   []map[string]any
-	seedTRHist   []map[string]any
-	dirsV2       []map[string]any
-	dirsGo       []downloadconfig.Directory
+	QBTaggedHashes  []string                        `json:"qb_tagged_hashes"`
+	TRTaggedHashes  []string                        `json:"tr_tagged_hashes"`
+	TRDeleteCalls   []bgPipeDiffTRDeleteCall        `json:"tr_delete_calls"`
 }
 
 const (
+	bgPipeDiffQBDownloaderID = "12e2fe2b-2ed7-4c6a-b5ba-1c1c0f7a3ad8"
+	bgPipeDiffTRDownloaderID = "58b08ab7-c5c1-43da-82af-16d3a3f4912e"
+
 	bgPipeDiffHashMovie      = "1111111111111111111111111111111111111111"
 	bgPipeDiffHashTV         = "2222222222222222222222222222222222222222"
 	bgPipeDiffHashMultiPart  = "3333333333333333333333333333333333333333"
@@ -746,21 +1025,50 @@ const (
 	bgPipeDiffHashWashLatest = "6666666666666666666666666666666666666666"
 	bgPipeDiffHashIncomplete = "7777777777777777777777777777777777777777"
 	bgPipeDiffHashOutsideDir = "8888888888888888888888888888888888888888"
+
+	bgPipeDiffHashTRMovie      = "9111111111111111111111111111111111111111"
+	bgPipeDiffHashTRTV         = "9222222222222222222222222222222222222222"
+	bgPipeDiffHashTRTagged     = "9333333333333333333333333333333333333333"
+	bgPipeDiffHashTRIncomplete = "9444444444444444444444444444444444444444"
+	bgPipeDiffHashTRMove       = "9555555555555555555555555555555555555555"
 )
+
+type bgPipeDiffTransferSeedIntent struct {
+	DownloaderID string
+	Hash         string
+	Media        organization.MediaContext
+	Episodes     []organization.Episode
+}
+
+type bgPipeDiffTransferScenario struct {
+	dlRoot       string
+	libRoot      string
+	outsideRoot  string
+	qbTorrents   []bgPipeDiffQBTorrent
+	qbFiles      map[string][]bgPipeDiffQBFile
+	trTorrents   []bgPipeDiffTRTorrent
+	mediaCatalog []map[string]any
+	seedDLHist   []map[string]any
+	seedTRHist   []map[string]any
+	dirsV2       []map[string]any
+	dirsGo       []downloadconfig.Directory
+	goIntents    []bgPipeDiffTransferSeedIntent
+}
 
 func bgPipeDiffSetupTransferScenario(baseDir string) (bgPipeDiffTransferScenario, error) {
 	dlRoot := filepath.Join(baseDir, "downloads")
 	libRoot := filepath.Join(baseDir, "library")
 	outsideRoot := filepath.Join(baseDir, "outside")
 	dlWashRoot := filepath.Join(dlRoot, "wash")
+	dlMoveRoot := filepath.Join(dlRoot, "move")
 
-	for _, d := range []string{dlRoot, libRoot, outsideRoot, dlWashRoot} {
+	for _, d := range []string{dlRoot, libRoot, outsideRoot, dlWashRoot, dlMoveRoot} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return bgPipeDiffTransferScenario{}, err
 		}
 	}
 
-	// Seed source files on disk
+	// Seed source files on disk (qBittorrent + Transmission)
 	seedDownloadFiles := map[string]string{
 		"Inception.2010.2160p.UHD.BluRay.x265.HDR.mkv":  "movie-4k-inception",
 		"Three.Body.S01E05.1080p.WEB-DL.mkv":            "tv-threebody-s01e05",
@@ -770,6 +1078,11 @@ func bgPipeDiffSetupTransferScenario(baseDir string) (bgPipeDiffTransferScenario
 		"AlreadyInHistory.2021.1080p.mkv":               "already-history-bytes",
 		"wash/Dune.2021.2160p.WEB-DL.mkv":               "dune-4k-wash-bytes",
 		"Incomplete.2024.1080p.mkv":                     "incomplete-bytes",
+		"Interstellar.2014.1080p.BluRay.x264.mkv":       "tr-movie-interstellar",
+		"Dark.S01E01.1080p.WEB-DL.mkv":                  "tr-tv-dark-s01e01",
+		"TRAlreadyTagged.2023.1080p.mkv":                "tr-already-tagged-bytes",
+		"TRIncomplete.2024.1080p.mkv":                   "tr-incomplete-bytes",
+		"move/Arrival.2016.1080p.BluRay.mkv":            "tr-move-arrival-bytes",
 	}
 	for rel, body := range seedDownloadFiles {
 		if err := bgPipeDiffWriteFile(dlRoot, rel, body); err != nil {
@@ -797,38 +1110,49 @@ func bgPipeDiffSetupTransferScenario(baseDir string) (bgPipeDiffTransferScenario
 	}
 	dlPosix := filepath.ToSlash(dlRoot)
 	dlWashPosix := filepath.ToSlash(dlWashRoot)
+	dlMovePosix := filepath.ToSlash(dlMoveRoot)
 	libPosix := filepath.ToSlash(libRoot)
 	outPosix := filepath.ToSlash(outsideRoot)
 
-	torrents := []bgPipeDiffQBTorrent{
+	sz := func(rel string) int64 { return int64(len(seedDownloadFiles[rel])) }
+
+	qbTorrents := []bgPipeDiffQBTorrent{
 		{
 			Hash: bgPipeDiffHashMovie, Name: "Inception.2010.2160p.UHD.BluRay.x265.HDR.mkv",
-			Size: 18, TotalSize: 18, Completed: 18, Progress: 1.0, State: "uploading",
+			Size: sz("Inception.2010.2160p.UHD.BluRay.x265.HDR.mkv"), TotalSize: sz("Inception.2010.2160p.UHD.BluRay.x265.HDR.mkv"),
+			Completed: sz("Inception.2010.2160p.UHD.BluRay.x265.HDR.mkv"), Progress: 1.0, State: "uploading",
 			Tags: "MOVIEPILOT", SavePath: dlPosix, ContentPath: p(dlRoot, "Inception.2010.2160p.UHD.BluRay.x265.HDR.mkv"),
 		},
 		{
 			Hash: bgPipeDiffHashTV, Name: "Three.Body.S01E05.1080p.WEB-DL.mkv",
-			Size: 19, TotalSize: 19, Completed: 19, Progress: 1.0, State: "uploading",
+			Size: sz("Three.Body.S01E05.1080p.WEB-DL.mkv"), TotalSize: sz("Three.Body.S01E05.1080p.WEB-DL.mkv"),
+			Completed: sz("Three.Body.S01E05.1080p.WEB-DL.mkv"), Progress: 1.0, State: "uploading",
 			Tags: "MOVIEPILOT", SavePath: dlPosix, ContentPath: p(dlRoot, "Three.Body.S01E05.1080p.WEB-DL.mkv"),
 		},
 		{
 			Hash: bgPipeDiffHashMultiPart, Name: "Titanic.1997.Multi",
-			Size: 34, TotalSize: 34, Completed: 34, Progress: 1.0, State: "uploading",
+			Size:      sz("Titanic.1997.Multi/Titanic.1997.CD1.1080p.mkv") + sz("Titanic.1997.Multi/Titanic.1997.CD2.1080p.mkv"),
+			TotalSize: sz("Titanic.1997.Multi/Titanic.1997.CD1.1080p.mkv") + sz("Titanic.1997.Multi/Titanic.1997.CD2.1080p.mkv"),
+			Completed: sz("Titanic.1997.Multi/Titanic.1997.CD1.1080p.mkv") + sz("Titanic.1997.Multi/Titanic.1997.CD2.1080p.mkv"),
+			Progress:  1.0, State: "uploading",
 			Tags: "MOVIEPILOT", SavePath: dlPosix, ContentPath: p(dlRoot, "Titanic.1997.Multi"),
 		},
 		{
 			Hash: bgPipeDiffHashTagged, Name: "AlreadyTagged.2022.1080p.mkv",
-			Size: 20, TotalSize: 20, Completed: 20, Progress: 1.0, State: "uploading",
+			Size: sz("AlreadyTagged.2022.1080p.mkv"), TotalSize: sz("AlreadyTagged.2022.1080p.mkv"),
+			Completed: sz("AlreadyTagged.2022.1080p.mkv"), Progress: 1.0, State: "uploading",
 			Tags: "MOVIEPILOT, 已整理", SavePath: dlPosix, ContentPath: p(dlRoot, "AlreadyTagged.2022.1080p.mkv"),
 		},
 		{
 			Hash: bgPipeDiffHashAlreadyHis, Name: "AlreadyInHistory.2021.1080p.mkv",
-			Size: 21, TotalSize: 21, Completed: 21, Progress: 1.0, State: "uploading",
+			Size: sz("AlreadyInHistory.2021.1080p.mkv"), TotalSize: sz("AlreadyInHistory.2021.1080p.mkv"),
+			Completed: sz("AlreadyInHistory.2021.1080p.mkv"), Progress: 1.0, State: "uploading",
 			Tags: "MOVIEPILOT", SavePath: dlPosix, ContentPath: p(dlRoot, "AlreadyInHistory.2021.1080p.mkv"),
 		},
 		{
 			Hash: bgPipeDiffHashWashLatest, Name: "Dune.2021.2160p.WEB-DL.mkv",
-			Size: 18, TotalSize: 18, Completed: 18, Progress: 1.0, State: "uploading",
+			Size: sz("wash/Dune.2021.2160p.WEB-DL.mkv"), TotalSize: sz("wash/Dune.2021.2160p.WEB-DL.mkv"),
+			Completed: sz("wash/Dune.2021.2160p.WEB-DL.mkv"), Progress: 1.0, State: "uploading",
 			Tags: "MOVIEPILOT", SavePath: dlWashPosix, ContentPath: p(dlRoot, "wash/Dune.2021.2160p.WEB-DL.mkv"),
 		},
 		{
@@ -838,8 +1162,88 @@ func bgPipeDiffSetupTransferScenario(baseDir string) (bgPipeDiffTransferScenario
 		},
 		{
 			Hash: bgPipeDiffHashOutsideDir, Name: "OutsideDir.2024.1080p.mkv",
-			Size: 13, TotalSize: 13, Completed: 13, Progress: 1.0, State: "uploading",
+			Size: int64(len("outside-bytes")), TotalSize: int64(len("outside-bytes")),
+			Completed: int64(len("outside-bytes")), Progress: 1.0, State: "uploading",
 			Tags: "MOVIEPILOT", SavePath: outPosix, ContentPath: p(outsideRoot, "OutsideDir.2024.1080p.mkv"),
+		},
+	}
+
+	qbFiles := map[string][]bgPipeDiffQBFile{
+		bgPipeDiffHashMovie: {
+			{Index: 0, Name: "Inception.2010.2160p.UHD.BluRay.x265.HDR.mkv", Size: sz("Inception.2010.2160p.UHD.BluRay.x265.HDR.mkv"), Priority: 1, Progress: 1.0},
+		},
+		bgPipeDiffHashTV: {
+			{Index: 0, Name: "Three.Body.S01E05.1080p.WEB-DL.mkv", Size: sz("Three.Body.S01E05.1080p.WEB-DL.mkv"), Priority: 1, Progress: 1.0},
+		},
+		bgPipeDiffHashMultiPart: {
+			{Index: 0, Name: "Titanic.1997.Multi/Titanic.1997.CD1.1080p.mkv", Size: sz("Titanic.1997.Multi/Titanic.1997.CD1.1080p.mkv"), Priority: 1, Progress: 1.0},
+			{Index: 1, Name: "Titanic.1997.Multi/Titanic.1997.CD2.1080p.mkv", Size: sz("Titanic.1997.Multi/Titanic.1997.CD2.1080p.mkv"), Priority: 1, Progress: 1.0},
+		},
+		bgPipeDiffHashTagged: {
+			{Index: 0, Name: "AlreadyTagged.2022.1080p.mkv", Size: sz("AlreadyTagged.2022.1080p.mkv"), Priority: 1, Progress: 1.0},
+		},
+		bgPipeDiffHashAlreadyHis: {
+			{Index: 0, Name: "AlreadyInHistory.2021.1080p.mkv", Size: sz("AlreadyInHistory.2021.1080p.mkv"), Priority: 1, Progress: 1.0},
+		},
+		bgPipeDiffHashWashLatest: {
+			{Index: 0, Name: "Dune.2021.2160p.WEB-DL.mkv", Size: sz("wash/Dune.2021.2160p.WEB-DL.mkv"), Priority: 1, Progress: 1.0},
+		},
+		bgPipeDiffHashIncomplete: {
+			{Index: 0, Name: "Incomplete.2024.1080p.mkv", Size: 100, Priority: 1, Progress: 0.4},
+		},
+		bgPipeDiffHashOutsideDir: {
+			{Index: 0, Name: "OutsideDir.2024.1080p.mkv", Size: int64(len("outside-bytes")), Priority: 1, Progress: 1.0},
+		},
+	}
+
+	trTorrents := []bgPipeDiffTRTorrent{
+		{
+			ID: 1, HashString: bgPipeDiffHashTRMovie, Name: "Interstellar.2014.1080p.BluRay.x264.mkv",
+			Labels: []string{"MOVIEPILOT"}, Status: 6, PercentDone: 1.0,
+			TotalSize: sz("Interstellar.2014.1080p.BluRay.x264.mkv"), DownloadDir: dlPosix,
+			Files: []bgPipeDiffTRFile{{
+				Name:   "Interstellar.2014.1080p.BluRay.x264.mkv",
+				Length: sz("Interstellar.2014.1080p.BluRay.x264.mkv"), BytesCompleted: sz("Interstellar.2014.1080p.BluRay.x264.mkv"),
+				Wanted: true, Priority: 0,
+			}},
+		},
+		{
+			ID: 2, HashString: bgPipeDiffHashTRTV, Name: "Dark.S01E01.1080p.WEB-DL.mkv",
+			Labels: []string{"MOVIEPILOT"}, Status: 6, PercentDone: 1.0,
+			TotalSize: sz("Dark.S01E01.1080p.WEB-DL.mkv"), DownloadDir: dlPosix,
+			Files: []bgPipeDiffTRFile{{
+				Name:   "Dark.S01E01.1080p.WEB-DL.mkv",
+				Length: sz("Dark.S01E01.1080p.WEB-DL.mkv"), BytesCompleted: sz("Dark.S01E01.1080p.WEB-DL.mkv"),
+				Wanted: true, Priority: 0,
+			}},
+		},
+		{
+			ID: 3, HashString: bgPipeDiffHashTRTagged, Name: "TRAlreadyTagged.2023.1080p.mkv",
+			Labels: []string{"MOVIEPILOT", "已整理"}, Status: 6, PercentDone: 1.0,
+			TotalSize: sz("TRAlreadyTagged.2023.1080p.mkv"), DownloadDir: dlPosix,
+			Files: []bgPipeDiffTRFile{{
+				Name:   "TRAlreadyTagged.2023.1080p.mkv",
+				Length: sz("TRAlreadyTagged.2023.1080p.mkv"), BytesCompleted: sz("TRAlreadyTagged.2023.1080p.mkv"),
+				Wanted: true, Priority: 0,
+			}},
+		},
+		{
+			ID: 4, HashString: bgPipeDiffHashTRIncomplete, Name: "TRIncomplete.2024.1080p.mkv",
+			Labels: []string{"MOVIEPILOT"}, Status: 4, PercentDone: 0.5,
+			TotalSize: 100, DownloadDir: dlPosix,
+			Files: []bgPipeDiffTRFile{{
+				Name: "TRIncomplete.2024.1080p.mkv", Length: 100, BytesCompleted: 50, Wanted: true, Priority: 0,
+			}},
+		},
+		{
+			ID: 5, HashString: bgPipeDiffHashTRMove, Name: "Arrival.2016.1080p.BluRay.mkv",
+			Labels: []string{"MOVIEPILOT"}, Status: 6, PercentDone: 1.0,
+			TotalSize: sz("move/Arrival.2016.1080p.BluRay.mkv"), DownloadDir: dlMovePosix,
+			Files: []bgPipeDiffTRFile{{
+				Name:   "Arrival.2016.1080p.BluRay.mkv",
+				Length: sz("move/Arrival.2016.1080p.BluRay.mkv"), BytesCompleted: sz("move/Arrival.2016.1080p.BluRay.mkv"),
+				Wanted: true, Priority: 0,
+			}},
 		},
 	}
 
@@ -849,10 +1253,14 @@ func bgPipeDiffSetupTransferScenario(baseDir string) (bgPipeDiffTransferScenario
 		{"type": "电影", "title": "Titanic", "original_title": "Titanic", "year": "1997", "tmdbid": 597, "names": []string{"Titanic"}},
 		{"type": "电影", "title": "Dune", "original_title": "Dune", "year": "2021", "tmdbid": 438631, "names": []string{"Dune", "沙丘"}},
 		{"type": "电影", "title": "AlreadyInHistory", "original_title": "AlreadyInHistory", "year": "2021", "tmdbid": 90001, "names": []string{"AlreadyInHistory"}},
+		{"type": "电影", "title": "Interstellar", "original_title": "Interstellar", "year": "2014", "tmdbid": 157336, "names": []string{"Interstellar", "星际穿越"}},
+		{"type": "电视剧", "title": "暗黑", "original_title": "Dark", "year": "2017", "tmdbid": 70523, "names": []string{"Dark", "暗黑"}},
+		{"type": "电影", "title": "Arrival", "original_title": "Arrival", "year": "2016", "tmdbid": 329865, "names": []string{"Arrival", "降临"}},
 	}
 
 	seedDLHist := []map[string]any{
-		{"path": p(dlRoot, "Three.Body.S01E05.1080p.WEB-DL.mkv"), "type": "电视剧", "title": "三体", "year": "2023", "tmdbid": 154516, "download_hash": bgPipeDiffHashTV, "torrent_name": "Three.Body.S01E05.1080p.WEB-DL.mkv"},
+		{"path": p(dlRoot, "Three.Body.S01E05.1080p.WEB-DL.mkv"), "type": "电视剧", "title": "三体", "year": "2023", "tmdbid": 154516, "downloader": "qBittorrent", "download_hash": bgPipeDiffHashTV, "torrent_name": "Three.Body.S01E05.1080p.WEB-DL.mkv"},
+		{"path": p(dlRoot, "Dark.S01E01.1080p.WEB-DL.mkv"), "type": "电视剧", "title": "暗黑", "year": "2017", "tmdbid": 70523, "downloader": "Transmission", "download_hash": bgPipeDiffHashTRTV, "torrent_name": "Dark.S01E01.1080p.WEB-DL.mkv"},
 	}
 	seedTRHist := []map[string]any{
 		{"src": p(dlRoot, "AlreadyInHistory.2021.1080p.mkv"), "dest": p(libRoot, "AlreadyInHistory (2021)/AlreadyInHistory (2021) - 1080p.mkv"), "mode": "copy", "type": "电影", "title": "AlreadyInHistory", "year": "2021", "tmdbid": 90001, "download_hash": bgPipeDiffHashAlreadyHis, "status": true},
@@ -867,7 +1275,14 @@ func bgPipeDiffSetupTransferScenario(baseDir string) (bgPipeDiffTransferScenario
 			"library_type_folder": false, "library_category_folder": false,
 		},
 		{
-			"name": "main-dir", "storage": "local", "download_path": dlPosix, "priority": 2,
+			"name": "move-dir", "storage": "local", "download_path": dlMovePosix, "priority": 2,
+			"monitor_type": "downloader", "transfer_type": "move", "overwrite_mode": "never",
+			"library_storage": "local", "library_path": libPosix,
+			"renaming": true, "scraping": false, "notify": false,
+			"library_type_folder": false, "library_category_folder": false,
+		},
+		{
+			"name": "main-dir", "storage": "local", "download_path": dlPosix, "priority": 3,
 			"monitor_type": "downloader", "transfer_type": "copy", "overwrite_mode": "never",
 			"library_storage": "local", "library_path": libPosix,
 			"renaming": true, "scraping": false, "notify": false,
@@ -884,8 +1299,16 @@ func bgPipeDiffSetupTransferScenario(baseDir string) (bgPipeDiffTransferScenario
 			LibraryTypeFolder: bgPipeDiffBoolPtr(false), LibraryCategoryFolder: bgPipeDiffBoolPtr(false),
 		},
 		{
-			Name: bgPipeDiffStrPtr("main-dir"), Storage: bgPipeDiffStrPtr("local"), DownloadPath: bgPipeDiffStrPtr(dlPosix),
+			Name: bgPipeDiffStrPtr("move-dir"), Storage: bgPipeDiffStrPtr("local"), DownloadPath: bgPipeDiffStrPtr(dlMovePosix),
 			Priority: bgPipeDiffIntPtr(2), MonitorType: bgPipeDiffStrPtr("downloader"),
+			TransferType: bgPipeDiffStrPtr("move"), OverwriteMode: bgPipeDiffStrPtr("never"),
+			LibraryStorage: bgPipeDiffStrPtr("local"), LibraryPath: bgPipeDiffStrPtr(libPosix),
+			Renaming: bgPipeDiffBoolPtr(true), Scraping: bgPipeDiffBoolPtr(false), Notify: bgPipeDiffBoolPtr(false),
+			LibraryTypeFolder: bgPipeDiffBoolPtr(false), LibraryCategoryFolder: bgPipeDiffBoolPtr(false),
+		},
+		{
+			Name: bgPipeDiffStrPtr("main-dir"), Storage: bgPipeDiffStrPtr("local"), DownloadPath: bgPipeDiffStrPtr(dlPosix),
+			Priority: bgPipeDiffIntPtr(3), MonitorType: bgPipeDiffStrPtr("downloader"),
 			TransferType: bgPipeDiffStrPtr("copy"), OverwriteMode: bgPipeDiffStrPtr("never"),
 			LibraryStorage: bgPipeDiffStrPtr("local"), LibraryPath: bgPipeDiffStrPtr(libPosix),
 			Renaming: bgPipeDiffBoolPtr(true), Scraping: bgPipeDiffBoolPtr(false), Notify: bgPipeDiffBoolPtr(false),
@@ -893,84 +1316,494 @@ func bgPipeDiffSetupTransferScenario(baseDir string) (bgPipeDiffTransferScenario
 		},
 	}
 
+	goIntents := []bgPipeDiffTransferSeedIntent{
+		{DownloaderID: bgPipeDiffQBDownloaderID, Hash: bgPipeDiffHashMovie, Media: organization.MediaContext{Source: "themoviedb", MediaID: "27205", TitleYear: "Inception (2010)", MediaType: "电影"}},
+		{DownloaderID: bgPipeDiffQBDownloaderID, Hash: bgPipeDiffHashTV, Media: organization.MediaContext{Source: "themoviedb", MediaID: "154516", TitleYear: "三体 (2023)", MediaType: "电视剧"}, Episodes: []organization.Episode{{Season: 1, Episode: 5}}},
+		{DownloaderID: bgPipeDiffQBDownloaderID, Hash: bgPipeDiffHashMultiPart, Media: organization.MediaContext{Source: "themoviedb", MediaID: "597", TitleYear: "Titanic (1997)", MediaType: "电影"}},
+		{DownloaderID: bgPipeDiffQBDownloaderID, Hash: bgPipeDiffHashTagged, Media: organization.MediaContext{Source: "themoviedb", MediaID: "90002", TitleYear: "AlreadyTagged (2022)", MediaType: "电影"}},
+		{DownloaderID: bgPipeDiffQBDownloaderID, Hash: bgPipeDiffHashAlreadyHis, Media: organization.MediaContext{Source: "themoviedb", MediaID: "90001", TitleYear: "AlreadyInHistory (2021)", MediaType: "电影"}},
+		{DownloaderID: bgPipeDiffQBDownloaderID, Hash: bgPipeDiffHashWashLatest, Media: organization.MediaContext{Source: "themoviedb", MediaID: "438631", TitleYear: "Dune (2021)", MediaType: "电影"}},
+		{DownloaderID: bgPipeDiffQBDownloaderID, Hash: bgPipeDiffHashIncomplete, Media: organization.MediaContext{Source: "themoviedb", MediaID: "90003", TitleYear: "Incomplete (2024)", MediaType: "电影"}},
+		{DownloaderID: bgPipeDiffQBDownloaderID, Hash: bgPipeDiffHashOutsideDir, Media: organization.MediaContext{Source: "themoviedb", MediaID: "90004", TitleYear: "OutsideDir (2024)", MediaType: "电影"}},
+		{DownloaderID: bgPipeDiffTRDownloaderID, Hash: bgPipeDiffHashTRMovie, Media: organization.MediaContext{Source: "themoviedb", MediaID: "157336", TitleYear: "Interstellar (2014)", MediaType: "电影"}},
+		{DownloaderID: bgPipeDiffTRDownloaderID, Hash: bgPipeDiffHashTRTV, Media: organization.MediaContext{Source: "themoviedb", MediaID: "70523", TitleYear: "暗黑 (2017)", MediaType: "电视剧"}, Episodes: []organization.Episode{{Season: 1, Episode: 1}}},
+		{DownloaderID: bgPipeDiffTRDownloaderID, Hash: bgPipeDiffHashTRTagged, Media: organization.MediaContext{Source: "themoviedb", MediaID: "90005", TitleYear: "TRAlreadyTagged (2023)", MediaType: "电影"}},
+		{DownloaderID: bgPipeDiffTRDownloaderID, Hash: bgPipeDiffHashTRIncomplete, Media: organization.MediaContext{Source: "themoviedb", MediaID: "90006", TitleYear: "TRIncomplete (2024)", MediaType: "电影"}},
+		{DownloaderID: bgPipeDiffTRDownloaderID, Hash: bgPipeDiffHashTRMove, Media: organization.MediaContext{Source: "themoviedb", MediaID: "329865", TitleYear: "Arrival (2016)", MediaType: "电影"}},
+	}
+
 	return bgPipeDiffTransferScenario{
 		dlRoot: dlRoot, libRoot: libRoot, outsideRoot: outsideRoot,
-		torrents: torrents, filesByHash: map[string][]bgPipeDiffQBFile{},
+		qbTorrents: qbTorrents, qbFiles: qbFiles, trTorrents: trTorrents,
 		mediaCatalog: mediaCatalog, seedDLHist: seedDLHist, seedTRHist: seedTRHist,
-		dirsV2: dirsV2, dirsGo: dirsGo,
+		dirsV2: dirsV2, dirsGo: dirsGo, goIntents: goIntents,
 	}, nil
 }
 
-func bgPipeDiffRunGoDownloadTransfer(fakeQB *bgPipeDiffFakeQBServer) (bgPipeDiffTransferResult, error) {
-	tmpDir, err := os.MkdirTemp("", "mp-go-bg-transfer-*")
-	if err != nil {
-		return bgPipeDiffTransferResult{}, err
-	}
-	defer os.RemoveAll(tmpDir)
+// bgPipeDiffRealOrgStore implements the exact production store interfaces for
+// downloadflow.ReconciliationHandler, organizationflow.PlanningService, and
+// organizationflow.Handler without any duplicate business logic.
+type bgPipeDiffRealOrgStore struct {
+	mu           sync.Mutex
+	dirs         []downloadconfig.Directory
+	intents      map[uuid.UUID]downloader.Intent
+	targets      []downloader.ReconciliationTarget
+	downloaderBy map[uuid.UUID]string
+	successIn    map[uuid.UUID]organization.SuccessInput
+	batches      map[uuid.UUID]*database.OrganizationBatch
+	batchByInt   map[uuid.UUID]uuid.UUID
+	filesByBatch map[uuid.UUID][]*database.OrganizationFile
+	snapshots    map[uuid.UUID][]organization.SuccessSnapshot
+	seededHist   []bgPipeDiffTransferHistoryView
+	nextFileID   int64
+	dlRoot       string
+	libRoot      string
+}
 
-	sc, err := bgPipeDiffSetupTransferScenario(tmpDir)
-	if err != nil {
-		return bgPipeDiffTransferResult{}, err
+func newBGPipeDiffRealOrgStore(sc bgPipeDiffTransferScenario, baseTime time.Time) *bgPipeDiffRealOrgStore {
+	s := &bgPipeDiffRealOrgStore{
+		dirs:         sc.dirsGo,
+		intents:      make(map[uuid.UUID]downloader.Intent, len(sc.goIntents)),
+		downloaderBy: make(map[uuid.UUID]string, len(sc.goIntents)),
+		successIn:    make(map[uuid.UUID]organization.SuccessInput, len(sc.goIntents)),
+		batches:      make(map[uuid.UUID]*database.OrganizationBatch),
+		batchByInt:   make(map[uuid.UUID]uuid.UUID),
+		filesByBatch: make(map[uuid.UUID][]*database.OrganizationFile),
+		snapshots:    make(map[uuid.UUID][]organization.SuccessSnapshot),
+		dlRoot:       sc.dlRoot,
+		libRoot:      sc.libRoot,
 	}
-	fakeQB.Reset(sc.torrents, sc.filesByHash)
-
-	client, err := app.NewQBittorrentTransferClient(fakeQB.URL(), "admin", "parity-password", "qBittorrent", 10*time.Second)
-	if err != nil {
-		return bgPipeDiffTransferResult{}, err
-	}
-
-	dlHist := map[string]app.DownloadHistoryLookup{
-		bgPipeDiffHashTV: {
-			DownloadHash: bgPipeDiffHashTV, Type: "电视剧", Title: "三体", Year: "2023", TMDBID: 154516,
-		},
-	}
-	seedSrc := filepath.ToSlash(filepath.Join(sc.dlRoot, "AlreadyInHistory.2021.1080p.mkv"))
-	seedDest := filepath.ToSlash(filepath.Join(sc.libRoot, "AlreadyInHistory (2021)", "AlreadyInHistory (2021) - 1080p.mkv"))
-	store := &bgPipeDiffMemTransferStore{
-		dirs:   sc.dirsGo,
-		dlHist: dlHist,
-		trHist: []app.TransferHistoryRecord{
-			{
-				ID: 1, Src: seedSrc, Dest: seedDest, Mode: "copy", Type: "电影",
-				Title: "AlreadyInHistory", Year: "2021", TMDBID: 90001,
-				DownloadHash: bgPipeDiffHashAlreadyHis, Status: true,
-			},
-		},
-		dlRoot:  sc.dlRoot,
-		libRoot: sc.libRoot,
-	}
-
-	worker, err := app.NewDownloadTransferWorker(client, store, "MOVIEPILOT", organization.NamingTemplates{
-		Movie: organization.DefaultMovieRenameFormat,
-		TV:    organization.DefaultTVRenameFormat,
-	})
-	if err != nil {
-		return bgPipeDiffTransferResult{}, err
-	}
-	worker.SetMediaResolver(func(_ context.Context, parsed media.ParseResult, _ string) (app.DownloadHistoryLookup, bool) {
-		name := strings.ToLower(strings.TrimSpace(parsed.Name()))
-		switch name {
-		case "inception":
-			return app.DownloadHistoryLookup{Type: "电影", Title: "Inception", Year: "2010", TMDBID: 27205}, true
-		case "three body", "三体":
-			return app.DownloadHistoryLookup{Type: "电视剧", Title: "三体", Year: "2023", TMDBID: 154516}, true
-		case "titanic":
-			return app.DownloadHistoryLookup{Type: "电影", Title: "Titanic", Year: "1997", TMDBID: 597}, true
-		case "dune":
-			return app.DownloadHistoryLookup{Type: "电影", Title: "Dune", Year: "2021", TMDBID: 438631}, true
+	for i, seed := range sc.goIntents {
+		intentID := uuid.NewSHA1(uuid.NameSpaceOID, []byte(seed.DownloaderID+":"+seed.Hash))
+		label := fmt.Sprintf("mp-%032x", i+1)
+		updated := baseTime.Add(time.Duration(i) * time.Second).UTC()
+		s.intents[intentID] = downloader.Intent{
+			ID:          intentID,
+			Label:       label,
+			State:       downloader.IntentDownloading,
+			TorrentHash: seed.Hash,
 		}
-		return app.DownloadHistoryLookup{}, false
-	})
-
-	if _, err := worker.Process(context.Background()); err != nil {
-		return bgPipeDiffTransferResult{}, err
+		s.downloaderBy[intentID] = seed.DownloaderID
+		s.targets = append(s.targets, downloader.ReconciliationTarget{
+			ID:           intentID,
+			Username:     "admin",
+			DownloaderID: seed.DownloaderID,
+			State:        downloader.IntentDownloading,
+			TorrentHash:  seed.Hash,
+			UpdatedAt:    updated,
+		})
+		s.successIn[intentID] = organization.SuccessInput{
+			IntentID:   intentID,
+			Version:    organization.CurrentSuccessVersion,
+			Username:   "admin",
+			Background: true,
+			Media:      seed.Media,
+			Episodes:   seed.Episodes,
+		}
 	}
+	// Seed pre-existing successful transfer history row (AlreadyInHistory).
+	s.seededHist = []bgPipeDiffTransferHistoryView{{
+		SrcRel:       "AlreadyInHistory.2021.1080p.mkv",
+		DestRel:      "AlreadyInHistory (2021)/AlreadyInHistory (2021) - 1080p.mkv",
+		Mode:         "copy",
+		Type:         "电影",
+		Title:        "AlreadyInHistory",
+		Year:         "2021",
+		DownloadHash: bgPipeDiffHashAlreadyHis,
+		Status:       true,
+	}}
+	return s
+}
 
+func (s *bgPipeDiffRealOrgStore) ListDownloadReconciliationTargets(
+	_ context.Context,
+	cutoff time.Time,
+	afterUpdatedAt time.Time,
+	afterID uuid.UUID,
+	limit int,
+) ([]downloader.ReconciliationTarget, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]downloader.ReconciliationTarget, 0, len(s.targets))
+	for _, t := range s.targets {
+		if t.UpdatedAt.After(cutoff) {
+			continue
+		}
+		if !afterUpdatedAt.IsZero() {
+			if t.UpdatedAt.Before(afterUpdatedAt) || (t.UpdatedAt.Equal(afterUpdatedAt) && t.ID.String() <= afterID.String()) {
+				continue
+			}
+		}
+		out = append(out, t)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (s *bgPipeDiffRealOrgStore) CompareAndSwapDownloadIntent(
+	_ context.Context,
+	_ string,
+	id uuid.UUID,
+	fromStates []downloader.IntentState,
+	next downloader.IntentState,
+	torrentHash string,
+) (downloader.Intent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	intent, ok := s.intents[id]
+	if !ok {
+		return downloader.Intent{}, database.ErrDownloadIntentNotFound
+	}
+	matched := false
+	for _, st := range fromStates {
+		if intent.State == st {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return downloader.Intent{}, database.ErrDownloadIntentStateConflict
+	}
+	intent.State = next
+	if torrentHash != "" {
+		intent.TorrentHash = torrentHash
+	}
+	s.intents[id] = intent
+	for i := range s.targets {
+		if s.targets[i].ID == id {
+			s.targets[i].State = next
+		}
+	}
+	return intent, nil
+}
+
+func (s *bgPipeDiffRealOrgStore) TransitionSubscriptionEpisodesByIntent(context.Context, string, uuid.UUID, []subscription.SubscriptionEpisodeState, subscription.SubscriptionEpisodeState) (int64, error) {
+	return 0, nil
+}
+
+func (s *bgPipeDiffRealOrgStore) CompareAndSwapSubscriptionStateByIntent(context.Context, string, uuid.UUID, subscription.State, subscription.State) error {
+	return nil
+}
+
+func (s *bgPipeDiffRealOrgStore) RecoverSubscriptionDownloadIntent(context.Context, string, uuid.UUID, []downloader.IntentState, *time.Time) error {
+	return nil
+}
+
+func (s *bgPipeDiffRealOrgStore) GetDownloadIntent(_ context.Context, _ string, id uuid.UUID) (downloader.Intent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	intent, ok := s.intents[id]
+	if !ok {
+		return downloader.Intent{}, database.ErrDownloadIntentNotFound
+	}
+	return intent, nil
+}
+
+func (s *bgPipeDiffRealOrgStore) GetDownloadIntentSuccessInput(_ context.Context, _ string, id uuid.UUID) (organization.SuccessInput, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	in, ok := s.successIn[id]
+	if !ok {
+		return organization.SuccessInput{}, errors.New("success input not found")
+	}
+	return in.Clone(), nil
+}
+
+func (s *bgPipeDiffRealOrgStore) GetSetting(_ context.Context, key string, target any) (bool, error) {
+	if key != "Directories" {
+		return false, nil
+	}
+	dirsPtr, ok := target.(*[]downloadconfig.Directory)
+	if !ok {
+		return false, errors.New("unexpected setting target")
+	}
+	*dirsPtr = append([]downloadconfig.Directory(nil), s.dirs...)
+	return true, nil
+}
+
+func (s *bgPipeDiffRealOrgStore) HasSuccessfulTransferSource(_ context.Context, sourcePath string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rel, err := filepath.Rel(s.dlRoot, filepath.Clean(filepath.FromSlash(sourcePath)))
+	if err == nil {
+		relPosix := filepath.ToSlash(rel)
+		for _, seeded := range s.seededHist {
+			if seeded.Status && strings.EqualFold(seeded.SrcRel, relPosix) {
+				return true, nil
+			}
+		}
+	}
+	norm := filepath.ToSlash(filepath.Clean(filepath.FromSlash(sourcePath)))
+	for _, files := range s.filesByBatch {
+		for _, f := range files {
+			if f.State == database.OrganizationFileCompleted &&
+				strings.EqualFold(filepath.ToSlash(filepath.Clean(f.SourcePath)), norm) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (s *bgPipeDiffRealOrgStore) CreateOrganizationBatch(
+	_ context.Context,
+	_ string,
+	intentID uuid.UUID,
+	sourceRoot string,
+	plan organizer.Plan,
+	snapshots []organization.SuccessSnapshot,
+) (database.OrganizationBatch, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if existingID, ok := s.batchByInt[intentID]; ok {
+		return *s.batches[existingID], nil
+	}
+	batchID := uuid.NewSHA1(intentID, []byte(plan.ID))
+	batch := &database.OrganizationBatch{
+		ID:         batchID,
+		IntentID:   intentID,
+		State:      database.OrganizationBatchPlanned,
+		SourceRoot: sourceRoot,
+		Plan:       plan,
+	}
+	s.batches[batchID] = batch
+	s.batchByInt[intentID] = batchID
+	files := make([]*database.OrganizationFile, 0, len(plan.Operations))
+	for i, op := range plan.Operations {
+		s.nextFileID++
+		files = append(files, &database.OrganizationFile{
+			ID:             s.nextFileID,
+			BatchID:        batchID,
+			Ordinal:        i,
+			SourcePath:     op.Source,
+			TargetPath:     op.Target,
+			Mode:           op.Mode,
+			ExpectedSize:   op.ExpectedSize,
+			ExpectedSHA256: op.ExpectedSHA256,
+			State:          database.OrganizationFilePlanned,
+		})
+	}
+	s.filesByBatch[batchID] = files
+	cloned := make([]organization.SuccessSnapshot, len(snapshots))
+	for i := range snapshots {
+		cloned[i] = snapshots[i].Clone()
+	}
+	s.snapshots[batchID] = cloned
+	return *batch, nil
+}
+
+func (s *bgPipeDiffRealOrgStore) GetOrganizationBatchByIntent(_ context.Context, _ string, intentID uuid.UUID) (database.OrganizationBatch, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	batchID, ok := s.batchByInt[intentID]
+	if !ok {
+		return database.OrganizationBatch{}, database.ErrOrganizationBatchNotFound
+	}
+	return *s.batches[batchID], nil
+}
+
+func (s *bgPipeDiffRealOrgStore) ClaimOrganizationBatch(_ context.Context, batchID uuid.UUID, _ time.Time, _ time.Duration) (database.OrganizationBatch, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	batch, ok := s.batches[batchID]
+	if !ok || batch.State == database.OrganizationBatchCompleted {
+		return database.OrganizationBatch{}, false, nil
+	}
+	batch.State = database.OrganizationBatchOrganizing
+	batch.LeaseToken = uuid.New()
+	return *batch, true, nil
+}
+
+func (s *bgPipeDiffRealOrgStore) RenewOrganizationBatchLease(context.Context, uuid.UUID, uuid.UUID, time.Time, time.Duration) error {
+	return nil
+}
+
+func (s *bgPipeDiffRealOrgStore) ClaimOrganizationFiles(_ context.Context, batchID, _ uuid.UUID, limit int) ([]database.OrganizationFile, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var claimed []database.OrganizationFile
+	for _, f := range s.filesByBatch[batchID] {
+		if f.State != database.OrganizationFilePlanned {
+			continue
+		}
+		f.State = database.OrganizationFileOrganizing
+		claimed = append(claimed, *f)
+		if len(claimed) >= limit {
+			break
+		}
+	}
+	return claimed, nil
+}
+
+func (s *bgPipeDiffRealOrgStore) CompleteOrganizationFile(_ context.Context, batchID, _ uuid.UUID, fileID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, f := range s.filesByBatch[batchID] {
+		if f.ID == fileID {
+			f.State = database.OrganizationFileCompleted
+			return nil
+		}
+	}
+	return nil
+}
+
+func (s *bgPipeDiffRealOrgStore) FailOrganizationFile(_ context.Context, batchID, _ uuid.UUID, fileID int64, stableErr string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, f := range s.filesByBatch[batchID] {
+		if f.ID == fileID {
+			f.State = database.OrganizationFileFailed
+			f.LastError = stableErr
+			return nil
+		}
+	}
+	return nil
+}
+
+func (s *bgPipeDiffRealOrgStore) FailOrganizationBatch(_ context.Context, batchID, _ uuid.UUID, _ time.Time, stableErr string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if batch, ok := s.batches[batchID]; ok {
+		batch.State = database.OrganizationBatchFailed
+		batch.LastError = stableErr
+	}
+	return nil
+}
+
+func (s *bgPipeDiffRealOrgStore) CompleteOrganizationBatchForIndexing(_ context.Context, batchID, _ uuid.UUID, _ mediaindex.CompletionPlan) (uuid.UUID, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if batch, ok := s.batches[batchID]; ok {
+		batch.State = database.OrganizationBatchCompleted
+	}
+	return uuid.New(), true, nil
+}
+
+func (s *bgPipeDiffRealOrgStore) RecoverExpiredOrganizationLeases(context.Context, time.Time, int) (int64, error) {
+	return 0, nil
+}
+
+func (s *bgPipeDiffRealOrgStore) ListDueOrganizationBatchIDs(context.Context, time.Time, int) ([]uuid.UUID, error) {
+	return nil, nil
+}
+
+func (s *bgPipeDiffRealOrgStore) ResolveIntentTorrent(_ context.Context, intentID uuid.UUID) (string, string, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dlID := s.downloaderBy[intentID]
+	intent, ok := s.intents[intentID]
+	if !ok || dlID == "" || intent.TorrentHash == "" {
+		return "", "", false, nil
+	}
+	return dlID, intent.TorrentHash, true, nil
+}
+
+func (s *bgPipeDiffRealOrgStore) TransferHistoryViews() []bgPipeDiffTransferHistoryView {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	views := append([]bgPipeDiffTransferHistoryView(nil), s.seededHist...)
+	for batchID, files := range s.filesByBatch {
+		batch := s.batches[batchID]
+		intent := s.intents[batch.IntentID]
+		in := s.successIn[batch.IntentID]
+		title, year := bgPipeDiffSplitTitleYear(in.Media.TitleYear)
+		for _, f := range files {
+			srcRel := filepath.ToSlash(f.SourcePath)
+			if rel, err := filepath.Rel(s.dlRoot, f.SourcePath); err == nil {
+				srcRel = filepath.ToSlash(rel)
+			}
+			destRel := filepath.ToSlash(f.TargetPath)
+			if rel, err := filepath.Rel(s.libRoot, f.TargetPath); err == nil {
+				destRel = filepath.ToSlash(rel)
+			}
+			parsed := media.ParsePath(f.SourcePath, media.Options{})
+			seasonsStr, episodesStr := bgPipeDiffFormatSE(parsed, in.Media.MediaType)
+			views = append(views, bgPipeDiffTransferHistoryView{
+				SrcRel:       srcRel,
+				DestRel:      destRel,
+				Mode:         string(f.Mode),
+				Type:         in.Media.MediaType,
+				Title:        title,
+				Year:         year,
+				Seasons:      seasonsStr,
+				Episodes:     episodesStr,
+				DownloadHash: strings.ToLower(intent.TorrentHash),
+				Status:       f.State == database.OrganizationFileCompleted,
+			})
+		}
+	}
+	sort.Slice(views, func(i, j int) bool { return views[i].SrcRel < views[j].SrcRel })
+	return views
+}
+
+func bgPipeDiffSplitTitleYear(titleYear string) (string, string) {
+	v := strings.TrimSpace(titleYear)
+	open := strings.LastIndex(v, "(")
+	if open < 0 || !strings.HasSuffix(v, ")") {
+		return v, ""
+	}
+	year := strings.TrimSpace(v[open+1 : len(v)-1])
+	if len(year) != 4 {
+		return v, ""
+	}
+	return strings.TrimSpace(v[:open]), year
+}
+
+func bgPipeDiffFormatSE(parsed media.ParseResult, mediaType string) (string, string) {
+	if mediaType != "电视剧" {
+		return "", ""
+	}
+	seasonsStr := ""
+	if parsed.BeginSeason > 0 {
+		seasonsStr = fmt.Sprintf("S%02d", parsed.BeginSeason)
+	}
+	episodesStr := ""
+	if parsed.BeginEpisode > 0 {
+		if parsed.EndEpisode > parsed.BeginEpisode {
+			episodesStr = fmt.Sprintf("E%02d-E%02d", parsed.BeginEpisode, parsed.EndEpisode)
+		} else {
+			episodesStr = fmt.Sprintf("E%02d", parsed.BeginEpisode)
+		}
+	}
+	return seasonsStr, episodesStr
+}
+
+type bgPipeDiffOrgBatchQueue struct {
+	mu   sync.Mutex
+	args []organizationflow.OrganizationArgs
+}
+
+func (q *bgPipeDiffOrgBatchQueue) EnqueueOrganization(_ context.Context, args organizationflow.OrganizationArgs) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.args = append(q.args, args)
+	return nil
+}
+
+func (q *bgPipeDiffOrgBatchQueue) EnqueueMediaIndex(context.Context, organizationflow.MediaIndexArgs) error {
+	return nil
+}
+
+func (q *bgPipeDiffOrgBatchQueue) MediaIndexCompletionPlan(context.Context, organizer.Plan) (mediaindex.CompletionPlan, error) {
+	return mediaindex.CompletionPlan{}, nil
+}
+
+func (q *bgPipeDiffOrgBatchQueue) Drain() []organizationflow.OrganizationArgs {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	out := append([]organizationflow.OrganizationArgs(nil), q.args...)
+	q.args = nil
+	return out
+}
+
+func bgPipeDiffCollectQBTagged(fakeQB *bgPipeDiffFakeQBServer) []string {
 	tagCalls, _, _, _ := fakeQB.Snapshot()
 	taggedSet := make(map[string]struct{})
 	for _, tc := range tagCalls {
 		for _, tg := range tc.Tags {
-			if tg == app.TransferredTorrentTag {
+			if tg == downloader.TransferredTorrentTag {
 				for _, h := range tc.Hashes {
 					taggedSet[h] = struct{}{}
 				}
@@ -982,34 +1815,120 @@ func bgPipeDiffRunGoDownloadTransfer(fakeQB *bgPipeDiffFakeQBServer) (bgPipeDiff
 		tagged = append(tagged, h)
 	}
 	sort.Strings(tagged)
+	return tagged
+}
 
-	histViews := make([]bgPipeDiffTransferHistoryView, 0, len(store.trHist))
-	for _, r := range store.trHist {
-		srcRel := r.Src
-		if rel, err := filepath.Rel(sc.dlRoot, filepath.FromSlash(r.Src)); err == nil {
-			srcRel = filepath.ToSlash(rel)
+func bgPipeDiffCollectTRTagged(fakeTR *bgPipeDiffFakeTRServer) []string {
+	tagCalls, _, _ := fakeTR.Snapshot()
+	taggedSet := make(map[string]struct{})
+	for _, tc := range tagCalls {
+		for _, lbl := range tc.Labels {
+			if lbl == downloader.TransferredTorrentTag {
+				for _, h := range tc.Hashes {
+					taggedSet[h] = struct{}{}
+				}
+			}
 		}
-		destRel := r.Dest
-		if rel, err := filepath.Rel(sc.libRoot, filepath.FromSlash(r.Dest)); err == nil {
-			destRel = filepath.ToSlash(rel)
-		}
-		histViews = append(histViews, bgPipeDiffTransferHistoryView{
-			SrcRel: srcRel, DestRel: destRel, Mode: r.Mode, Type: r.Type,
-			Title: r.Title, Year: r.Year, Seasons: r.Seasons, Episodes: r.Episodes,
-			DownloadHash: strings.ToLower(r.DownloadHash), Status: r.Status,
-		})
 	}
-	sort.Slice(histViews, func(i, j int) bool { return histViews[i].SrcRel < histViews[j].SrcRel })
+	tagged := make([]string, 0, len(taggedSet))
+	for h := range taggedSet {
+		tagged = append(tagged, h)
+	}
+	sort.Strings(tagged)
+	return tagged
+}
 
+func bgPipeDiffRunGoDownloadTransfer(fakeQB *bgPipeDiffFakeQBServer, fakeTR *bgPipeDiffFakeTRServer) (bgPipeDiffTransferResult, error) {
+	tmpDir, err := os.MkdirTemp("", "mp-go-bg-transfer-*")
+	if err != nil {
+		return bgPipeDiffTransferResult{}, err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	sc, err := bgPipeDiffSetupTransferScenario(tmpDir)
+	if err != nil {
+		return bgPipeDiffTransferResult{}, err
+	}
+	fakeQB.Reset(sc.qbTorrents, sc.qbFiles)
+	fakeTR.Reset(sc.trTorrents)
+
+	ctx := context.Background()
+	discardLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	// Construct the EXACT production multi-downloader runtime wired in internal/app/app.go
+	// (real *downloader.QBittorrent + real *downloader.Transmission via loadDownloadRuntime).
+	rt, err := app.NewDownloadDeleteLinkageRuntime(ctx, []downloadconfig.Downloader{
+		{
+			ID: bgPipeDiffQBDownloaderID, Name: "qBittorrent", Type: "qbittorrent", Enabled: true, Default: true,
+			Config: map[string]any{"host": fakeQB.URL(), "username": "admin", "password": "parity-password"},
+		},
+		{
+			ID: bgPipeDiffTRDownloaderID, Name: "Transmission", Type: "transmission", Enabled: true, Default: false,
+			Config: map[string]any{"host": fakeTR.RPCURL(), "username": "admin", "password": "parity-password"},
+		},
+	}, 10*time.Second, discardLogger)
+	if err != nil {
+		return bgPipeDiffTransferResult{}, err
+	}
+	defer rt.CloseIdleConnections()
+
+	baseTime := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+	store := newBGPipeDiffRealOrgStore(sc, baseTime)
+	queue := &bgPipeDiffOrgBatchQueue{}
+	bus := events.New(discardLogger, 64)
+	defer bus.Close()
+
+	// Wire the EXACT production organizationflow.PlanningService + organizationflow.Handler
+	// + downloadflow.ReconciliationHandler stack from internal/app/app.go!
+	planner, err := organizationflow.NewPlanningService(store, rt.SubmitterProvider(), queue)
+	if err != nil {
+		return bgPipeDiffTransferResult{}, err
+	}
+	planner.SetNamingTemplatesProvider(func() organization.NamingTemplates {
+		return organization.NamingTemplates{
+			Movie: organization.DefaultMovieRenameFormat,
+			TV:    organization.DefaultTVRenameFormat,
+		}
+	})
+
+	orgHandler, err := organizationflow.NewHandler(store, queue, queue, queue)
+	if err != nil {
+		return bgPipeDiffTransferResult{}, err
+	}
+	orgHandler.SetEventBus(bus)
+	orgHandler.SetTorrentFinalizer(store, rt.SubmitterProvider(), nil, func() string { return "MOVIEPILOT" })
+
+	reconcileHandler, err := downloadflow.NewReconciliationHandler(store, rt.SubmitterProvider(), planner)
+	if err != nil {
+		return bgPipeDiffTransferResult{}, err
+	}
+	reconcileHandler.SetEventBus(bus)
+	reconcileHandler.SetLogger(discardLogger)
+
+	// 1. Run download reconciliation sweep (polls both real qBittorrent & Transmission -> invokes PlanningService).
+	if err := reconcileHandler.HandleDownloadReconciliation(ctx, baseTime.Add(time.Minute)); err != nil {
+		return bgPipeDiffTransferResult{}, err
+	}
+
+	// 2. Execute every enqueued immutable OrganizationBatch through real organizationflow.Handler.
+	for _, args := range queue.Drain() {
+		if err := orgHandler.HandleOrganization(ctx, args); err != nil {
+			return bgPipeDiffTransferResult{}, err
+		}
+	}
+
+	_, trDelCalls, _ := fakeTR.Snapshot()
 	return bgPipeDiffTransferResult{
 		LibraryFiles:    bgPipeDiffSnapshotDirTree(sc.libRoot),
 		DownloadFiles:   bgPipeDiffSnapshotDirTree(sc.dlRoot),
-		TransferHistory: histViews,
-		TaggedHashes:    tagged,
+		TransferHistory: store.TransferHistoryViews(),
+		QBTaggedHashes:  bgPipeDiffCollectQBTagged(fakeQB),
+		TRTaggedHashes:  bgPipeDiffCollectTRTagged(fakeTR),
+		TRDeleteCalls:   trDelCalls,
 	}, nil
 }
 
-func bgPipeDiffRunV2DownloadTransfer(repoRoot, v2Root, v2Python string, fakeQB *bgPipeDiffFakeQBServer) (bgPipeDiffTransferResult, error) {
+func bgPipeDiffRunV2DownloadTransfer(repoRoot, v2Root, v2Python string, fakeQB *bgPipeDiffFakeQBServer, fakeTR *bgPipeDiffFakeTRServer) (bgPipeDiffTransferResult, error) {
 	tmpDir, err := os.MkdirTemp("", "mp-v2-bg-transfer-*")
 	if err != nil {
 		return bgPipeDiffTransferResult{}, err
@@ -1020,11 +1939,13 @@ func bgPipeDiffRunV2DownloadTransfer(repoRoot, v2Root, v2Python string, fakeQB *
 	if err != nil {
 		return bgPipeDiffTransferResult{}, err
 	}
-	fakeQB.Reset(sc.torrents, sc.filesByHash)
+	fakeQB.Reset(sc.qbTorrents, sc.qbFiles)
+	fakeTR.Reset(sc.trTorrents)
 
 	payload := map[string]any{
 		"flow":                  "download_transfer",
 		"qb_url":                fakeQB.URL(),
+		"tr_url":                fakeTR.URL(),
 		"torrent_tag":           "MOVIEPILOT",
 		"movie_rename_format":   organization.DefaultMovieRenameFormat,
 		"tv_rename_format":      organization.DefaultTVRenameFormat,
@@ -1047,28 +1968,16 @@ func bgPipeDiffRunV2DownloadTransfer(repoRoot, v2Root, v2Python string, fakeQB *
 		return bgPipeDiffTransferResult{}, fmt.Errorf("unmarshal v2 transfer result: %w", err)
 	}
 	sort.Slice(out.TransferHistory, func(i, j int) bool { return out.TransferHistory[i].SrcRel < out.TransferHistory[j].SrcRel })
-
-	tagCalls, _, _, _ := fakeQB.Snapshot()
-	taggedSet := make(map[string]struct{})
-	for _, tc := range tagCalls {
-		for _, tg := range tc.Tags {
-			if tg == app.TransferredTorrentTag {
-				for _, h := range tc.Hashes {
-					taggedSet[h] = struct{}{}
-				}
-			}
-		}
-	}
-	tagged := make([]string, 0, len(taggedSet))
-	for h := range taggedSet {
-		tagged = append(tagged, h)
-	}
-	sort.Strings(tagged)
-	out.TaggedHashes = tagged
+	_, trDelCalls, _ := fakeTR.Snapshot()
+	out.QBTaggedHashes = bgPipeDiffCollectQBTagged(fakeQB)
+	out.TRTaggedHashes = bgPipeDiffCollectTRTagged(fakeTR)
+	out.TRDeleteCalls = trDelCalls
 	return out, nil
 }
 
-// evaluateBGDownloadTransferDifferential runs live Python V2 TransferChain.process vs Go DownloadTransferWorker.
+// evaluateBGDownloadTransferDifferential runs live Python V2 TransferChain.process
+// (QbittorrentModule + TransmissionModule) vs Go's REAL production
+// downloadflow.ReconciliationHandler -> organizationflow.PlanningService -> organizationflow.Handler pipeline.
 func evaluateBGDownloadTransferDifferential(
 	repoRoot, v2Root, v2Python string,
 	addResult func(domain, item string, ok bool, detail string),
@@ -1076,38 +1985,50 @@ func evaluateBGDownloadTransferDifferential(
 	stats := APIDiffStats{Domain: "diff_bg_download_transfer"}
 	fakeQB := newBGPipeDiffFakeQBServer()
 	defer fakeQB.Close()
+	fakeTR := newBGPipeDiffFakeTRServer()
+	defer fakeTR.Close()
 
-	v2Res, err := bgPipeDiffRunV2DownloadTransfer(repoRoot, v2Root, v2Python, fakeQB)
+	v2Res, err := bgPipeDiffRunV2DownloadTransfer(repoRoot, v2Root, v2Python, fakeQB, fakeTR)
 	if err != nil {
 		return stats, err
 	}
-	goRes, err := bgPipeDiffRunGoDownloadTransfer(fakeQB)
+	goRes, err := bgPipeDiffRunGoDownloadTransfer(fakeQB, fakeTR)
 	if err != nil {
 		return stats, err
 	}
 
-	// 1. Exact library file tree (paths + contents)
+	// 1. Exact library file tree (paths + contents) across BOTH qBittorrent & Transmission
 	ok := reflect.DeepEqual(v2Res.LibraryFiles, goRes.LibraryFiles)
 	bgPipeDiffRecordCheck(&stats, addResult, "library_files_tree_and_contents", ok,
 		fmt.Sprintf("v2=%v go=%v", v2Res.LibraryFiles, goRes.LibraryFiles))
 
-	// 2. Specific scenario checks on organized destination paths
+	// 2. Exact download directory tree (confirms move-mode source deleted, copy-mode preserved)
+	dlOK := reflect.DeepEqual(v2Res.DownloadFiles, goRes.DownloadFiles)
+	bgPipeDiffRecordCheck(&stats, addResult, "download_files_tree_after_transfer", dlOK,
+		fmt.Sprintf("v2=%v go=%v", v2Res.DownloadFiles, goRes.DownloadFiles))
+
+	// 3. Specific scenario checks on organized destination paths (qBittorrent + Transmission)
 	expectedChecks := []struct {
 		name string
 		rel  string
 		want bool
 	}{
-		{"movie_inception_organized", "Inception (2010)/Inception (2010) - 2160p.mkv", true},
-		{"tv_three_body_s01e05_organized", "三体 (2023)/Season 1/三体 - S01E05 - 第 5 集.mkv", true},
-		{"multipart_titanic_cd1_organized", "Titanic (1997)/Titanic (1997)-CD1 - 1080p.mkv", true},
-		{"multipart_titanic_cd2_organized", "Titanic (1997)/Titanic (1997)-CD2 - 1080p.mkv", true},
-		{"wash_latest_dune_4k_created", "Dune (2021)/Dune (2021) - 2160p.mkv", true},
-		{"wash_latest_dune_old_1080p_deleted", "Dune (2021)/Dune (2021) - 1080p.mkv", false},
-		{"wash_latest_dune_sub_preserved", "Dune (2021)/Dune (2021) - 1080p.chs.srt", true},
-		{"wash_latest_dune_nfo_preserved", "Dune (2021)/Dune (2021) - 1080p.nfo", true},
-		{"already_tagged_skipped", "AlreadyTagged (2022)/AlreadyTagged (2022) - 1080p.mkv", false},
-		{"incomplete_torrent_skipped", "Incomplete (2024)/Incomplete (2024) - 1080p.mkv", false},
-		{"outside_monitor_dir_skipped", "OutsideDir (2024)/OutsideDir (2024) - 1080p.mkv", false},
+		{"qb_movie_inception_organized", "Inception (2010)/Inception (2010) - 2160p.mkv", true},
+		{"qb_tv_three_body_s01e05_organized", "三体 (2023)/Season 1/三体 - S01E05 - 第 5 集.mkv", true},
+		{"qb_multipart_titanic_cd1_organized", "Titanic (1997)/Titanic (1997)-CD1 - 1080p.mkv", true},
+		{"qb_multipart_titanic_cd2_organized", "Titanic (1997)/Titanic (1997)-CD2 - 1080p.mkv", true},
+		{"qb_wash_latest_dune_4k_created", "Dune (2021)/Dune (2021) - 2160p.mkv", true},
+		{"qb_wash_latest_dune_old_1080p_deleted", "Dune (2021)/Dune (2021) - 1080p.mkv", false},
+		{"qb_wash_latest_dune_sub_preserved", "Dune (2021)/Dune (2021) - 1080p.chs.srt", true},
+		{"qb_wash_latest_dune_nfo_preserved", "Dune (2021)/Dune (2021) - 1080p.nfo", true},
+		{"qb_already_tagged_skipped", "AlreadyTagged (2022)/AlreadyTagged (2022) - 1080p.mkv", false},
+		{"qb_incomplete_torrent_skipped", "Incomplete (2024)/Incomplete (2024) - 1080p.mkv", false},
+		{"qb_outside_monitor_dir_skipped", "OutsideDir (2024)/OutsideDir (2024) - 1080p.mkv", false},
+		{"tr_movie_interstellar_organized", "Interstellar (2014)/Interstellar (2014) - 1080p.mkv", true},
+		{"tr_tv_dark_s01e01_organized", "暗黑 (2017)/Season 1/暗黑 - S01E01 - 第 1 集.mkv", true},
+		{"tr_already_tagged_skipped", "TRAlreadyTagged (2023)/TRAlreadyTagged (2023) - 1080p.mkv", false},
+		{"tr_incomplete_torrent_skipped", "TRIncomplete (2024)/TRIncomplete (2024) - 1080p.mkv", false},
+		{"tr_move_arrival_organized", "Arrival (2016)/Arrival (2016) - 1080p.mkv", true},
 	}
 	for _, tc := range expectedChecks {
 		_, v2Has := v2Res.LibraryFiles[tc.rel]
@@ -1117,15 +2038,25 @@ func evaluateBGDownloadTransferDifferential(
 			fmt.Sprintf("path=%s want=%v v2=%v go=%v", tc.rel, tc.want, v2Has, goHas))
 	}
 
-	// 3. Exact TransferHistory records written
+	// 4. Exact TransferHistory records written across BOTH qBittorrent & Transmission
 	histOK := reflect.DeepEqual(v2Res.TransferHistory, goRes.TransferHistory)
 	bgPipeDiffRecordCheck(&stats, addResult, "transfer_history_records", histOK,
 		fmt.Sprintf("v2=%+v go=%+v", v2Res.TransferHistory, goRes.TransferHistory))
 
-	// 4. Exact qBittorrent 已整理 addTags calls
-	tagOK := reflect.DeepEqual(v2Res.TaggedHashes, goRes.TaggedHashes)
-	bgPipeDiffRecordCheck(&stats, addResult, "qbittorrent_transferred_tag_calls", tagOK,
-		fmt.Sprintf("v2=%v go=%v", v2Res.TaggedHashes, goRes.TaggedHashes))
+	// 5. Exact qBittorrent 已整理 addTags calls
+	qbTagOK := reflect.DeepEqual(v2Res.QBTaggedHashes, goRes.QBTaggedHashes)
+	bgPipeDiffRecordCheck(&stats, addResult, "qbittorrent_transferred_tag_calls", qbTagOK,
+		fmt.Sprintf("v2=%v go=%v", v2Res.QBTaggedHashes, goRes.QBTaggedHashes))
+
+	// 6. Exact Transmission 已整理 label calls
+	trTagOK := reflect.DeepEqual(v2Res.TRTaggedHashes, goRes.TRTaggedHashes)
+	bgPipeDiffRecordCheck(&stats, addResult, "transmission_transferred_label_calls", trTagOK,
+		fmt.Sprintf("v2=%v go=%v", v2Res.TRTaggedHashes, goRes.TRTaggedHashes))
+
+	// 7. Exact Transmission move-mode torrent-remove (delete-local-data=true) calls
+	trDelOK := reflect.DeepEqual(v2Res.TRDeleteCalls, goRes.TRDeleteCalls)
+	bgPipeDiffRecordCheck(&stats, addResult, "transmission_move_mode_torrent_remove", trDelOK,
+		fmt.Sprintf("v2=%+v go=%+v", v2Res.TRDeleteCalls, goRes.TRDeleteCalls))
 
 	return stats, nil
 }
@@ -1134,7 +2065,12 @@ func evaluateBGDownloadTransferDifferential(
 // executes the real production subscriptionflow.NewRSSHandler + NewHandler pipeline.
 
 // ============================================================================
-// FLOW 3: Delete Download Task / Transfer History Event Linkage (`diff_bg_delete_linkage`)
+// FLOW 5: Delete Download Task / Transfer History Event Linkage (`diff_bg_delete_linkage`)
+// Executes the EXACT production wiring from internal/app/app.go:
+//   app.NewDownloadDeleteLinkageRuntime (loadDownloadRuntime -> *downloader.QBittorrent + *downloader.Transmission)
+//   + app.NewDownloaderTransferAdapter
+//   + app.WireDownloadDeleteLinkage + events.Bus
+//   + organization.CanDeleteMovedTorrent
 // ============================================================================
 
 type bgPipeDiffDeleteActionResult struct {
@@ -1172,34 +2108,37 @@ type bgPipeDiffDeleteLinkageResult struct {
 	TransferHistoryDB     []bgPipeDiffHistIDView         `json:"transfer_history_db"`
 	DownloadFilesDisk     map[string]string              `json:"download_files_disk"`
 	LibraryFilesDisk      map[string]string              `json:"library_files_disk"`
-	QBDeleteCalls         []bgPipeDiffQBDeleteCall       `json:"qb_delete_calls"`
-	QBRemainingHashes     []string                       `json:"qb_remaining_hashes"`
+	QBDeleteCalls         []bgPipeDiffQBDeleteCall       `json:"qb_delete_calls,omitempty"`
+	QBRemainingHashes     []string                       `json:"qb_remaining_hashes,omitempty"`
+	TRDeleteCalls         []bgPipeDiffTRDeleteCall       `json:"tr_delete_calls,omitempty"`
+	TRRemainingHashes     []string                       `json:"tr_remaining_hashes,omitempty"`
 }
 
 const (
 	bgPipeDiffDelHashSingle     = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
 	bgPipeDiffDelHashMulti      = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
 	bgPipeDiffDelHashDestOnly   = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
-	bgPipeDiffDelHashMissingQB  = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+	bgPipeDiffDelHashMissingDL  = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
 	bgPipeDiffDelHashMoveAllDel = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
 	bgPipeDiffDelHashMoveSib    = "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6"
 	bgPipeDiffDelHashRemoveDL   = "0707070707070707070707070707070707070707"
 )
 
 type bgPipeDiffDeleteScenario struct {
-	dlRoot      string
-	libRoot     string
-	torrents    []bgPipeDiffQBTorrent
-	filesByHash map[string][]bgPipeDiffQBFile
-	dirsV2      []map[string]any
-	dirsGo      []downloadconfig.Directory
-	dlHist      []map[string]any
-	dlFiles     []map[string]any
-	trHist      []map[string]any
-	actions     []map[string]any
+	dlRoot     string
+	libRoot    string
+	qbTorrents []bgPipeDiffQBTorrent
+	qbFiles    map[string][]bgPipeDiffQBFile
+	trTorrents []bgPipeDiffTRTorrent
+	dirsV2     []map[string]any
+	dirsGo     []downloadconfig.Directory
+	dlHist     []map[string]any
+	dlFiles    []map[string]any
+	trHist     []map[string]any
+	actions    []map[string]any
 }
 
-func bgPipeDiffSetupDeleteScenario(baseDir string) (bgPipeDiffDeleteScenario, error) {
+func bgPipeDiffSetupDeleteScenario(baseDir, downloaderName string) (bgPipeDiffDeleteScenario, error) {
 	dlRoot := filepath.Join(baseDir, "downloads")
 	libRoot := filepath.Join(baseDir, "library")
 	for _, d := range []string{dlRoot, libRoot} {
@@ -1208,13 +2147,12 @@ func bgPipeDiffSetupDeleteScenario(baseDir string) (bgPipeDiffDeleteScenario, er
 		}
 	}
 
-	// Disk files under downloads/
 	dlDisk := map[string]string{
 		"SingleMovie/Single.2024.1080p.mkv":    "single-src",
 		"MultiShow/Show.S01E01.1080p.mkv":      "multi-ep1-src",
 		"MultiShow/Show.S01E02.1080p.mkv":      "multi-ep2-sibling-src",
 		"DestOnly/DestOnly.2024.1080p.mkv":     "destonly-src",
-		"MissingQB/Untracked.2024.1080p.mkv":   "untracked-src",
+		"MissingDL/Untracked.2024.1080p.mkv":   "untracked-src",
 		"MoveSibling/MoveSib.S01E02.1080p.mkv": "move-sibling-still-on-disk",
 	}
 	for rel, body := range dlDisk {
@@ -1222,7 +2160,6 @@ func bgPipeDiffSetupDeleteScenario(baseDir string) (bgPipeDiffDeleteScenario, er
 			return bgPipeDiffDeleteScenario{}, err
 		}
 	}
-	// Disk files under library/
 	libDisk := map[string]string{
 		"Single (2024)/Single (2024) - 1080p.mkv":       "single-dest",
 		"MultiShow (2024)/Season 1/Show - S01E01.mkv":   "multi-ep1-dest",
@@ -1241,7 +2178,7 @@ func bgPipeDiffSetupDeleteScenario(baseDir string) (bgPipeDiffDeleteScenario, er
 	dlPosix := filepath.ToSlash(dlRoot)
 	libPosix := filepath.ToSlash(libRoot)
 
-	torrents := []bgPipeDiffQBTorrent{
+	qbTorrents := []bgPipeDiffQBTorrent{
 		{Hash: bgPipeDiffDelHashSingle, Name: "SingleMovie", Progress: 1.0, State: "uploading", Tags: "MOVIEPILOT", SavePath: dlPosix, ContentPath: p(dlRoot, "SingleMovie")},
 		{Hash: bgPipeDiffDelHashMulti, Name: "MultiShow", Progress: 1.0, State: "uploading", Tags: "MOVIEPILOT", SavePath: dlPosix, ContentPath: p(dlRoot, "MultiShow")},
 		{Hash: bgPipeDiffDelHashDestOnly, Name: "DestOnly", Progress: 1.0, State: "uploading", Tags: "MOVIEPILOT", SavePath: dlPosix, ContentPath: p(dlRoot, "DestOnly")},
@@ -1249,42 +2186,59 @@ func bgPipeDiffSetupDeleteScenario(baseDir string) (bgPipeDiffDeleteScenario, er
 		{Hash: bgPipeDiffDelHashMoveSib, Name: "MoveSibling", Progress: 1.0, State: "uploading", Tags: "MOVIEPILOT", SavePath: dlPosix, ContentPath: p(dlRoot, "MoveSibling")},
 		{Hash: bgPipeDiffDelHashRemoveDL, Name: "DirectRemove", Progress: 0.5, State: "downloading", Tags: "MOVIEPILOT", SavePath: dlPosix, ContentPath: p(dlRoot, "DirectRemove")},
 	}
-	filesByHash := map[string][]bgPipeDiffQBFile{
+	qbFiles := map[string][]bgPipeDiffQBFile{
 		bgPipeDiffDelHashMoveAllDel: {
-			{Index: 0, Name: "MoveAllGone/AllMoved.2024.1080p.mkv", Size: 1000, Priority: 1},
+			{Index: 0, Name: "MoveAllGone/AllMoved.2024.1080p.mkv", Size: 1000, Priority: 1, Progress: 1.0},
 		},
 		bgPipeDiffDelHashMoveSib: {
-			{Index: 0, Name: "MoveSibling/MoveSib.S01E01.1080p.mkv", Size: 1000, Priority: 1},
-			{Index: 1, Name: "MoveSibling/MoveSib.S01E02.1080p.mkv", Size: 1000, Priority: 1},
+			{Index: 0, Name: "MoveSibling/MoveSib.S01E01.1080p.mkv", Size: 1000, Priority: 1, Progress: 1.0},
+			{Index: 1, Name: "MoveSibling/MoveSib.S01E02.1080p.mkv", Size: 1000, Priority: 1, Progress: 1.0},
 		},
+	}
+	trTorrents := []bgPipeDiffTRTorrent{
+		{ID: 1, HashString: bgPipeDiffDelHashSingle, Name: "SingleMovie", Labels: []string{"MOVIEPILOT"}, Status: 6, PercentDone: 1.0, TotalSize: 100, DownloadDir: dlPosix},
+		{ID: 2, HashString: bgPipeDiffDelHashMulti, Name: "MultiShow", Labels: []string{"MOVIEPILOT"}, Status: 6, PercentDone: 1.0, TotalSize: 200, DownloadDir: dlPosix},
+		{ID: 3, HashString: bgPipeDiffDelHashDestOnly, Name: "DestOnly", Labels: []string{"MOVIEPILOT"}, Status: 6, PercentDone: 1.0, TotalSize: 100, DownloadDir: dlPosix},
+		{
+			ID: 4, HashString: bgPipeDiffDelHashMoveAllDel, Name: "MoveAllGone", Labels: []string{"MOVIEPILOT"}, Status: 6, PercentDone: 1.0, TotalSize: 1000, DownloadDir: dlPosix,
+			Files: []bgPipeDiffTRFile{{Name: "MoveAllGone/AllMoved.2024.1080p.mkv", Length: 1000, BytesCompleted: 1000, Wanted: true, Priority: 0}},
+		},
+		{
+			ID: 5, HashString: bgPipeDiffDelHashMoveSib, Name: "MoveSibling", Labels: []string{"MOVIEPILOT"}, Status: 6, PercentDone: 1.0, TotalSize: 2000, DownloadDir: dlPosix,
+			Files: []bgPipeDiffTRFile{
+				{Name: "MoveSibling/MoveSib.S01E01.1080p.mkv", Length: 1000, BytesCompleted: 1000, Wanted: true, Priority: 0},
+				{Name: "MoveSibling/MoveSib.S01E02.1080p.mkv", Length: 1000, BytesCompleted: 1000, Wanted: true, Priority: 0},
+			},
+		},
+		{ID: 6, HashString: bgPipeDiffDelHashRemoveDL, Name: "DirectRemove", Labels: []string{"MOVIEPILOT"}, Status: 4, PercentDone: 0.5, TotalSize: 1000, DownloadDir: dlPosix},
 	}
 
 	dlHist := []map[string]any{
-		{"id": 1, "path": p(dlRoot, "SingleMovie"), "type": "电影", "title": "Single", "year": "2024", "download_hash": bgPipeDiffDelHashSingle, "torrent_name": "SingleMovie"},
-		{"id": 2, "path": p(dlRoot, "MultiShow"), "type": "电视剧", "title": "MultiShow", "year": "2024", "download_hash": bgPipeDiffDelHashMulti, "torrent_name": "MultiShow"},
-		{"id": 3, "path": p(dlRoot, "DestOnly"), "type": "电影", "title": "DestOnly", "year": "2024", "download_hash": bgPipeDiffDelHashDestOnly, "torrent_name": "DestOnly"},
+		{"id": 1, "path": p(dlRoot, "SingleMovie"), "type": "电影", "title": "Single", "year": "2024", "downloader": downloaderName, "download_hash": bgPipeDiffDelHashSingle, "torrent_name": "SingleMovie"},
+		{"id": 2, "path": p(dlRoot, "MultiShow"), "type": "电视剧", "title": "MultiShow", "year": "2024", "downloader": downloaderName, "download_hash": bgPipeDiffDelHashMulti, "torrent_name": "MultiShow"},
+		{"id": 3, "path": p(dlRoot, "DestOnly"), "type": "电影", "title": "DestOnly", "year": "2024", "downloader": downloaderName, "download_hash": bgPipeDiffDelHashDestOnly, "torrent_name": "DestOnly"},
 	}
 	dlFiles := []map[string]any{
-		{"id": 1, "download_hash": bgPipeDiffDelHashSingle, "fullpath": p(dlRoot, "SingleMovie/Single.2024.1080p.mkv"), "savepath": dlPosix, "filepath": "SingleMovie/Single.2024.1080p.mkv", "torrentname": "SingleMovie", "state": 1},
-		{"id": 2, "download_hash": bgPipeDiffDelHashMulti, "fullpath": p(dlRoot, "MultiShow/Show.S01E01.1080p.mkv"), "savepath": dlPosix, "filepath": "MultiShow/Show.S01E01.1080p.mkv", "torrentname": "MultiShow", "state": 1},
-		{"id": 3, "download_hash": bgPipeDiffDelHashMulti, "fullpath": p(dlRoot, "MultiShow/Show.S01E02.1080p.mkv"), "savepath": dlPosix, "filepath": "MultiShow/Show.S01E02.1080p.mkv", "torrentname": "MultiShow", "state": 1},
-		{"id": 4, "download_hash": bgPipeDiffDelHashDestOnly, "fullpath": p(dlRoot, "DestOnly/DestOnly.2024.1080p.mkv"), "savepath": dlPosix, "filepath": "DestOnly/DestOnly.2024.1080p.mkv", "torrentname": "DestOnly", "state": 1},
-		{"id": 5, "download_hash": bgPipeDiffDelHashMissingQB, "fullpath": p(dlRoot, "MissingQB/Untracked.2024.1080p.mkv"), "savepath": dlPosix, "filepath": "MissingQB/Untracked.2024.1080p.mkv", "torrentname": "MissingQB", "state": 1},
+		{"id": 1, "downloader": downloaderName, "download_hash": bgPipeDiffDelHashSingle, "fullpath": p(dlRoot, "SingleMovie/Single.2024.1080p.mkv"), "savepath": dlPosix, "filepath": "SingleMovie/Single.2024.1080p.mkv", "torrentname": "SingleMovie", "state": 1},
+		{"id": 2, "downloader": downloaderName, "download_hash": bgPipeDiffDelHashMulti, "fullpath": p(dlRoot, "MultiShow/Show.S01E01.1080p.mkv"), "savepath": dlPosix, "filepath": "MultiShow/Show.S01E01.1080p.mkv", "torrentname": "MultiShow", "state": 1},
+		{"id": 3, "downloader": downloaderName, "download_hash": bgPipeDiffDelHashMulti, "fullpath": p(dlRoot, "MultiShow/Show.S01E02.1080p.mkv"), "savepath": dlPosix, "filepath": "MultiShow/Show.S01E02.1080p.mkv", "torrentname": "MultiShow", "state": 1},
+		{"id": 4, "downloader": downloaderName, "download_hash": bgPipeDiffDelHashDestOnly, "fullpath": p(dlRoot, "DestOnly/DestOnly.2024.1080p.mkv"), "savepath": dlPosix, "filepath": "DestOnly/DestOnly.2024.1080p.mkv", "torrentname": "DestOnly", "state": 1},
+		{"id": 5, "downloader": downloaderName, "download_hash": bgPipeDiffDelHashMissingDL, "fullpath": p(dlRoot, "MissingDL/Untracked.2024.1080p.mkv"), "savepath": dlPosix, "filepath": "MissingDL/Untracked.2024.1080p.mkv", "torrentname": "MissingDL", "state": 1},
 	}
 	trHist := []map[string]any{
 		{"id": 1, "src": p(dlRoot, "SingleMovie/Single.2024.1080p.mkv"), "dest": p(libRoot, "Single (2024)/Single (2024) - 1080p.mkv"), "mode": "copy", "type": "电影", "title": "Single", "year": "2024", "download_hash": bgPipeDiffDelHashSingle},
 		{"id": 2, "src": p(dlRoot, "MultiShow/Show.S01E01.1080p.mkv"), "dest": p(libRoot, "MultiShow (2024)/Season 1/Show - S01E01.mkv"), "mode": "copy", "type": "电视剧", "title": "MultiShow", "year": "2024", "download_hash": bgPipeDiffDelHashMulti},
 		{"id": 3, "src": p(dlRoot, "DestOnly/DestOnly.2024.1080p.mkv"), "dest": p(libRoot, "DestOnly (2024)/DestOnly (2024) - 1080p.mkv"), "mode": "copy", "type": "电影", "title": "DestOnly", "year": "2024", "download_hash": bgPipeDiffDelHashDestOnly},
-		{"id": 4, "src": p(dlRoot, "MissingQB/Untracked.2024.1080p.mkv"), "dest": p(libRoot, "Untracked (2024)/Untracked (2024) - 1080p.mkv"), "mode": "copy", "type": "电影", "title": "Untracked", "year": "2024", "download_hash": bgPipeDiffDelHashMissingQB},
+		{"id": 4, "src": p(dlRoot, "MissingDL/Untracked.2024.1080p.mkv"), "dest": p(libRoot, "Untracked (2024)/Untracked (2024) - 1080p.mkv"), "mode": "copy", "type": "电影", "title": "Untracked", "year": "2024", "download_hash": bgPipeDiffDelHashMissingDL},
 	}
 	actions := []map[string]any{
-		{"id": "delete_single_src", "kind": "delete_transfer_history", "history_id": 1, "deletesrc": true, "deletedest": false},
-		{"id": "delete_multi_ep1_src", "kind": "delete_transfer_history", "history_id": 2, "deletesrc": true, "deletedest": false},
-		{"id": "delete_dest_only", "kind": "delete_transfer_history", "history_id": 3, "deletesrc": false, "deletedest": true},
-		{"id": "delete_missing_qb_src", "kind": "delete_transfer_history", "history_id": 4, "deletesrc": true, "deletedest": false},
-		{"id": "move_all_files_gone", "kind": "can_delete_moved_torrent", "hash": bgPipeDiffDelHashMoveAllDel},
-		{"id": "move_sibling_preserved", "kind": "can_delete_moved_torrent", "hash": bgPipeDiffDelHashMoveSib},
-		{"id": "remove_downloading_direct", "kind": "remove_downloading", "hash": bgPipeDiffDelHashRemoveDL},
+		{"id": "delete_single_src", "kind": "delete_transfer_history", "history_id": 1, "deletesrc": true, "deletedest": false, "downloader": downloaderName},
+		{"id": "delete_multi_ep1_src", "kind": "delete_transfer_history", "history_id": 2, "deletesrc": true, "deletedest": false, "downloader": downloaderName},
+		{"id": "delete_dest_only", "kind": "delete_transfer_history", "history_id": 3, "deletesrc": false, "deletedest": true, "downloader": downloaderName},
+		{"id": "delete_missing_dl_src", "kind": "delete_transfer_history", "history_id": 4, "deletesrc": true, "deletedest": false, "downloader": downloaderName},
+		{"id": "move_all_files_gone", "kind": "can_delete_moved_torrent", "hash": bgPipeDiffDelHashMoveAllDel, "downloader": downloaderName},
+		{"id": "move_sibling_preserved", "kind": "can_delete_moved_torrent", "hash": bgPipeDiffDelHashMoveSib, "downloader": downloaderName},
+		{"id": "remove_downloading_direct", "kind": "remove_downloading", "hash": bgPipeDiffDelHashRemoveDL, "downloader": downloaderName},
 	}
 
 	dirsV2 := []map[string]any{
@@ -1303,7 +2257,7 @@ func bgPipeDiffSetupDeleteScenario(baseDir string) (bgPipeDiffDeleteScenario, er
 	}
 
 	return bgPipeDiffDeleteScenario{
-		dlRoot: dlRoot, libRoot: libRoot, torrents: torrents, filesByHash: filesByHash,
+		dlRoot: dlRoot, libRoot: libRoot, qbTorrents: qbTorrents, qbFiles: qbFiles, trTorrents: trTorrents,
 		dirsV2: dirsV2, dirsGo: dirsGo, dlHist: dlHist, dlFiles: dlFiles, trHist: trHist, actions: actions,
 	}, nil
 }
@@ -1339,20 +2293,52 @@ func (s *bgPipeDiffMemDeleteStore) MarkDownloadFileDeletedByPath(_ context.Conte
 	return nil
 }
 
-func bgPipeDiffRunGoDeleteLinkage(fakeQB *bgPipeDiffFakeQBServer) (bgPipeDiffDeleteLinkageResult, error) {
+func bgPipeDiffRunGoDeleteLinkageForDownloader(
+	downloaderName string,
+	fakeQB *bgPipeDiffFakeQBServer,
+	fakeTR *bgPipeDiffFakeTRServer,
+) (bgPipeDiffDeleteLinkageResult, error) {
 	tmpDir, err := os.MkdirTemp("", "mp-go-bg-delete-*")
 	if err != nil {
 		return bgPipeDiffDeleteLinkageResult{}, err
 	}
 	defer os.RemoveAll(tmpDir)
 
-	sc, err := bgPipeDiffSetupDeleteScenario(tmpDir)
+	sc, err := bgPipeDiffSetupDeleteScenario(tmpDir, downloaderName)
 	if err != nil {
 		return bgPipeDiffDeleteLinkageResult{}, err
 	}
-	fakeQB.Reset(sc.torrents, sc.filesByHash)
 
-	client, err := app.NewQBittorrentTransferClient(fakeQB.URL(), "admin", "parity-password", "qBittorrent", 10*time.Second)
+	ctx := context.Background()
+	discardLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	var dlSettings []downloadconfig.Downloader
+	if downloaderName == "Transmission" {
+		fakeTR.Reset(sc.trTorrents)
+		dlSettings = []downloadconfig.Downloader{{
+			ID: bgPipeDiffTRDownloaderID, Name: "Transmission", Type: "transmission", Enabled: true, Default: true,
+			Config: map[string]any{"host": fakeTR.RPCURL(), "username": "admin", "password": "parity-password"},
+		}}
+	} else {
+		fakeQB.Reset(sc.qbTorrents, sc.qbFiles)
+		dlSettings = []downloadconfig.Downloader{{
+			ID: bgPipeDiffQBDownloaderID, Name: "qBittorrent", Type: "qbittorrent", Enabled: true, Default: true,
+			Config: map[string]any{"host": fakeQB.URL(), "username": "admin", "password": "parity-password"},
+		}}
+	}
+
+	// Build the EXACT production runtime wired in internal/app/app.go (loadDownloadRuntime -> *downloader.QBittorrent / *downloader.Transmission)
+	// AND verify NewDownloaderTransferAdapter wraps the underlying TransferClient cleanly.
+	rt, err := app.NewDownloadDeleteLinkageRuntime(ctx, dlSettings, 10*time.Second, discardLogger)
+	if err != nil {
+		return bgPipeDiffDeleteLinkageResult{}, err
+	}
+	defer rt.CloseIdleConnections()
+
+	transferClient, ok := rt.TransferClient(downloaderName)
+	if !ok {
+		return bgPipeDiffDeleteLinkageResult{}, fmt.Errorf("missing TransferClient for %s", downloaderName)
+	}
+	adapter, err := app.NewDownloaderTransferAdapter(downloaderName, transferClient)
 	if err != nil {
 		return bgPipeDiffDeleteLinkageResult{}, err
 	}
@@ -1378,6 +2364,7 @@ func bgPipeDiffRunGoDeleteLinkage(fakeQB *bgPipeDiffFakeQBServer) (bgPipeDiffDel
 	for _, item := range sc.dlFiles {
 		store.dlFiles = append(store.dlFiles, app.DownloadFileRecord{
 			ID:           int64(item["id"].(int)),
+			Downloader:   downloaderName,
 			DownloadHash: item["download_hash"].(string),
 			FullPath:     item["fullpath"].(string),
 			SavePath:     item["savepath"].(string),
@@ -1394,16 +2381,15 @@ func bgPipeDiffRunGoDeleteLinkage(fakeQB *bgPipeDiffFakeQBServer) (bgPipeDiffDel
 		})
 	}
 
-	bus := events.New(nil, 64)
-	linkage, err := app.NewDownloadDeleteLinkage(client, store, bus, "MOVIEPILOT")
+	bus := events.New(discardLogger, 64)
+	// Exercise the EXACT app.WireDownloadDeleteLinkage path wired in internal/app/app.go!
+	linkage, err := app.WireDownloadDeleteLinkage(rt, store, bus, func() string { return "MOVIEPILOT" })
 	if err != nil {
 		bus.Close()
 		return bgPipeDiffDeleteLinkageResult{}, err
 	}
-	linkage.RegisterEventHandlers()
 
 	var actionResults []bgPipeDiffDeleteActionResult
-	ctx := context.Background()
 	for _, act := range sc.actions {
 		aid := act["id"].(string)
 		kind := act["kind"].(string)
@@ -1411,6 +2397,7 @@ func bgPipeDiffRunGoDeleteLinkage(fakeQB *bgPipeDiffFakeQBServer) (bgPipeDiffDel
 		case "delete_transfer_history":
 			ok, msg, delErr := linkage.DeleteTransferHistory(ctx, int64(act["history_id"].(int)), act["deletesrc"].(bool), act["deletedest"].(bool))
 			if delErr != nil {
+				bus.Close()
 				return bgPipeDiffDeleteLinkageResult{}, delErr
 			}
 			actionResults = append(actionResults, bgPipeDiffDeleteActionResult{
@@ -1418,10 +2405,10 @@ func bgPipeDiffRunGoDeleteLinkage(fakeQB *bgPipeDiffFakeQBServer) (bgPipeDiffDel
 			})
 		case "can_delete_moved_torrent":
 			h := strings.ToLower(act["hash"].(string))
-			canDel := app.CanDeleteMovedTorrent(ctx, client, h, "MOVIEPILOT", nil)
+			canDel := organization.CanDeleteMovedTorrent(ctx, transferClient, h, "MOVIEPILOT", nil)
 			removed := false
 			if canDel {
-				if err := client.RemoveTorrent(ctx, h, true); err == nil {
+				if err := adapter.RemoveTorrent(ctx, h, true); err == nil {
 					removed = true
 				}
 			}
@@ -1468,14 +2455,7 @@ func bgPipeDiffRunGoDeleteLinkage(fakeQB *bgPipeDiffFakeQBServer) (bgPipeDiffDel
 	}
 	sort.Slice(trHistOut, func(i, j int) bool { return trHistOut[i].ID < trHistOut[j].ID })
 
-	_, delCalls, _, remaining := fakeQB.Snapshot()
-	remHashes := make([]string, 0, len(remaining))
-	for h := range remaining {
-		remHashes = append(remHashes, h)
-	}
-	sort.Strings(remHashes)
-
-	return bgPipeDiffDeleteLinkageResult{
+	res := bgPipeDiffDeleteLinkageResult{
 		ActionResults:         actionResults,
 		DownloadDeletedEvents: delEvts,
 		DownloadFilesDB:       dlFilesOut,
@@ -1483,27 +2463,48 @@ func bgPipeDiffRunGoDeleteLinkage(fakeQB *bgPipeDiffFakeQBServer) (bgPipeDiffDel
 		TransferHistoryDB:     trHistOut,
 		DownloadFilesDisk:     bgPipeDiffSnapshotDirTree(sc.dlRoot),
 		LibraryFilesDisk:      bgPipeDiffSnapshotDirTree(sc.libRoot),
-		QBDeleteCalls:         delCalls,
-		QBRemainingHashes:     remHashes,
-	}, nil
+	}
+	if downloaderName == "Transmission" {
+		_, delCalls, remaining := fakeTR.Snapshot()
+		remHashes := make([]string, 0, len(remaining))
+		for h := range remaining {
+			remHashes = append(remHashes, h)
+		}
+		sort.Strings(remHashes)
+		res.TRDeleteCalls = delCalls
+		res.TRRemainingHashes = remHashes
+	} else {
+		_, delCalls, _, remaining := fakeQB.Snapshot()
+		remHashes := make([]string, 0, len(remaining))
+		for h := range remaining {
+			remHashes = append(remHashes, h)
+		}
+		sort.Strings(remHashes)
+		res.QBDeleteCalls = delCalls
+		res.QBRemainingHashes = remHashes
+	}
+	return res, nil
 }
 
-func bgPipeDiffRunV2DeleteLinkage(repoRoot, v2Root, v2Python string, fakeQB *bgPipeDiffFakeQBServer) (bgPipeDiffDeleteLinkageResult, error) {
+func bgPipeDiffRunV2DeleteLinkageForDownloader(
+	repoRoot, v2Root, v2Python, downloaderName string,
+	fakeQB *bgPipeDiffFakeQBServer,
+	fakeTR *bgPipeDiffFakeTRServer,
+) (bgPipeDiffDeleteLinkageResult, error) {
 	tmpDir, err := os.MkdirTemp("", "mp-v2-bg-delete-*")
 	if err != nil {
 		return bgPipeDiffDeleteLinkageResult{}, err
 	}
 	defer os.RemoveAll(tmpDir)
 
-	sc, err := bgPipeDiffSetupDeleteScenario(tmpDir)
+	sc, err := bgPipeDiffSetupDeleteScenario(tmpDir, downloaderName)
 	if err != nil {
 		return bgPipeDiffDeleteLinkageResult{}, err
 	}
-	fakeQB.Reset(sc.torrents, sc.filesByHash)
 
 	payload := map[string]any{
 		"flow":                  "delete_linkage",
-		"qb_url":                fakeQB.URL(),
+		"default_downloader":    downloaderName,
 		"torrent_tag":           "MOVIEPILOT",
 		"download_root":         filepath.ToSlash(sc.dlRoot),
 		"library_root":          filepath.ToSlash(sc.libRoot),
@@ -1515,6 +2516,13 @@ func bgPipeDiffRunV2DeleteLinkage(repoRoot, v2Root, v2Python string, fakeQB *bgP
 			"Directories": sc.dirsV2,
 		},
 	}
+	if downloaderName == "Transmission" {
+		fakeTR.Reset(sc.trTorrents)
+		payload["tr_url"] = fakeTR.URL()
+	} else {
+		fakeQB.Reset(sc.qbTorrents, sc.qbFiles)
+		payload["qb_url"] = fakeQB.URL()
+	}
 
 	env, err := bgPipeDiffRunV2Probe(repoRoot, v2Root, v2Python, payload)
 	if err != nil {
@@ -1524,21 +2532,34 @@ func bgPipeDiffRunV2DeleteLinkage(repoRoot, v2Root, v2Python string, fakeQB *bgP
 	if err := json.Unmarshal(env.Result, &out); err != nil {
 		return bgPipeDiffDeleteLinkageResult{}, fmt.Errorf("unmarshal v2 delete result: %w", err)
 	}
-	_, delCalls, _, remaining := fakeQB.Snapshot()
-	remHashes := make([]string, 0, len(remaining))
-	for h := range remaining {
-		remHashes = append(remHashes, h)
+	if downloaderName == "Transmission" {
+		_, delCalls, remaining := fakeTR.Snapshot()
+		remHashes := make([]string, 0, len(remaining))
+		for h := range remaining {
+			remHashes = append(remHashes, h)
+		}
+		sort.Strings(remHashes)
+		out.TRDeleteCalls = delCalls
+		out.TRRemainingHashes = remHashes
+	} else {
+		_, delCalls, _, remaining := fakeQB.Snapshot()
+		remHashes := make([]string, 0, len(remaining))
+		for h := range remaining {
+			remHashes = append(remHashes, h)
+		}
+		sort.Strings(remHashes)
+		out.QBDeleteCalls = delCalls
+		out.QBRemainingHashes = remHashes
 	}
-	sort.Strings(remHashes)
-	out.QBDeleteCalls = delCalls
-	out.QBRemainingHashes = remHashes
 	if out.TransferHistoryDB == nil {
 		out.TransferHistoryDB = []bgPipeDiffHistIDView{}
 	}
 	return out, nil
 }
 
-// evaluateBGDeleteLinkageDifferential runs live Python V2 delete linkage vs Go DownloadDeleteLinkage.
+// evaluateBGDeleteLinkageDifferential runs live Python V2 delete linkage vs Go's
+// app.WireDownloadDeleteLinkage + events.Bus + DownloadDeleteLinkageRuntime / DownloaderTransferAdapter
+// across BOTH qBittorrent AND Transmission.
 func evaluateBGDeleteLinkageDifferential(
 	repoRoot, v2Root, v2Python string,
 	addResult func(domain, item string, ok bool, detail string),
@@ -1546,23 +2567,20 @@ func evaluateBGDeleteLinkageDifferential(
 	stats := APIDiffStats{Domain: "diff_bg_delete_linkage"}
 	fakeQB := newBGPipeDiffFakeQBServer()
 	defer fakeQB.Close()
+	fakeTR := newBGPipeDiffFakeTRServer()
+	defer fakeTR.Close()
 
-	v2Res, err := bgPipeDiffRunV2DeleteLinkage(repoRoot, v2Root, v2Python, fakeQB)
+	// ---- Suite A: qBittorrent ----
+	v2QB, err := bgPipeDiffRunV2DeleteLinkageForDownloader(repoRoot, v2Root, v2Python, "qBittorrent", fakeQB, fakeTR)
 	if err != nil {
 		return stats, err
 	}
-	goRes, err := bgPipeDiffRunGoDeleteLinkage(fakeQB)
+	goQB, err := bgPipeDiffRunGoDeleteLinkageForDownloader("qBittorrent", fakeQB, fakeTR)
 	if err != nil {
 		return stats, err
 	}
 
-	// 1. Exact action outcomes
-	bgPipeDiffRecordCheck(&stats, addResult, "delete_actions_outcomes",
-		reflect.DeepEqual(v2Res.ActionResults, goRes.ActionResults),
-		fmt.Sprintf("v2=%+v go=%+v", v2Res.ActionResults, goRes.ActionResults))
-
-	// 2. Exact qBittorrent torrents/delete calls (hashes + deleteFiles=true vs false!)
-	sortDelCalls := func(in []bgPipeDiffQBDeleteCall) []bgPipeDiffQBDeleteCall {
+	sortQBDelCalls := func(in []bgPipeDiffQBDeleteCall) []bgPipeDiffQBDeleteCall {
 		cp := append([]bgPipeDiffQBDeleteCall(nil), in...)
 		sort.Slice(cp, func(i, j int) bool {
 			li := strings.Join(cp[i].Hashes, ",") + ":" + cp[i].DeleteFiles
@@ -1571,46 +2589,86 @@ func evaluateBGDeleteLinkageDifferential(
 		})
 		return cp
 	}
-	v2DelCalls := sortDelCalls(v2Res.QBDeleteCalls)
-	goDelCalls := sortDelCalls(goRes.QBDeleteCalls)
-	bgPipeDiffRecordCheck(&stats, addResult, "qbittorrent_delete_calls_exact",
-		reflect.DeepEqual(v2DelCalls, goDelCalls),
-		fmt.Sprintf("v2=%+v go=%+v", v2DelCalls, goDelCalls))
+	v2QBDel := sortQBDelCalls(v2QB.QBDeleteCalls)
+	goQBDel := sortQBDelCalls(goQB.QBDeleteCalls)
 
-	// 3. Remaining torrents in qBittorrent (dest-only & move-with-sibling preserved!)
-	bgPipeDiffRecordCheck(&stats, addResult, "qbittorrent_remaining_torrents_preserved",
-		reflect.DeepEqual(v2Res.QBRemainingHashes, goRes.QBRemainingHashes),
-		fmt.Sprintf("v2=%v go=%v", v2Res.QBRemainingHashes, goRes.QBRemainingHashes))
+	bgPipeDiffRecordCheck(&stats, addResult, "qb_delete_actions_outcomes",
+		reflect.DeepEqual(v2QB.ActionResults, goQB.ActionResults),
+		fmt.Sprintf("v2=%+v go=%+v", v2QB.ActionResults, goQB.ActionResults))
+	bgPipeDiffRecordCheck(&stats, addResult, "qb_delete_calls_exact",
+		reflect.DeepEqual(v2QBDel, goQBDel),
+		fmt.Sprintf("v2=%+v go=%+v", v2QBDel, goQBDel))
+	bgPipeDiffRecordCheck(&stats, addResult, "qb_remaining_torrents_preserved",
+		reflect.DeepEqual(v2QB.QBRemainingHashes, goQB.QBRemainingHashes),
+		fmt.Sprintf("v2=%v go=%v", v2QB.QBRemainingHashes, goQB.QBRemainingHashes))
+	bgPipeDiffRecordCheck(&stats, addResult, "qb_download_deleted_events_emitted",
+		reflect.DeepEqual(v2QB.DownloadDeletedEvents, goQB.DownloadDeletedEvents),
+		fmt.Sprintf("v2=%+v go=%+v", v2QB.DownloadDeletedEvents, goQB.DownloadDeletedEvents))
+	bgPipeDiffRecordCheck(&stats, addResult, "qb_download_files_db_state",
+		reflect.DeepEqual(v2QB.DownloadFilesDB, goQB.DownloadFilesDB),
+		fmt.Sprintf("v2=%+v go=%+v", v2QB.DownloadFilesDB, goQB.DownloadFilesDB))
+	bgPipeDiffRecordCheck(&stats, addResult, "qb_download_history_db_state",
+		reflect.DeepEqual(v2QB.DownloadHistoryDB, goQB.DownloadHistoryDB),
+		fmt.Sprintf("v2=%+v go=%+v", v2QB.DownloadHistoryDB, goQB.DownloadHistoryDB))
+	bgPipeDiffRecordCheck(&stats, addResult, "qb_transfer_history_db_state",
+		reflect.DeepEqual(v2QB.TransferHistoryDB, goQB.TransferHistoryDB),
+		fmt.Sprintf("v2=%+v go=%+v", v2QB.TransferHistoryDB, goQB.TransferHistoryDB))
+	bgPipeDiffRecordCheck(&stats, addResult, "qb_download_files_disk_state",
+		reflect.DeepEqual(v2QB.DownloadFilesDisk, goQB.DownloadFilesDisk),
+		fmt.Sprintf("v2=%v go=%v", v2QB.DownloadFilesDisk, goQB.DownloadFilesDisk))
+	bgPipeDiffRecordCheck(&stats, addResult, "qb_library_files_disk_state",
+		reflect.DeepEqual(v2QB.LibraryFilesDisk, goQB.LibraryFilesDisk),
+		fmt.Sprintf("v2=%v go=%v", v2QB.LibraryFilesDisk, goQB.LibraryFilesDisk))
 
-	// 4. DownloadDeleted events emitted
-	bgPipeDiffRecordCheck(&stats, addResult, "download_deleted_events_emitted",
-		reflect.DeepEqual(v2Res.DownloadDeletedEvents, goRes.DownloadDeletedEvents),
-		fmt.Sprintf("v2=%+v go=%+v", v2Res.DownloadDeletedEvents, goRes.DownloadDeletedEvents))
+	// ---- Suite B: Transmission ----
+	v2TR, err := bgPipeDiffRunV2DeleteLinkageForDownloader(repoRoot, v2Root, v2Python, "Transmission", fakeQB, fakeTR)
+	if err != nil {
+		return stats, err
+	}
+	goTR, err := bgPipeDiffRunGoDeleteLinkageForDownloader("Transmission", fakeQB, fakeTR)
+	if err != nil {
+		return stats, err
+	}
 
-	// 5. Final DownloadFiles DB state (deleted=0 vs sibling/untouched=1)
-	bgPipeDiffRecordCheck(&stats, addResult, "download_files_db_state",
-		reflect.DeepEqual(v2Res.DownloadFilesDB, goRes.DownloadFilesDB),
-		fmt.Sprintf("v2=%+v go=%+v", v2Res.DownloadFilesDB, goRes.DownloadFilesDB))
+	sortTRDelCalls := func(in []bgPipeDiffTRDeleteCall) []bgPipeDiffTRDeleteCall {
+		cp := append([]bgPipeDiffTRDeleteCall(nil), in...)
+		sort.Slice(cp, func(i, j int) bool {
+			li := fmt.Sprintf("%s:%v", strings.Join(cp[i].Hashes, ","), cp[i].DeleteLocalData)
+			lj := fmt.Sprintf("%s:%v", strings.Join(cp[j].Hashes, ","), cp[j].DeleteLocalData)
+			return li < lj
+		})
+		return cp
+	}
+	v2TRDel := sortTRDelCalls(v2TR.TRDeleteCalls)
+	goTRDel := sortTRDelCalls(goTR.TRDeleteCalls)
 
-	// 6. Final DownloadHistory DB state
-	bgPipeDiffRecordCheck(&stats, addResult, "download_history_db_state",
-		reflect.DeepEqual(v2Res.DownloadHistoryDB, goRes.DownloadHistoryDB),
-		fmt.Sprintf("v2=%+v go=%+v", v2Res.DownloadHistoryDB, goRes.DownloadHistoryDB))
-
-	// 7. Final TransferHistory DB state
-	bgPipeDiffRecordCheck(&stats, addResult, "transfer_history_db_state",
-		reflect.DeepEqual(v2Res.TransferHistoryDB, goRes.TransferHistoryDB),
-		fmt.Sprintf("v2=%+v go=%+v", v2Res.TransferHistoryDB, goRes.TransferHistoryDB))
-
-	// 8. Final download directory files on disk (sibling preserved, single removed)
-	bgPipeDiffRecordCheck(&stats, addResult, "download_files_disk_state",
-		reflect.DeepEqual(v2Res.DownloadFilesDisk, goRes.DownloadFilesDisk),
-		fmt.Sprintf("v2=%v go=%v", v2Res.DownloadFilesDisk, goRes.DownloadFilesDisk))
-
-	// 9. Final library directory files on disk (dest-only deleted, others preserved)
-	bgPipeDiffRecordCheck(&stats, addResult, "library_files_disk_state",
-		reflect.DeepEqual(v2Res.LibraryFilesDisk, goRes.LibraryFilesDisk),
-		fmt.Sprintf("v2=%v go=%v", v2Res.LibraryFilesDisk, goRes.LibraryFilesDisk))
+	bgPipeDiffRecordCheck(&stats, addResult, "tr_delete_actions_outcomes",
+		reflect.DeepEqual(v2TR.ActionResults, goTR.ActionResults),
+		fmt.Sprintf("v2=%+v go=%+v", v2TR.ActionResults, goTR.ActionResults))
+	bgPipeDiffRecordCheck(&stats, addResult, "tr_delete_calls_exact",
+		reflect.DeepEqual(v2TRDel, goTRDel),
+		fmt.Sprintf("v2=%+v go=%+v", v2TRDel, goTRDel))
+	bgPipeDiffRecordCheck(&stats, addResult, "tr_remaining_torrents_preserved",
+		reflect.DeepEqual(v2TR.TRRemainingHashes, goTR.TRRemainingHashes),
+		fmt.Sprintf("v2=%v go=%v", v2TR.TRRemainingHashes, goTR.TRRemainingHashes))
+	bgPipeDiffRecordCheck(&stats, addResult, "tr_download_deleted_events_emitted",
+		reflect.DeepEqual(v2TR.DownloadDeletedEvents, goTR.DownloadDeletedEvents),
+		fmt.Sprintf("v2=%+v go=%+v", v2TR.DownloadDeletedEvents, goTR.DownloadDeletedEvents))
+	bgPipeDiffRecordCheck(&stats, addResult, "tr_download_files_db_state",
+		reflect.DeepEqual(v2TR.DownloadFilesDB, goTR.DownloadFilesDB),
+		fmt.Sprintf("v2=%+v go=%+v", v2TR.DownloadFilesDB, goTR.DownloadFilesDB))
+	bgPipeDiffRecordCheck(&stats, addResult, "tr_download_history_db_state",
+		reflect.DeepEqual(v2TR.DownloadHistoryDB, goTR.DownloadHistoryDB),
+		fmt.Sprintf("v2=%+v go=%+v", v2TR.DownloadHistoryDB, goTR.DownloadHistoryDB))
+	bgPipeDiffRecordCheck(&stats, addResult, "tr_transfer_history_db_state",
+		reflect.DeepEqual(v2TR.TransferHistoryDB, goTR.TransferHistoryDB),
+		fmt.Sprintf("v2=%+v go=%+v", v2TR.TransferHistoryDB, goTR.TransferHistoryDB))
+	bgPipeDiffRecordCheck(&stats, addResult, "tr_download_files_disk_state",
+		reflect.DeepEqual(v2TR.DownloadFilesDisk, goTR.DownloadFilesDisk),
+		fmt.Sprintf("v2=%v go=%v", v2TR.DownloadFilesDisk, goTR.DownloadFilesDisk))
+	bgPipeDiffRecordCheck(&stats, addResult, "tr_library_files_disk_state",
+		reflect.DeepEqual(v2TR.LibraryFilesDisk, goTR.LibraryFilesDisk),
+		fmt.Sprintf("v2=%v go=%v", v2TR.LibraryFilesDisk, goTR.LibraryFilesDisk))
 
 	return stats, nil
 }

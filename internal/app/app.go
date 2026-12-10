@@ -423,6 +423,14 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		return fmt.Errorf("初始化整理任务处理器: %w", err)
 	}
 	organizationHandler.SetEventBus(eventBus)
+	organizationHandler.SetTorrentFinalizer(
+		store,
+		downloadRuntime.submitters,
+		func(finalCtx context.Context) []string {
+			return httpapi.LoadTransferExcludeWords(finalCtx, store)
+		},
+		torrentTagProvider,
+	)
 	configureOrganizationAppDomain(organizationHandler, cfg.AppDomain)
 	if err := organizationBinder.Bind(organizationHandler); err != nil {
 		return fmt.Errorf("绑定整理任务处理器: %w", err)

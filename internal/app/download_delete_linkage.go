@@ -12,9 +12,55 @@ import (
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
+	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
 	"github.com/moviepilot-go/moviepilot-go/internal/events"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 )
+
+const (
+	// DefaultTorrentTag matches MoviePilot V2 settings.TORRENT_TAG.
+	DefaultTorrentTag = downloader.DefaultTorrentTag
+	// TransferredTorrentTag matches MoviePilot V2 transferred marker tag ("已整理").
+	TransferredTorrentTag = downloader.TransferredTorrentTag
+)
+
+// DownloadTransferTorrent represents a torrent inspected from a downloader.
+type DownloadTransferTorrent struct {
+	Hash        string  `json:"hash"`
+	Name        string  `json:"name"`
+	SavePath    string  `json:"save_path"`
+	ContentPath string  `json:"content_path"`
+	Tags        string  `json:"tags"`
+	State       string  `json:"state"`
+	Progress    float64 `json:"progress"` // 0..100
+	Downloader  string  `json:"downloader"`
+}
+
+// DownloadTransferTorrentFile represents one file inside a torrent.
+type DownloadTransferTorrentFile struct {
+	Index    int    `json:"index"`
+	Name     string `json:"name"`
+	Size     int64  `json:"size"`
+	Priority int    `json:"priority"`
+}
+
+// TransferHistoryRecord represents a persisted transfer history entry used by delete linkage.
+type TransferHistoryRecord struct {
+	ID           int64    `json:"id"`
+	Src          string   `json:"src"`
+	Dest         string   `json:"dest"`
+	Mode         string   `json:"mode"`
+	Type         string   `json:"type"`
+	Title        string   `json:"title"`
+	Year         string   `json:"year"`
+	Seasons      string   `json:"seasons"`
+	Episodes     string   `json:"episodes"`
+	TMDBID       int      `json:"tmdbid"`
+	DownloadHash string   `json:"download_hash"`
+	Status       bool     `json:"status"`
+	ErrMsg       string   `json:"errmsg"`
+	Files        []string `json:"files,omitempty"`
+}
 
 // DownloadFileRecord mirrors V2 DownloadFiles table row (state: 1=normal, 0=deleted).
 type DownloadFileRecord struct {
@@ -38,8 +84,8 @@ type DownloadDeleteLinkageStore interface {
 }
 
 // DownloadDeleteLinkageClient abstracts torrent lookup and removal for
-// V2-parity delete linkage. Both DownloadTransferClient, DownloaderTransferAdapter
-// (wrapping *downloader.QBittorrent or *downloader.Transmission), and *downloadRuntime
+// V2-parity delete linkage. Both DownloaderTransferAdapter (wrapping
+// *downloader.QBittorrent or *downloader.Transmission) and *downloadRuntime
 // satisfy this interface.
 type DownloadDeleteLinkageClient interface {
 	GetTorrent(ctx context.Context, hash string, requiredTag string) (DownloadTransferTorrent, bool, error)
@@ -123,9 +169,9 @@ func (l *DownloadDeleteLinkage) effectiveTorrentTag() string {
 	return DefaultTorrentTag
 }
 
-// wireDownloadDeleteLinkage constructs DownloadDeleteLinkage over the live
+// WireDownloadDeleteLinkage constructs DownloadDeleteLinkage over the live
 // multi-downloader runtime, store, and event bus and registers its event handler.
-func wireDownloadDeleteLinkage(
+func WireDownloadDeleteLinkage(
 	client DownloadDeleteLinkageClient,
 	store DownloadDeleteLinkageStore,
 	bus *events.Bus,
@@ -146,6 +192,15 @@ func wireDownloadDeleteLinkage(
 	}
 	linkage.RegisterEventHandlers()
 	return linkage, nil
+}
+
+func wireDownloadDeleteLinkage(
+	client DownloadDeleteLinkageClient,
+	store DownloadDeleteLinkageStore,
+	bus *events.Bus,
+	tagProvider func() string,
+) (*DownloadDeleteLinkage, error) {
+	return WireDownloadDeleteLinkage(client, store, bus, tagProvider)
 }
 
 type databaseDeleteLinkageStore struct {
@@ -453,7 +508,7 @@ func (l *DownloadDeleteLinkage) dirHasAnyMediaFiles(dirPath string) bool {
 		if err != nil || d.IsDir() {
 			return nil
 		}
-		if isAllowedTransferExt(p) {
+		if organization.IsAllowedTransferFile(p) {
 			found = true
 			return filepath.SkipAll
 		}
@@ -482,4 +537,25 @@ func pathPartsCount(p string) int {
 		return len(parts) + 1
 	}
 	return len(parts)
+}
+
+func isLocalSubPath(base, target string) bool {
+	rel, err := filepath.Rel(filepath.Clean(base), filepath.Clean(target))
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
+}
+
+func derefDirStr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }

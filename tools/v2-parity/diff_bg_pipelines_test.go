@@ -11,14 +11,22 @@ func TestBGPipelinesGoSelfConsistent(t *testing.T) {
 
 	fakeQB := newBGPipeDiffFakeQBServer()
 	defer fakeQB.Close()
+	fakeTR := newBGPipeDiffFakeTRServer()
+	defer fakeTR.Close()
 
-	// Flow 1: Go download-completed auto-transfer
-	trRes, err := bgPipeDiffRunGoDownloadTransfer(fakeQB)
+	// Flow 1: Go download-completed auto-transfer (real production pipeline, qBittorrent + Transmission)
+	trRes, err := bgPipeDiffRunGoDownloadTransfer(fakeQB, fakeTR)
 	if err != nil {
 		t.Fatalf("bgPipeDiffRunGoDownloadTransfer failed: %v", err)
 	}
 	if _, ok := trRes.LibraryFiles["Inception (2010)/Inception (2010) - 2160p.mkv"]; !ok {
-		t.Fatalf("expected Inception organized, got %v", trRes.LibraryFiles)
+		t.Fatalf("expected Inception organized via qBittorrent, got %v", trRes.LibraryFiles)
+	}
+	if _, ok := trRes.LibraryFiles["Interstellar (2014)/Interstellar (2014) - 1080p.mkv"]; !ok {
+		t.Fatalf("expected Interstellar organized via Transmission, got %v", trRes.LibraryFiles)
+	}
+	if _, ok := trRes.LibraryFiles["Arrival (2016)/Arrival (2016) - 1080p.mkv"]; !ok {
+		t.Fatalf("expected Arrival moved via Transmission, got %v", trRes.LibraryFiles)
 	}
 	if _, ok := trRes.LibraryFiles["Dune (2021)/Dune (2021) - 1080p.mkv"]; ok {
 		t.Fatalf("expected wash/latest to remove old Dune 1080p, got %v", trRes.LibraryFiles)
@@ -42,16 +50,26 @@ func TestBGPipelinesGoSelfConsistent(t *testing.T) {
 		t.Fatalf("unexpected push counts: pass1=%v pass2=%v", subRes.Pass1Pushed, subRes.Pass2Pushed)
 	}
 
-	// Flow 3: Go delete linkage
-	delRes, err := bgPipeDiffRunGoDeleteLinkage(fakeQB)
+	// Flow 5: Go delete linkage (real app.WireDownloadDeleteLinkage, qBittorrent + Transmission)
+	delQB, err := bgPipeDiffRunGoDeleteLinkageForDownloader("qBittorrent", fakeQB, fakeTR)
 	if err != nil {
-		t.Fatalf("bgPipeDiffRunGoDeleteLinkage failed: %v", err)
+		t.Fatalf("bgPipeDiffRunGoDeleteLinkageForDownloader(qBittorrent) failed: %v", err)
 	}
-	if len(delRes.QBDeleteCalls) == 0 {
+	if len(delQB.QBDeleteCalls) == 0 {
 		t.Fatalf("expected qBittorrent delete calls, got none")
 	}
-	if _, ok := delRes.DownloadFilesDisk["MultiShow/Show.S01E02.1080p.mkv"]; !ok {
-		t.Fatalf("expected sibling file preserved on disk, got %v", delRes.DownloadFilesDisk)
+	if _, ok := delQB.DownloadFilesDisk["MultiShow/Show.S01E02.1080p.mkv"]; !ok {
+		t.Fatalf("expected sibling file preserved on disk (qB), got %v", delQB.DownloadFilesDisk)
+	}
+	delTR, err := bgPipeDiffRunGoDeleteLinkageForDownloader("Transmission", fakeQB, fakeTR)
+	if err != nil {
+		t.Fatalf("bgPipeDiffRunGoDeleteLinkageForDownloader(Transmission) failed: %v", err)
+	}
+	if len(delTR.TRDeleteCalls) == 0 {
+		t.Fatalf("expected Transmission delete calls, got none")
+	}
+	if _, ok := delTR.DownloadFilesDisk["MultiShow/Show.S01E02.1080p.mkv"]; !ok {
+		t.Fatalf("expected sibling file preserved on disk (TR), got %v", delTR.DownloadFilesDisk)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
 	"github.com/moviepilot-go/moviepilot-go/internal/mediaindex"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	"github.com/moviepilot-go/moviepilot-go/internal/organizer"
@@ -288,6 +289,7 @@ func (h *Handler) HandleOrganization(ctx context.Context, args OrganizationArgs)
 		files = len(terminalResults)
 	}
 	h.publishOrganizationCompleted(batch, files)
+	h.finalizeBatchTorrent(ctx, batch, len(terminalFailures) == 0)
 	if requestID != uuid.Nil {
 		h.enqueueMediaIndexBestEffort(ctx, requestID)
 	}
@@ -295,4 +297,71 @@ func (h *Handler) HandleOrganization(ctx context.Context, args OrganizationArgs)
 	h.enqueueNotificationBestEffort(ctx, notificationIDs)
 
 	return nil
+}
+
+// finalizeBatchTorrent mirrors V2 TransferChain post-transfer torrent hooks
+// (app/chain/transfer.py:1337-1373, 1427-1472):
+//  1. Verifies the torrent is 100% completed in the downloader, then adds the
+//     "已整理" tag via downloader.TorrentTagger;
+//  2. In move mode, when every planned operation succeeded and
+//     organization.CanDeleteMovedTorrent confirms no remaining non-excluded
+//     media/subtitle/audio files exist on disk, removes the torrent with
+//     deleteFiles=true.
+func (h *Handler) finalizeBatchTorrent(
+	ctx context.Context,
+	batch OrganizationBatch,
+	allSucceeded bool,
+) {
+	if h == nil || h.torrentLocator == nil || h.downloadSubmitters == nil || batch.IntentID == uuid.Nil {
+		return
+	}
+	downloaderID, torrentHash, found, err := h.torrentLocator.ResolveIntentTorrent(ctx, batch.IntentID)
+	if err != nil || !found || strings.TrimSpace(downloaderID) == "" || strings.TrimSpace(torrentHash) == "" {
+		return
+	}
+	submitter, err := h.downloadSubmitters.ResolveSubmitter(downloaderID)
+	if err != nil || submitter == nil {
+		return
+	}
+	if controller, ok := submitter.(interface {
+		InspectControlTask(context.Context, string) (downloader.Task, bool, error)
+	}); ok {
+		task, taskFound, inspectErr := controller.InspectControlTask(ctx, torrentHash)
+		if inspectErr != nil || !taskFound ||
+			(task.State != downloader.TaskStateCompleted && task.ProgressPercent < 100) {
+			return
+		}
+	}
+	if tagger, ok := submitter.(downloader.TorrentTagger); ok {
+		_ = tagger.AddTags(ctx, torrentHash, []string{downloader.TransferredTorrentTag})
+	}
+	if !allSucceeded || len(batch.Plan.Operations) == 0 {
+		return
+	}
+	allMove := true
+	for _, op := range batch.Plan.Operations {
+		if op.Mode != organizer.Move {
+			allMove = false
+			break
+		}
+	}
+	if !allMove {
+		return
+	}
+	cleanupClient, hasCleanup := submitter.(organization.TorrentMoveCleanupClient)
+	deleter, hasDeleter := submitter.(downloader.TorrentDeleter)
+	if !hasCleanup || !hasDeleter {
+		return
+	}
+	var excludeWords []string
+	if h.excludeWordsFn != nil {
+		excludeWords = h.excludeWordsFn(ctx)
+	}
+	requiredTag := ""
+	if h.torrentTagFn != nil {
+		requiredTag = strings.TrimSpace(h.torrentTagFn())
+	}
+	if organization.CanDeleteMovedTorrent(ctx, cleanupClient, torrentHash, requiredTag, excludeWords) {
+		_ = deleter.DeleteTorrent(ctx, torrentHash, true)
+	}
 }

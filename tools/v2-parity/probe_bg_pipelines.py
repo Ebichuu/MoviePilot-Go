@@ -304,27 +304,44 @@ def _bootstrap_v2(v2_root: Path, payload: Dict[str, Any]) -> tuple[str, str]:
     mm._running_modules = {}
 
     sys_cfg = SystemConfigOper()
+    downloaders_cfg: List[Dict[str, Any]] = []
+    default_dl = str(payload.get("default_downloader") or "").strip()
     if payload.get("qb_url"):
-        sys_cfg.set(
-            SystemConfigKey.Downloaders,
-            [
-                {
-                    "name": "qBittorrent",
-                    "type": "qbittorrent",
-                    "default": True,
-                    "enabled": True,
-                    "config": {
-                        "host": str(payload["qb_url"]),
-                        "username": "admin",
-                        "password": "parity-password",
-                        "category": False,
-                        "sequentail": False,
-                        "force_resume": False,
-                        "first_last_piece": False,
-                    },
-                }
-            ],
+        is_default = (default_dl == "qBittorrent") or (not default_dl)
+        downloaders_cfg.append(
+            {
+                "name": "qBittorrent",
+                "type": "qbittorrent",
+                "default": is_default,
+                "enabled": True,
+                "config": {
+                    "host": str(payload["qb_url"]),
+                    "username": "admin",
+                    "password": "parity-password",
+                    "category": False,
+                    "sequentail": False,
+                    "force_resume": False,
+                    "first_last_piece": False,
+                },
+            }
         )
+    if payload.get("tr_url"):
+        is_default = (default_dl == "Transmission") or (not payload.get("qb_url"))
+        downloaders_cfg.append(
+            {
+                "name": "Transmission",
+                "type": "transmission",
+                "default": is_default,
+                "enabled": True,
+                "config": {
+                    "host": str(payload["tr_url"]),
+                    "username": "admin",
+                    "password": "parity-password",
+                },
+            }
+        )
+    if downloaders_cfg:
+        sys_cfg.set(SystemConfigKey.Downloaders, downloaders_cfg)
 
     for key, val in (payload.get("seed_settings") or {}).items():
         sys_cfg.set(key, val)
@@ -345,6 +362,15 @@ def _bootstrap_v2(v2_root: Path, payload: Dict[str, Any]) -> tuple[str, str]:
         qbm.init_module()
         mm._modules["QbittorrentModule"] = qbm
         mm._running_modules["QbittorrentModule"] = qbm
+
+    # Wire real V2 TransmissionModule pointed at shared local fake Transmission RPC
+    if payload.get("tr_url"):
+        from app.modules.transmission import TransmissionModule
+
+        trm = TransmissionModule()
+        trm.init_module()
+        mm._modules["TransmissionModule"] = trm
+        mm._running_modules["TransmissionModule"] = trm
 
     # Wire real V2 FilterModule
     from app.modules.filter import FilterModule
@@ -736,12 +762,14 @@ def _run_delete_linkage(payload: Dict[str, Any]) -> Dict[str, Any]:
         db.commit()
 
     # Execute ordered delete actions
+    default_dl_name = str(payload.get("default_downloader") or ("Transmission" if payload.get("tr_url") and not payload.get("qb_url") else "qBittorrent"))
     action_results: List[Dict[str, Any]] = []
     transfer_chain = TransferChain()
     try:
         for act in payload.get("actions") or []:
             kind = str(act.get("kind") or "")
             aid = str(act.get("id") or "")
+            dl_name = str(act.get("downloader") or default_dl_name)
             if kind == "delete_transfer_history":
                 with SessionFactory() as db:
                     resp = delete_transfer_history(
@@ -763,12 +791,12 @@ def _run_delete_linkage(payload: Dict[str, Any]) -> Dict[str, Any]:
                 h = str(act["hash"]).lower()
                 can_del = bool(
                     transfer_chain._can_delete_torrent(
-                        h, "qBittorrent", act.get("exclude_words") or []
+                        h, dl_name, act.get("exclude_words") or []
                     )
                 )
                 removed = False
                 if can_del:
-                    removed = bool(transfer_chain.remove_torrents(h, downloader="qBittorrent"))
+                    removed = bool(transfer_chain.remove_torrents(h, downloader=dl_name))
                 action_results.append(
                     {
                         "id": aid,
@@ -779,7 +807,7 @@ def _run_delete_linkage(payload: Dict[str, Any]) -> Dict[str, Any]:
                 )
             elif kind == "remove_downloading":
                 h = str(act["hash"]).lower()
-                removed = bool(dl_chain.remove_downloading(h, name="qBittorrent"))
+                removed = bool(dl_chain.remove_downloading(h, name=dl_name))
                 action_results.append(
                     {
                         "id": aid,

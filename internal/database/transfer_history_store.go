@@ -3,11 +3,13 @@ package database
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 )
@@ -311,6 +313,61 @@ func (s *Store) DeleteDownloadFileByPath(ctx context.Context, fullPath string) e
 		return fmt.Errorf("删除下载文件记录: %w", err)
 	}
 	return nil
+}
+
+// HasSuccessfulTransferSource checks whether a source path already has a
+// completed organization file record (mirrors V2 TransferHistoryOper.get_by_src).
+func (s *Store) HasSuccessfulTransferSource(ctx context.Context, sourcePath string) (bool, error) {
+	if s == nil || s.db == nil || s.db.Pool == nil {
+		return false, nil
+	}
+	trimmed := strings.TrimSpace(sourcePath)
+	if trimmed == "" {
+		return false, nil
+	}
+	posixPath := strings.ReplaceAll(trimmed, `\`, "/")
+	var exists bool
+	err := s.db.Pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM organization_files
+			WHERE state = 'completed'
+			  AND (source_path = $1 OR source_path = $2)
+		)`,
+		trimmed, posixPath,
+	).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("查询已整理源文件记录: %w", err)
+	}
+	return exists, nil
+}
+
+// ResolveIntentTorrent returns the downloader ID and torrent hash associated
+// with a download intent so post-organization hooks can tag or clean up the torrent.
+func (s *Store) ResolveIntentTorrent(ctx context.Context, intentID uuid.UUID) (string, string, bool, error) {
+	if s == nil || s.db == nil || s.db.Pool == nil || intentID == uuid.Nil {
+		return "", "", false, nil
+	}
+	var downloaderID, torrentHash string
+	err := s.db.Pool.QueryRow(ctx, `
+		SELECT COALESCE(p.downloader_id, ''), COALESCE(i.torrent_hash, '')
+		FROM download_intents AS i
+		LEFT JOIN download_intent_plans AS p ON p.intent_id = i.id
+		WHERE i.id = $1`,
+		intentID,
+	).Scan(&downloaderID, &torrentHash)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", "", false, nil
+		}
+		return "", "", false, fmt.Errorf("查询下载意图种子归属: %w", err)
+	}
+	downloaderID = strings.TrimSpace(downloaderID)
+	torrentHash = strings.TrimSpace(torrentHash)
+	if downloaderID == "" || torrentHash == "" {
+		return "", "", false, nil
+	}
+	return downloaderID, torrentHash, true, nil
 }
 
 func normalizeTransferHistoryDays(days int) int {

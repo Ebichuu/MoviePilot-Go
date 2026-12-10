@@ -8,6 +8,13 @@ import (
 	"strings"
 )
 
+const (
+	// DefaultTorrentTag matches MoviePilot V2 settings.TORRENT_TAG.
+	DefaultTorrentTag = "MOVIEPILOT"
+	// TransferredTorrentTag matches MoviePilot V2 transferred marker tag ("已整理").
+	TransferredTorrentTag = "已整理"
+)
+
 // TorrentFile describes one file inside a torrent task reported by a downloader.
 type TorrentFile struct {
 	Index    int
