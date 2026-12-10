@@ -31,7 +31,7 @@ func systemProgress(w http.ResponseWriter, _ *http.Request) {
 }
 
 func coreRuntimeModules() []map[string]any {
-	return []map[string]any{
+	items := []map[string]any{
 		{"id": "IndexerModule", "name": "站点索引器", "type": "System", "subtype": "Indexer"},
 		{"id": "DownloaderModule", "name": "下载器模块 (qBittorrent/Transmission/rTorrent)", "type": "Downloader", "subtype": "Downloader"},
 		{"id": "MediaServerModule", "name": "媒体服务器模块 (Emby/Jellyfin/Plex/飞牛/绿联/极空间)", "type": "MediaServer", "subtype": "MediaServer"},
@@ -42,6 +42,13 @@ func coreRuntimeModules() []map[string]any {
 		{"id": "SubtitleModule", "name": "字幕检索模块 (OpenSubtitles/射手)", "type": "System", "subtype": "Subtitle"},
 		{"id": "WorkflowModule", "name": "工作流引擎 (15内置动作)", "type": "System", "subtype": "Workflow"},
 	}
+	for _, item := range items {
+		id, _ := item["id"].(string)
+		name, _ := item["name"].(string)
+		item["name_i18n"] = name
+		item["name_key"] = "system.modules." + id + ".name"
+	}
+	return items
 }
 
 // systemModuleList 对应无依赖单测直接调用入口（保留原数组响应以兼容老桩测试）。
@@ -153,7 +160,7 @@ func (d Dependencies) evaluateRuntimeModule(ctx context.Context, moduleID string
 	case "WechatClawBotModule":
 		return false, "未配置企业微信机器人"
 	default:
-		return false, "当前版本不支持模块安装"
+		return false, ""
 	}
 }
 

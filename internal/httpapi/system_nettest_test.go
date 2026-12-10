@@ -37,7 +37,12 @@ func TestSystemNettestTargetsHidesURLs(t *testing.T) {
 	if strings.Contains(body, "https://") || strings.Contains(body, `"url"`) {
 		t.Fatalf("响应不应暴露目标地址: %s", body)
 	}
-	for _, id := range []string{"tmdb_api", "tmdb_api_alt", "tmdb_web", "douban", "bangumi", "github", "github_raw", "pypi"} {
+	wantIDs := []string{
+		"tmdb_api", "tmdb_api_alt", "tmdb_web", "tvdb_api", "fanart_api",
+		"telegram_api", "wechat_api", "douban_api", "slack_api", "pip_proxy",
+		"github_proxy_web", "github_api", "github_codeload", "github_proxy_raw",
+	}
+	for _, id := range wantIDs {
 		if !strings.Contains(body, `"`+id+`"`) {
 			t.Fatalf("缺少内置目标 %q: %s", id, body)
 		}
@@ -50,8 +55,8 @@ func TestSystemNettestTargetsHidesURLs(t *testing.T) {
 	if !ok {
 		t.Fatalf("data 类型异常: %#v", envelope.Data)
 	}
-	if len(data) != 8 {
-		t.Fatalf("内置目标数量 = %d，期望 8", len(data))
+	if len(data) != len(wantIDs) {
+		t.Fatalf("内置目标数量 = %d，期望 %d", len(data), len(wantIDs))
 	}
 	first, ok := data[0].(map[string]any)
 	if !ok {
@@ -102,41 +107,50 @@ func (f nettestRoundTripFunc) RoundTrip(request *http.Request) (*http.Response, 
 }
 
 // TestSystemNettestProbeBranches 用替换 http.DefaultClient 的假 RoundTripper 覆盖
-// 真实探测分支：传输错误分档、HTTP 错误码与成功文案，全程不发起外网请求。
+// 真实探测分支：连接失败、HTTP 错误码、重定向校验、内容校验与 V2 整型毫秒计时。
 func TestSystemNettestProbeBranches(t *testing.T) {
 	original := http.DefaultClient
 	t.Cleanup(func() { http.DefaultClient = original })
 
 	targetID := nettestTargets()[0].ID
-	probe := func() Response {
+	probe := func(query string) Response {
 		t.Helper()
 		recorder := httptest.NewRecorder()
-		systemNettest(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/system/nettest?target_id="+targetID, nil))
+		systemNettest(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/system/nettest?"+query, nil))
 		return decodeBody[Response](t, recorder)
 	}
 
 	failures := []struct {
 		name    string
+		query   string
 		message string
 		client  *http.Client
 	}{
-		{"超时", "连接失败：连接超时", &http.Client{Transport: nettestRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		{"连接超时", "target_id=" + targetID, "api.themoviedb.org无法连接", &http.Client{Transport: nettestRoundTripFunc(func(*http.Request) (*http.Response, error) {
 			return nil, errors.New("context deadline exceeded")
 		})}},
-		{"解析失败", "连接失败：域名解析失败", &http.Client{Transport: nettestRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		{"解析失败", "target_id=" + targetID, "api.themoviedb.org无法连接", &http.Client{Transport: nettestRoundTripFunc(func(*http.Request) (*http.Response, error) {
 			return nil, errors.New("dial tcp: lookup api.themoviedb.org: no such host")
 		})}},
-		{"其它错误", "连接失败：网络不可达", &http.Client{Transport: nettestRoundTripFunc(func(*http.Request) (*http.Response, error) {
-			return nil, errors.New("boom")
-		})}},
-		{"HTTP 错误码", "连接失败：HTTP 502", &http.Client{Transport: nettestRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		{"HTTP 502", "target_id=" + targetID, "错误码：502", &http.Client{Transport: nettestRoundTripFunc(func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(strings.NewReader(""))}, nil
+		})}},
+		{"Github 401", "target_id=github_api", "Github Token已失效，请检查配置", &http.Client{Transport: nettestRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusUnauthorized, Body: io.NopCloser(strings.NewReader(""))}, nil
+		})}},
+		{"内容校验失败", "target_id=github_proxy_web", "无效响应", &http.Client{Transport: nettestRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("bad page"))}, nil
+		})}},
+		{"未授权跳转", "target_id=tmdb_web", "测试目标发生了未授权跳转", &http.Client{Transport: nettestRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			h := http.Header{}
+			h.Set("Location", "https://evil.example/steal")
+			return &http.Response{StatusCode: http.StatusFound, Header: h, Body: io.NopCloser(strings.NewReader(""))}, nil
 		})}},
 	}
 	for _, failure := range failures {
 		t.Run(failure.name, func(t *testing.T) {
 			http.DefaultClient = failure.client
-			envelope := probe()
+			envelope := probe(failure.query)
 			if envelope.Success || envelope.Message != failure.message {
 				t.Fatalf("响应 = %+v，期望 %q", envelope, failure.message)
 			}
@@ -148,19 +162,19 @@ func TestSystemNettestProbeBranches(t *testing.T) {
 		userAgent = request.Header.Get("User-Agent")
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok"))}, nil
 	})}
-	envelope := probe()
+	envelope := probe("target_id=" + targetID)
 	if !envelope.Success {
 		t.Fatalf("成功响应 = %+v", envelope)
 	}
-	if !strings.HasPrefix(envelope.Message, "连接成功，耗时 ") || !strings.HasSuffix(envelope.Message, " ms") {
-		t.Fatalf("成功文案 = %q", envelope.Message)
-	}
-	if userAgent != "MoviePilot-Go-NetTest/1.0" {
-		t.Fatalf("User-Agent = %q", userAgent)
+	if !strings.HasPrefix(userAgent, "Mozilla/5.0") {
+		t.Fatalf("User-Agent = %q, expected browser UA", userAgent)
 	}
 	dataMap, ok := envelope.Data.(map[string]any)
-	if !ok || strings.TrimSpace(dataMap["time"].(string)) == "" {
-		t.Fatalf("Data.time = %#v, expected non-empty ms string", envelope.Data)
+	if !ok {
+		t.Fatalf("Data = %#v, expected map", envelope.Data)
+	}
+	if _, numOK := dataMap["time"].(float64); !numOK {
+		t.Fatalf("Data.time = %T(%#v), expected numeric ms", dataMap["time"], dataMap["time"])
 	}
 }
 
@@ -185,7 +199,7 @@ func TestSystemNettestRoutesProxyTargetsThroughProxyHost(t *testing.T) {
 		t.Fatalf("expected tmdb_api nettest to route through PROXY_HOST, got 0 proxy hits (body=%s)", rec.Body.String())
 	}
 
-	// Proxy=false 的目标（pypi）不应走 PROXY_HOST
+	// Proxy=false 的目标（douban_api）不应走 PROXY_HOST
 	original := http.DefaultClient
 	t.Cleanup(func() { http.DefaultClient = original })
 	http.DefaultClient = &http.Client{Transport: nettestRoundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -193,10 +207,10 @@ func TestSystemNettestRoutesProxyTargetsThroughProxyHost(t *testing.T) {
 	})}
 	before := proxyHits
 	recNoProxy := httptest.NewRecorder()
-	deps.systemNettest(recNoProxy, httptest.NewRequest(http.MethodGet, "/api/v1/system/nettest?target_id=pypi", nil))
+	deps.systemNettest(recNoProxy, httptest.NewRequest(http.MethodGet, "/api/v1/system/nettest?target_id=douban_api", nil))
 	env := decodeBody[Response](t, recNoProxy)
 	if !env.Success || proxyHits != before {
-		t.Fatalf("expected pypi (Proxy=false) to bypass PROXY_HOST; success=%v proxyHits=%d->%d", env.Success, before, proxyHits)
+		t.Fatalf("expected douban_api (Proxy=false) to bypass PROXY_HOST; success=%v proxyHits=%d->%d", env.Success, before, proxyHits)
 	}
 
 	// 非法代理地址应明确返回错误提示

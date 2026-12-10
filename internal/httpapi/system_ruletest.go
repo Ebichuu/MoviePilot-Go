@@ -34,10 +34,38 @@ func (d Dependencies) systemRuleTest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	parsed := media.ParseWithSubtitle(title, subtitle, d.mediaParseOptions(r.Context(), nil))
+	torrentInfo := map[string]any{
+		"site":                 nil,
+		"site_name":            nil,
+		"site_cookie":          nil,
+		"site_ua":              nil,
+		"site_proxy":           false,
+		"site_order":           0,
+		"site_downloader":      nil,
+		"title":                title,
+		"description":          optionalText(subtitle),
+		"imdbid":               nil,
+		"enclosure":            nil,
+		"page_url":             nil,
+		"size":                 0.0,
+		"seeders":              0,
+		"peers":                0,
+		"grabs":                0,
+		"pubdate":              nil,
+		"date_elapsed":         nil,
+		"freedate":             nil,
+		"uploadvolumefactor":   nil,
+		"downloadvolumefactor": nil,
+		"hit_and_run":          false,
+		"labels":               []string{},
+		"pri_order":            0,
+		"volume_factor":        "",
+		"freedate_diff":        "",
+	}
 	result := map[string]any{
 		"title": title, "subtitle": subtitle, "rulegroup_name": groupName,
 		"rulegroup": nil, "meta_info": ruleTestMetaInfoFromParsed(parsed),
-		"media_info": nil, "priority": nil, "matched": false,
+		"media_info": nil, "torrent_info": torrentInfo, "priority": nil, "matched": false,
 	}
 	if groupName == "" {
 		writeJSON(w, http.StatusOK, Response{
@@ -109,22 +137,29 @@ func (d Dependencies) systemRuleTest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if d.Metadata != nil && !mediaRecognized && (matched.MediaType != "" || matched.Category != "") {
+		writeJSON(w, http.StatusOK, Response{
+			Success: false, Message: "未识别到媒体信息！", Data: result,
+		})
+		return
+	}
+
 	if strings.TrimSpace(matched.RuleString) == "" {
 		writeJSON(w, http.StatusOK, Response{
-			Success: true, Message: "过滤规则组未配置规则", Data: result,
+			Success: false, Message: "不符合过滤规则！", Data: result,
 		})
 		return
 	}
 
 	if matched.MediaType != "" && mediaFacts.MediaType != "" && matched.MediaType != mediaFacts.MediaType {
 		writeJSON(w, http.StatusOK, Response{
-			Success: true, Message: "媒体类型与过滤规则组不匹配", Data: result,
+			Success: false, Message: "不符合过滤规则！", Data: result,
 		})
 		return
 	}
 	if mediaRecognized && matched.Category != "" && matched.Category != mediaFacts.Category {
 		writeJSON(w, http.StatusOK, Response{
-			Success: true, Message: "媒体二级分类与过滤规则组不匹配", Data: result,
+			Success: false, Message: "不符合过滤规则！", Data: result,
 		})
 		return
 	}
@@ -159,10 +194,11 @@ func (d Dependencies) systemRuleTest(w http.ResponseWriter, r *http.Request) {
 		result["matched"] = false
 		result["priority"] = nil
 		writeJSON(w, http.StatusOK, Response{
-			Success: true, Message: "未匹配到优先级规则", Data: result,
+			Success: false, Message: "不符合过滤规则！", Data: result,
 		})
 		return
 	}
+	torrentInfo["pri_order"] = eval.PriOrder
 	result["matched"] = true
 	result["priority"] = eval.Rank
 	result["pri_order"] = eval.PriOrder

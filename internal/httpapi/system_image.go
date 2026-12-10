@@ -131,11 +131,18 @@ func (d Dependencies) serveProxiedImage(w http.ResponseWriter, r *http.Request, 
 	// 当走外部代理访问已知公共媒体图床（如 image.tmdb.org）时，交由代理远端解析 DNS，
 	// 避免宿主本地 DNS 污染（返回 127.0.0.1 / 0.0.0.0 / 解析失败）误触发 403；
 	// 已启用并由管理员显式配置的媒体服务器（如内网 Emby/Jellyfin/Plex）按精确协议与主机端口白名单放行；
-	// 其余域名与所有字面量 IP 仍强制执行公网校验。
-	if !isConfiguredMediaServer && !(useOutboundProxy && isTrustedMediaImageDomain(host)) {
-		if err := ensurePublicImageHost(host); err != nil {
+	// 若配置了 SECURITY_IMAGE_DOMAINS，对齐 V2 `SecurityUtils._check_url_allowlist` 执行域名白名单校验；
+	// 其余域名与所有字面量 IP 强制执行公网校验（同时支持 V2 `IMAGE_PROXY_ALLOWED_PRIVATE_RANGES` 私网放行网段）。
+	if !isConfiguredMediaServer {
+		if allowedDomains := d.allowedImageDomains(); len(allowedDomains) > 0 && !isAllowedImageDomain(parsed, allowedDomains) {
 			writeError(w, http.StatusForbidden, "图片地址不允许访问")
 			return
+		}
+		if !(useOutboundProxy && isTrustedMediaImageDomain(host)) {
+			if err := ensureAllowedImageHost(host, d.allowedImagePrivateRanges()); err != nil {
+				writeError(w, http.StatusForbidden, "图片地址不允许访问")
+				return
+			}
 		}
 	}
 
@@ -232,6 +239,7 @@ func isDomesticDirectImageHost(host string) bool {
 func writeImageResponse(w http.ResponseWriter, content []byte, etag string) {
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if w.Header().Get("Content-Type") == "" {
 		w.Header().Set("Content-Type", http.DetectContentType(content))
 	}
@@ -303,7 +311,7 @@ func (d Dependencies) fetchImageWithProxy(r *http.Request, rawURL string, usePro
 		return nil, "", errors.New("图片源返回非 200")
 	}
 	contentType := strings.ToLower(strings.TrimSpace(response.Header.Get("Content-Type")))
-	if contentType != "" && !strings.HasPrefix(contentType, "image/") {
+	if contentType != "" && (!strings.HasPrefix(contentType, "image/") || strings.HasPrefix(contentType, "image/svg")) {
 		return nil, "", errors.New("响应不是图片")
 	}
 	content, err := io.ReadAll(io.LimitReader(response.Body, imageProxyMaxBytes))
@@ -342,6 +350,136 @@ func ensurePublicIP(ip net.IP) error {
 	case ip.IsLoopback(), ip.IsPrivate(), ip.IsLinkLocalUnicast(), ip.IsLinkLocalMulticast(),
 		ip.IsUnspecified(), ip.IsMulticast():
 		return errors.New("非公网地址")
+	}
+	return nil
+}
+
+func (d Dependencies) envStringList(key string) []string {
+	if d.EnvironmentSettings == nil {
+		return nil
+	}
+	raw, ok := d.EnvironmentSettings.Snapshot()[key]
+	if !ok || raw == nil {
+		return nil
+	}
+	var out []string
+	switch v := raw.(type) {
+	case []string:
+		for _, item := range v {
+			if s := strings.TrimSpace(item); s != "" {
+				out = append(out, s)
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					out = append(out, trimmed)
+				}
+			}
+		}
+	case string:
+		for _, part := range strings.Split(v, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+	}
+	return out
+}
+
+func (d Dependencies) allowedImageDomains() []string {
+	return d.envStringList("SECURITY_IMAGE_DOMAINS")
+}
+
+func (d Dependencies) allowedImagePrivateRanges() []string {
+	return d.envStringList("IMAGE_PROXY_ALLOWED_PRIVATE_RANGES")
+}
+
+func isAllowedImageDomain(parsed *url.URL, allowed []string) bool {
+	if parsed == nil || parsed.Host == "" {
+		return false
+	}
+	netloc := strings.ToLower(strings.TrimSpace(parsed.Host))
+	hostname := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+	for _, entry := range allowed {
+		raw := strings.ToLower(strings.TrimSpace(entry))
+		if raw == "" {
+			continue
+		}
+		allowedNetloc := raw
+		if strings.Contains(raw, "://") {
+			if u, err := url.Parse(raw); err == nil && u.Host != "" {
+				allowedNetloc = strings.ToLower(u.Host)
+			}
+		} else if u, err := url.Parse("http://" + raw); err == nil && u.Host != "" {
+			allowedNetloc = strings.ToLower(u.Host)
+		}
+		if netloc == allowedNetloc || strings.HasSuffix(netloc, "."+allowedNetloc) {
+			return true
+		}
+		if !strings.Contains(allowedNetloc, ":") && (hostname == allowedNetloc || strings.HasSuffix(hostname, "."+allowedNetloc)) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseAllowedPrivateNetworks(ranges []string) []*net.IPNet {
+	var nets []*net.IPNet
+	for _, raw := range ranges {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if _, ipNet, err := net.ParseCIDR(trimmed); err == nil && ipNet != nil {
+			nets = append(nets, ipNet)
+			continue
+		}
+		if ip := net.ParseIP(trimmed); ip != nil {
+			if ip4 := ip.To4(); ip4 != nil {
+				nets = append(nets, &net.IPNet{IP: ip4, Mask: net.CIDRMask(32, 32)})
+			} else {
+				nets = append(nets, &net.IPNet{IP: ip, Mask: net.CIDRMask(128, 128)})
+			}
+		}
+	}
+	return nets
+}
+
+func ensureAllowedImageHost(host string, allowedPrivateRanges []string) error {
+	nets := parseAllowedPrivateNetworks(allowedPrivateRanges)
+	if len(nets) == 0 {
+		return ensurePublicImageHost(host)
+	}
+	host = strings.TrimSpace(strings.ToLower(host))
+	if host == "" {
+		return errors.New("空地址")
+	}
+	var addresses []net.IP
+	if ip := net.ParseIP(host); ip != nil {
+		addresses = []net.IP{ip}
+	} else {
+		var err error
+		addresses, err = net.LookupIP(host)
+		if err != nil || len(addresses) == 0 {
+			return errors.New("域名解析失败")
+		}
+	}
+	for _, ip := range addresses {
+		if ensurePublicIP(ip) == nil {
+			continue
+		}
+		matched := false
+		for _, ipNet := range nets {
+			if ipNet.Contains(ip) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return errors.New("非公网地址")
+		}
 	}
 	return nil
 }

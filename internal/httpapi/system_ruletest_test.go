@@ -249,7 +249,7 @@ func TestSystemRuleTestEmptyGroupAndTypedCategorizedEvaluation(t *testing.T) {
 	}, false)
 	deps := Dependencies{UserConfigs: kv}
 
-	// 720p 电影未命中 "4K > 1080P" -> matched=false, priority=nil
+	// 720p 电影未命中 "4K > 1080P" -> success=false, matched=false, priority=nil
 	recMiss := httptest.NewRecorder()
 	deps.systemRuleTest(recMiss, httptest.NewRequest(
 		http.MethodGet,
@@ -264,11 +264,14 @@ func TestSystemRuleTestEmptyGroupAndTypedCategorizedEvaluation(t *testing.T) {
 	if err := json.Unmarshal(recMiss.Body.Bytes(), &missResp); err != nil {
 		t.Fatalf("unmarshal miss: %v", err)
 	}
-	if !missResp.Success || missResp.Data["matched"] != false || missResp.Data["priority"] != nil || missResp.Message == "" {
+	if missResp.Success || missResp.Data["matched"] != false || missResp.Data["priority"] != nil || missResp.Message != "不符合过滤规则！" {
 		t.Fatalf("expected non-match for 720p against 4K>1080P group, got %+v", missResp)
 	}
+	if _, hasTI := missResp.Data["torrent_info"].(map[string]any); !hasTI {
+		t.Fatalf("expected torrent_info in ruletest response: %+v", missResp.Data)
+	}
 
-	// 电视剧标题测电影规则组 -> 类型不匹配 matched=false
+	// 电视剧标题测电影规则组 -> 类型不匹配 success=false, matched=false
 	recTypeMismatch := httptest.NewRecorder()
 	deps.systemRuleTest(recTypeMismatch, httptest.NewRequest(
 		http.MethodGet,
@@ -278,7 +281,7 @@ func TestSystemRuleTestEmptyGroupAndTypedCategorizedEvaluation(t *testing.T) {
 	if err := json.Unmarshal(recTypeMismatch.Body.Bytes(), &missResp); err != nil {
 		t.Fatalf("unmarshal type mismatch: %v", err)
 	}
-	if !missResp.Success || missResp.Data["matched"] != false || !strings.Contains(missResp.Message, "媒体类型") {
+	if missResp.Success || missResp.Data["matched"] != false || missResp.Message != "不符合过滤规则！" {
 		t.Fatalf("expected media_type mismatch, got %+v", missResp)
 	}
 
@@ -300,7 +303,7 @@ func TestSystemRuleTestEmptyGroupAndTypedCategorizedEvaluation(t *testing.T) {
 		t.Fatalf("expected priority 1 match, got %+v", hitResp)
 	}
 
-	// 空 rule_string 规则组 -> matched=false
+	// 空 rule_string 规则组 -> success=false, matched=false
 	recEmptyRule := httptest.NewRecorder()
 	deps.systemRuleTest(recEmptyRule, httptest.NewRequest(
 		http.MethodGet,
@@ -310,7 +313,7 @@ func TestSystemRuleTestEmptyGroupAndTypedCategorizedEvaluation(t *testing.T) {
 	if err := json.Unmarshal(recEmptyRule.Body.Bytes(), &missResp); err != nil {
 		t.Fatalf("unmarshal empty rule: %v", err)
 	}
-	if !missResp.Success || missResp.Data["matched"] != false || missResp.Data["priority"] != nil {
+	if missResp.Success || missResp.Data["matched"] != false || missResp.Data["priority"] != nil {
 		t.Fatalf("expected matched=false on empty rule_string, got %+v", missResp)
 	}
 }
