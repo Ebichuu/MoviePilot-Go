@@ -29,6 +29,42 @@ const (
 	defaultCustomTriggeredHoldDuration     = 2500 * time.Millisecond
 )
 
+// schedulerConfigWatchEnvKeys 对齐 V2 app/scheduler.py:281-299 的 CONFIG_WATCH（忽略 AI 两项；
+// MediaServers 变更由 ReloadMediaServers 单独触发重建）。
+var schedulerConfigWatchEnvKeys = []string{
+	"DEV",
+	"COOKIECLOUD_INTERVAL",
+	"MEDIASERVER_SYNC_INTERVAL",
+	"SUBSCRIBE_SEARCH",
+	"SUBSCRIBE_SEARCH_INTERVAL",
+	"SUBSCRIBE_MODE",
+	"SUBSCRIBE_RSS_INTERVAL",
+	"SITEDATA_REFRESH_INTERVAL",
+	"DATA_CLEANUP_ENABLE",
+	"DATA_CLEANUP_MESSAGE_DAYS",
+	"DATA_CLEANUP_DOWNLOAD_HISTORY_DAYS",
+	"DATA_CLEANUP_SITE_USERDATA_DAYS",
+	"DATA_CLEANUP_TRANSFER_HISTORY_DAYS",
+	"USAGE_STATISTIC_SHARE",
+}
+
+// schedulerConfigWatchFingerprint 计算 V2 Scheduler.CONFIG_WATCH 关注项的稳定指纹，
+// 仅当这些键发生变化时才触发订阅刷新调度重建（与 V2 on_config_changed -> init 一致）。
+func schedulerConfigWatchFingerprint(snap map[string]any) string {
+	var b strings.Builder
+	for _, key := range schedulerConfigWatchEnvKeys {
+		b.WriteString(key)
+		b.WriteByte('=')
+		if snap != nil {
+			if v, ok := snap[key]; ok {
+				_, _ = fmt.Fprintf(&b, "%T:%v", v, v)
+			}
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 type schedulerMediaServerLister interface {
 	EnabledServerNames() []string
 }

@@ -173,7 +173,7 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
 | **数量上限** — 请求体 / 响应体 / 头像 / 图片代理大小 | FastAPI / httpx 无固定上限；头像无大小限制 | 全局请求体 `4 MiB`（`MOVIEPILOT_MAX_REQUEST_BODY` 可调）、外部响应体 `8 MiB`、图片代理 `10 MiB`、头像 `2 MiB` | 否（Go 防 OOM 上限，请求/响应体可配） |
 | **数量上限** — 实时日志缓冲 | 从磁盘尾部 `100 KiB` 取最后 `max(length, 50)` 行 | 内存环形缓冲保留最近 `2000` 行 | 否（内存缓冲 vs 磁盘尾读） |
 | **定时任务** — 核心同步与刷新周期 | `mediaserver_sync` `6h`（+10m）、`new_subscribe_search` `5m`、`subscribe_tmdb` `6h`、`subscribe_search` `24h`（默认关）、`subscribe_follow` `1h`、`sitedata_refresh` `6h`、`random_wallpager` `30m` | 全部执行周期一致；`cookiecloud`（+5m）、`random_wallpager`（+1s）、`recommend_refresh`（+5s）、`subscribe_calendar_cache`（+2m）首次触发延迟已全部改回原版 | 一致 |
-| **定时任务** — 订阅刷新（`subscribe_refresh`） | `spider` 模式每日 07:00–23:00 随机生成 32 个时间点（间隔 20–40m，夜间不刷新）；`rss` 模式按 `SUBSCRIBE_RSS_INTERVAL`（默认 30m，最低 5m）固定轮询 | `spider` 模式按 V2 规则每日 07:00–23:00 重新生成 32 个随机时间点（间隔 20–40m，夜间不刷新）；`rss` 模式按 `SUBSCRIBE_RSS_INTERVAL` 固定轮询；`/dashboard/schedule` 展示名称与下次执行时间与 V2 一致 | 一致 |
+| **定时任务** — 订阅刷新（`subscribe_refresh`） | `spider` 模式启动时从 07:00 起累加 20–40m 随机生成最多 32 个固定时/分（不跨午夜），每日沿用，重启或 `CONFIG_WATCH` 项变更时重建；`rss` 模式按 `SUBSCRIBE_RSS_INTERVAL`（默认 30m，最低 5m）固定轮询 | `spider` 模式完全复刻 V2 累加规则与固定时/分复用，重启或 `CONFIG_WATCH` 项变更时重新生成；`rss` 模式按 `SUBSCRIBE_RSS_INTERVAL` 固定轮询；`/dashboard/schedule` 展示与 V2 一致 | 一致 |
 | **定时任务** — 整理扫描与数据清理 | 整理 `5m`；数据清理每日 `03:30` | 下载对账与整理扫描由 River 每 `1m` 驱动（另含静默 outbox 补偿扫描，不暴露在 `/dashboard/schedule`）；数据清理按启动起每 `24h` | 否（River 周期调度架构差异） |
 
 ## 快速开始

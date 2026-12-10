@@ -3,13 +3,13 @@ package jobs
 import (
 	"math/rand/v2"
 	"strings"
-	"sync"
 	"time"
 )
 
 const (
 	// V2 app/scheduler.py:593 + app/utils/timer.py:117 爬虫模式订阅刷新默认参数：
-	// 每日 32 次随机执行，限定在 07:00–23:00 之间（夜间不执行），相邻间隔 20–40 分钟。
+	// 启动时从 07:00 起每次累加随机 20–40 分钟，跨过 23 点或午夜即停（最多 32 次），
+	// 生成的固定时/分列表每日沿用，仅在重启或 CONFIG_WATCH 配置变更时重新生成。
 	SubscribeModeSpider        = "spider"
 	SubscribeModeRSS           = "rss"
 	DefaultSpiderNumExecutions = 32
@@ -18,6 +18,12 @@ const (
 	DefaultSpiderMinInterval   = 20 * time.Minute
 	DefaultSpiderMaxInterval   = 40 * time.Minute
 )
+
+// SpiderClockSlot 表示爬虫模式每日固定沿用的触发时刻（对应 V2 cron(hour=..., minute=...)）。
+type SpiderClockSlot struct {
+	Hour   int
+	Minute int
+}
 
 // NormalizeSubscribeMode 将运行期订阅模式规范化为 "spider" 或 "rss"（对齐 V2 config.py:327）。
 func NormalizeSubscribeMode(raw string) string {
@@ -29,74 +35,53 @@ func NormalizeSubscribeMode(raw string) string {
 	}
 }
 
-// GenerateSpiderDailySchedule 按 V2 `TimerUtils.random_scheduler(num_executions=32)` 语义
-// 为指定日期生成每日随机执行时间点：
-//   - 数量固定为 32 次
-//   - 所有时间点均落在当地时区 07:00–23:00 之间（夜间 23:01–06:59 不执行）
-//   - 相邻两次执行间隔随机取 20–40 分钟（含两端）
-//   - 时间严格递增，按日重新随机生成
-func GenerateSpiderDailySchedule(day time.Time, loc *time.Location, randIntn func(int) int) []time.Time {
-	if loc == nil {
-		loc = time.Local
-	}
+// GenerateSpiderSchedule 严格复刻 V2 `TimerUtils.random_scheduler(num_executions=32)`：
+//   - 从 07:00 开始，每次往后累加随机 20–40 分钟（randint(20, 40)，含两端）
+//   - 若累加后小时数 > 23 或小时数小于上一次（跨过午夜），立即停止且本次不计入
+//   - 最多生成 32 个时间点，不强制凑满 32 次，最后一次可落在 22:00–23:59
+func GenerateSpiderSchedule(randIntn func(int) int) []SpiderClockSlot {
 	if randIntn == nil {
 		randIntn = rand.IntN
 	}
-	localDay := day.In(loc)
-	year, month, date := localDay.Date()
-
 	const (
-		numExec      = DefaultSpiderNumExecutions
-		beginMinutes = DefaultSpiderBeginHour * 60
-		endMinutes   = DefaultSpiderEndHour * 60
-		minStep      = int(DefaultSpiderMinInterval / time.Minute)
-		maxStep      = int(DefaultSpiderMaxInterval / time.Minute)
-		// targetMinEnd 使末次触发自然落在 22:00–23:00 之间，避免随机游走过早结束或越过 23:00。
-		targetMinEnd = endMinutes - 60
+		numExec   = DefaultSpiderNumExecutions
+		beginHour = DefaultSpiderBeginHour
+		endHour   = DefaultSpiderEndHour
+		minStep   = int(DefaultSpiderMinInterval / time.Minute)
+		maxStep   = int(DefaultSpiderMaxInterval / time.Minute)
 	)
-
-	slots := make([]time.Time, 0, numExec)
-	cur := beginMinutes
-	for i := range numExec {
-		remaining := numExec - 1 - i
-		lo := max(minStep, targetMinEnd-cur-remaining*maxStep)
-		hi := min(maxStep, endMinutes-cur-remaining*minStep)
-		if hi < lo {
-			hi = lo
+	span := maxStep - minStep + 1
+	slots := make([]SpiderClockSlot, 0, numExec)
+	curMinutes := beginHour * 60
+	for range numExec {
+		step := minStep + randIntn(span)
+		lastHour := curMinutes / 60
+		nextMinutes := curMinutes + step
+		if nextMinutes >= 24*60 {
+			break
 		}
-		step := lo
-		if span := hi - lo + 1; span > 1 {
-			step = lo + randIntn(span)
+		nextHour := nextMinutes / 60
+		if nextHour > endHour || nextHour < lastHour {
+			break
 		}
-		cur += step
-		slots = append(slots, time.Date(year, month, date, cur/60, cur%60, 0, 0, loc))
+		curMinutes = nextMinutes
+		slots = append(slots, SpiderClockSlot{
+			Hour:   curMinutes / 60,
+			Minute: curMinutes % 60,
+		})
 	}
 	return slots
 }
 
-type spiderDayKey struct {
-	year  int
-	month time.Month
-	day   int
-}
-
-func makeSpiderDayKey(t time.Time) spiderDayKey {
-	y, m, d := t.Date()
-	return spiderDayKey{year: y, month: m, day: d}
-}
-
-// SpiderRandomSchedule 实现 river.PeriodicSchedule，在 SUBSCRIBE_MODE=spider 下
-// 每日按 07:00–23:00、32 次、间隔 20–40 分钟重新生成随机触发时刻，并缓存当日与次日计划，
-// 保证 `/dashboard/schedule` 展示的下次执行时间稳定且与实际触发点一致。
+// SpiderRandomSchedule 实现 river.PeriodicSchedule：
+// 构造时按 V2 规则生成一次固定时/分列表，之后每天沿用同一套时间，
+// 直到进程重启或 V2 CONFIG_WATCH 配置项变更时重建。
 type SpiderRandomSchedule struct {
-	loc      *time.Location
-	randIntn func(int) int
-
-	mu    sync.Mutex
-	plans map[spiderDayKey][]time.Time
+	loc   *time.Location
+	slots []SpiderClockSlot
 }
 
-// NewSpiderRandomSchedule 创建使用指定时区的爬虫模式每日随机调度器。
+// NewSpiderRandomSchedule 创建爬虫模式固定日内随机时刻调度器。
 func NewSpiderRandomSchedule(loc *time.Location) *SpiderRandomSchedule {
 	return newSpiderRandomScheduleWithRand(loc, nil)
 }
@@ -106,67 +91,37 @@ func newSpiderRandomScheduleWithRand(loc *time.Location, randIntn func(int) int)
 		loc = time.Local
 	}
 	return &SpiderRandomSchedule{
-		loc:      loc,
-		randIntn: randIntn,
-		plans:    make(map[spiderDayKey][]time.Time, 2),
+		loc:   loc,
+		slots: GenerateSpiderSchedule(randIntn),
 	}
 }
 
-// Next 返回严格晚于 currentTime 的下一次随机执行时间（实现 river.PeriodicSchedule）。
-func (s *SpiderRandomSchedule) Next(currentTime time.Time) time.Time {
-	if s == nil {
-		return currentTime.Add(rssSweepInterval)
-	}
-	localNow := currentTime.In(s.loc)
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	todaySlots := s.slotsLocked(localNow)
-	for _, slot := range todaySlots {
-		if slot.After(localNow) {
-			return slot
-		}
-	}
-
-	// 今日 32 次均已执行完（例如 23:00 之后）：生成并缓存明日计划，返回明日首个 07:xx 触发时刻。
-	tomorrow := time.Date(localNow.Year(), localNow.Month(), localNow.Day()+1, 0, 0, 0, 0, s.loc)
-	tomorrowSlots := s.slotsLocked(tomorrow)
-	if len(tomorrowSlots) > 0 {
-		return tomorrowSlots[0]
-	}
-	return tomorrow.Add(DefaultSpiderBeginHour * time.Hour)
-}
-
-// DaySlots 返回指定日期已缓存（或新生成）的 32 个随机触发时刻副本。
-func (s *SpiderRandomSchedule) DaySlots(day time.Time) []time.Time {
+// Slots 返回本次运行固定沿用的每日时/分触发列表副本。
+func (s *SpiderRandomSchedule) Slots() []SpiderClockSlot {
 	if s == nil {
 		return nil
 	}
-	localDay := day.In(s.loc)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	slots := s.slotsLocked(localDay)
-	out := make([]time.Time, len(slots))
-	copy(out, slots)
+	out := make([]SpiderClockSlot, len(s.slots))
+	copy(out, s.slots)
 	return out
 }
 
-func (s *SpiderRandomSchedule) slotsLocked(localDay time.Time) []time.Time {
-	key := makeSpiderDayKey(localDay)
-	if existing, ok := s.plans[key]; ok {
-		return existing
+// Next 返回严格晚于 currentTime 的下一次固定时/分执行时刻（实现 river.PeriodicSchedule）。
+func (s *SpiderRandomSchedule) Next(currentTime time.Time) time.Time {
+	if s == nil || len(s.slots) == 0 {
+		return currentTime.Add(rssSweepInterval)
 	}
-	// 仅保留最近 2 天（当日与次日），防止长时间运行占用内存。
-	if len(s.plans) >= 2 {
-		todayKey := makeSpiderDayKey(localDay)
-		for k := range s.plans {
-			if k != todayKey {
-				delete(s.plans, k)
-			}
+	localNow := currentTime.In(s.loc)
+	year, month, day := localNow.Date()
+
+	for _, slot := range s.slots {
+		candidate := time.Date(year, month, day, slot.Hour, slot.Minute, 0, 0, s.loc)
+		if candidate.After(localNow) {
+			return candidate
 		}
 	}
-	slots := GenerateSpiderDailySchedule(localDay, s.loc, s.randIntn)
-	s.plans[key] = slots
-	return slots
+
+	// 今日固定时刻已全部执行完，返回明日首个固定时/分（次日沿用完全相同的一套时/分）。
+	first := s.slots[0]
+	return time.Date(year, month, day+1, first.Hour, first.Minute, 0, 0, s.loc)
 }

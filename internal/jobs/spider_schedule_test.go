@@ -2,52 +2,68 @@ package jobs
 
 import (
 	"math/rand/v2"
+	"reflect"
 	"testing"
 	"time"
 )
 
-func TestGenerateSpiderDailyScheduleInvariants(t *testing.T) {
+func TestGenerateSpiderScheduleMatchesV2AccumulationRule(t *testing.T) {
 	t.Parallel()
 
-	loc, err := time.LoadLocation("Asia/Shanghai")
-	if err != nil {
-		t.Fatalf("LoadLocation: %v", err)
-	}
-	day := time.Date(2026, 12, 11, 10, 0, 0, 0, loc)
-	windowStart := time.Date(2026, 12, 11, DefaultSpiderBeginHour, 0, 0, 0, loc)
-	windowEnd := time.Date(2026, 12, 11, DefaultSpiderEndHour, 0, 0, 0, loc)
-
+	sawUnder32 := false
+	sawAfter2300 := false
 	for seed := uint64(1); seed <= 500; seed++ {
 		rng := rand.New(rand.NewPCG(seed, seed*31+7))
-		slots := GenerateSpiderDailySchedule(day, loc, rng.IntN)
+		slots := GenerateSpiderSchedule(rng.IntN)
 
-		if len(slots) != DefaultSpiderNumExecutions {
-			t.Fatalf("seed=%d len(slots) = %d, want %d", seed, len(slots), DefaultSpiderNumExecutions)
+		if len(slots) == 0 || len(slots) > DefaultSpiderNumExecutions {
+			t.Fatalf("seed=%d len(slots) = %d, want 1..%d", seed, len(slots), DefaultSpiderNumExecutions)
 		}
+		if len(slots) < DefaultSpiderNumExecutions {
+			sawUnder32 = true
+		}
+
+		prevMinutes := DefaultSpiderBeginHour * 60
 		for i, slot := range slots {
-			if slot.Before(windowStart) || slot.After(windowEnd) {
-				t.Fatalf("seed=%d slot[%d]=%v out of [07:00, 23:00]", seed, i, slot)
+			if slot.Hour < DefaultSpiderBeginHour || slot.Hour > DefaultSpiderEndHour || slot.Minute < 0 || slot.Minute >= 60 {
+				t.Fatalf("seed=%d slot[%d]=%+v out of valid [07:00..23:59]", seed, i, slot)
 			}
-			if slot.Hour() < DefaultSpiderBeginHour || slot.Hour() > DefaultSpiderEndHour ||
-				(slot.Hour() == DefaultSpiderEndHour && slot.Minute() > 0) {
-				t.Fatalf("seed=%d slot[%d]=%v falls in forbidden nighttime window", seed, i, slot)
+			curMinutes := slot.Hour*60 + slot.Minute
+			if curMinutes <= DefaultSpiderBeginHour*60 {
+				t.Fatalf("seed=%d slot[%d]=%+v must be strictly after 07:00", seed, i, slot)
 			}
-			if i == 0 {
-				firstGap := slot.Sub(windowStart)
-				if firstGap < DefaultSpiderMinInterval || firstGap > DefaultSpiderMaxInterval {
-					t.Fatalf("seed=%d first slot gap = %v, want [20m, 40m]", seed, firstGap)
-				}
-				continue
+			if curMinutes >= 24*60 {
+				t.Fatalf("seed=%d slot[%d]=%+v crossed midnight", seed, i, slot)
 			}
-			gap := slot.Sub(slots[i-1])
-			if gap < DefaultSpiderMinInterval || gap > DefaultSpiderMaxInterval {
-				t.Fatalf("seed=%d gap[%d]=%v (%v -> %v), want [20m, 40m]", seed, i, gap, slots[i-1], slot)
+			gap := curMinutes - prevMinutes
+			if gap < int(DefaultSpiderMinInterval/time.Minute) || gap > int(DefaultSpiderMaxInterval/time.Minute) {
+				t.Fatalf("seed=%d gap[%d]=%dm (prev=%d cur=%d), want [20, 40]", seed, i, gap, prevMinutes, curMinutes)
 			}
+			if slot.Hour == 23 && slot.Minute > 0 {
+				sawAfter2300 = true
+			}
+			prevMinutes = curMinutes
 		}
+	}
+	if !sawUnder32 {
+		t.Fatal("expected pure V2 accumulation to occasionally produce fewer than 32 slots when crossing midnight")
+	}
+	if !sawAfter2300 {
+		t.Fatal("expected pure V2 accumulation to occasionally produce slots in 23:01..23:59")
+	}
+
+	// 极端边界验证：每次固定累加 40 分钟，从 07:00 起第 25 次落在 23:40，第 26 次跨午夜（00:20）停止。
+	maxStepSlots := GenerateSpiderSchedule(func(n int) int { return n - 1 })
+	if len(maxStepSlots) != 25 {
+		t.Fatalf("constant +40m len = %d, want 25", len(maxStepSlots))
+	}
+	last := maxStepSlots[len(maxStepSlots)-1]
+	if last.Hour != 23 || last.Minute != 40 {
+		t.Fatalf("constant +40m last slot = %02d:%02d, want 23:40", last.Hour, last.Minute)
 	}
 }
 
-func TestSpiderRandomScheduleDailyRegenerationAndNightSkip(t *testing.T) {
+func TestSpiderRandomScheduleReusesExactSlotsAcrossDays(t *testing.T) {
 	t.Parallel()
 
 	loc, err := time.LoadLocation("Asia/Shanghai")
@@ -56,53 +72,89 @@ func TestSpiderRandomScheduleDailyRegenerationAndNightSkip(t *testing.T) {
 	}
 	rng := rand.New(rand.NewPCG(42, 99))
 	sched := newSpiderRandomScheduleWithRand(loc, rng.IntN)
-
-	// 1. 凌晨 02:30 查询：应跳到当日 07:20–07:40 的首次触发点，夜间不执行。
-	night := time.Date(2026, 12, 11, 2, 30, 0, 0, loc)
-	first := sched.Next(night)
-	day1Slots := sched.DaySlots(night)
-	if len(day1Slots) != DefaultSpiderNumExecutions {
-		t.Fatalf("day1 slots = %d, want %d", len(day1Slots), DefaultSpiderNumExecutions)
-	}
-	if !first.Equal(day1Slots[0]) {
-		t.Fatalf("Next(02:30) = %v, want first slot %v", first, day1Slots[0])
+	fixedSlots := sched.Slots()
+	if len(fixedSlots) == 0 || len(fixedSlots) > DefaultSpiderNumExecutions {
+		t.Fatalf("fixedSlots len = %d, want 1..%d", len(fixedSlots), DefaultSpiderNumExecutions)
 	}
 
-	// 2. 从首个时间点逐次推进，应严格遍历完当日全部 32 个时间点。
-	cur := first
-	for i := 1; i < len(day1Slots); i++ {
-		next := sched.Next(cur)
-		if !next.Equal(day1Slots[i]) {
-			t.Fatalf("step %d: Next(%v) = %v, want %v", i, cur, next, day1Slots[i])
+	collectDay := func(year int, month time.Month, day int) []SpiderClockSlot {
+		cur := time.Date(year, month, day, 0, 0, 0, 0, loc)
+		var out []SpiderClockSlot
+		for {
+			next := sched.Next(cur)
+			if next.Year() != year || next.Month() != month || next.Day() != day {
+				break
+			}
+			out = append(out, SpiderClockSlot{Hour: next.Hour(), Minute: next.Minute()})
+			cur = next
 		}
-		cur = next
+		return out
 	}
 
-	// 3. 当日末次触发后（23:05），应跳过整个夜间并返回明日首个 07:xx 时间点，且连续查询保持稳定。
-	lateNight := time.Date(2026, 12, 11, 23, 5, 0, 0, loc)
-	nextMorning1 := sched.Next(lateNight)
-	nextMorning2 := sched.Next(lateNight.Add(time.Minute))
-	if !nextMorning1.Equal(nextMorning2) {
-		t.Fatalf("repeated Next() after 23:00 drifted: %v vs %v", nextMorning1, nextMorning2)
+	day1 := collectDay(2026, 12, 11)
+	day2 := collectDay(2026, 12, 12)
+	day3 := collectDay(2026, 12, 13)
+
+	if !reflect.DeepEqual(day1, fixedSlots) {
+		t.Fatalf("day1 slots = %v, want fixedSlots %v", day1, fixedSlots)
 	}
-	if nextMorning1.Day() != 12 || nextMorning1.Hour() != 7 {
-		t.Fatalf("Next(23:05) = %v, want next day 07:xx", nextMorning1)
+	if !reflect.DeepEqual(day2, day1) {
+		t.Fatalf("day2 slots = %v, want identical to day1 %v", day2, day1)
+	}
+	if !reflect.DeepEqual(day3, day1) {
+		t.Fatalf("day3 slots = %v, want identical to day1 %v", day3, day1)
+	}
+}
+
+func TestSetSubscribeRefreshScheduleRegeneratesOnModeOrConfigChange(t *testing.T) {
+	t.Parallel()
+
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	bundle := newFakePeriodicJobBundle(10)
+	mgr := &Manager{
+		rssSweepEnabled:       true,
+		rssPeriodicJobs:       bundle,
+		rssPeriodicHandle:     10,
+		rssPeriodicRegistered: true,
+		rssPeriodicInterval:   30 * time.Minute,
 	}
 
-	// 4. 每日重新生成：次日的 32 个时分组合应与前一日独立随机生成。
-	day2Slots := sched.DaySlots(nextMorning1)
-	if len(day2Slots) != DefaultSpiderNumExecutions {
-		t.Fatalf("day2 slots = %d, want %d", len(day2Slots), DefaultSpiderNumExecutions)
+	// 1. 初始化为 spider 模式，生成第一套固定时/分列表。
+	if err := mgr.SetSubscribeRefreshSchedule(SubscribeModeSpider, 30*time.Minute, loc); err != nil {
+		t.Fatalf("SetSubscribeRefreshSchedule(spider) error = %v", err)
 	}
-	sameOffsets := true
-	for i := range day1Slots {
-		if day1Slots[i].Hour() != day2Slots[i].Hour() || day1Slots[i].Minute() != day2Slots[i].Minute() {
-			sameOffsets = false
-			break
+	firstSlots := mgr.SubscribeSpiderSlots()
+	if len(firstSlots) == 0 || len(firstSlots) > DefaultSpiderNumExecutions {
+		t.Fatalf("firstSlots len = %d", len(firstSlots))
+	}
+
+	// 2. 切换为 rss 模式再切回 spider 模式，应重新生成一套新时刻表。
+	if err := mgr.SetSubscribeRefreshSchedule(SubscribeModeRSS, 15*time.Minute, loc); err != nil {
+		t.Fatalf("SetSubscribeRefreshSchedule(rss) error = %v", err)
+	}
+	if got := mgr.SubscribeSpiderSlots(); got != nil {
+		t.Fatalf("rss mode SubscribeSpiderSlots = %v, want nil", got)
+	}
+	if err := mgr.SetSubscribeRefreshSchedule(SubscribeModeSpider, 15*time.Minute, loc); err != nil {
+		t.Fatalf("SetSubscribeRefreshSchedule(spider again) error = %v", err)
+	}
+	secondSlots := mgr.SubscribeSpiderSlots()
+	if len(secondSlots) == 0 || len(secondSlots) > DefaultSpiderNumExecutions {
+		t.Fatalf("secondSlots len = %d", len(secondSlots))
+	}
+
+	// 3. 在 spider 模式下再次触发配置重建（模拟 CONFIG_WATCH 变更），应重新生成新时刻表。
+	changed := !reflect.DeepEqual(firstSlots, secondSlots)
+	for attempt := 0; attempt < 5 && !changed; attempt++ {
+		if err := mgr.SetSubscribeRefreshSchedule(SubscribeModeSpider, 15*time.Minute, loc); err != nil {
+			t.Fatalf("regenerate spider schedule error = %v", err)
+		}
+		if !reflect.DeepEqual(firstSlots, mgr.SubscribeSpiderSlots()) {
+			changed = true
 		}
 	}
-	if sameOffsets {
-		t.Fatal("day2 spider schedule unexpectedly repeated identical hour:minute slots as day1")
+	if !changed {
+		t.Fatal("SetSubscribeRefreshSchedule did not regenerate spider slots on config change")
 	}
 }
 
@@ -112,7 +164,7 @@ func TestScheduledJobsProjectionSpiderVsRSSMode(t *testing.T) {
 	loc, _ := time.LoadLocation("Asia/Shanghai")
 	rng := rand.New(rand.NewPCG(7, 13))
 	spider := newSpiderRandomScheduleWithRand(loc, rng.IntN)
-	now := time.Date(2026, 12, 11, 23, 10, 0, 0, loc)
+	now := time.Date(2026, 12, 11, 23, 55, 0, 0, loc)
 
 	spiderMgr := &Manager{
 		startedAt:           now.Add(-time.Hour),

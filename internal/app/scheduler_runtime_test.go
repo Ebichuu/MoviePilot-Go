@@ -311,3 +311,54 @@ func TestFormatScheduleNextRunV2Parity(t *testing.T) {
 		}
 	}
 }
+
+func TestSchedulerConfigWatchFingerprint(t *testing.T) {
+	t.Parallel()
+
+	base := map[string]any{
+		"SUBSCRIBE_MODE":            "spider",
+		"SUBSCRIBE_RSS_INTERVAL":    int64(30),
+		"COOKIECLOUD_INTERVAL":      int64(1440),
+		"SITEDATA_REFRESH_INTERVAL": int64(6),
+		"PROXY_HOST":                "http://127.0.0.1:7890",
+	}
+	fpBase := schedulerConfigWatchFingerprint(base)
+
+	// 修改非 CONFIG_WATCH 键不应触发指纹变化。
+	unrelated := map[string]any{
+		"SUBSCRIBE_MODE":            "spider",
+		"SUBSCRIBE_RSS_INTERVAL":    int64(30),
+		"COOKIECLOUD_INTERVAL":      int64(1440),
+		"SITEDATA_REFRESH_INTERVAL": int64(6),
+		"PROXY_HOST":                "http://127.0.0.1:10808",
+		"TMDB_IMAGE_DOMAIN":         "image.tmdb.org",
+	}
+	if got := schedulerConfigWatchFingerprint(unrelated); got != fpBase {
+		t.Fatalf("unrelated key changed CONFIG_WATCH fingerprint")
+	}
+
+	// 修改 V2 CONFIG_WATCH 中任意关注项均应触发指纹变化。
+	for _, tc := range []struct {
+		key string
+		val any
+	}{
+		{"SUBSCRIBE_MODE", "rss"},
+		{"SUBSCRIBE_RSS_INTERVAL", int64(15)},
+		{"COOKIECLOUD_INTERVAL", int64(720)},
+		{"MEDIASERVER_SYNC_INTERVAL", int64(12)},
+		{"SUBSCRIBE_SEARCH", true},
+		{"DATA_CLEANUP_ENABLE", true},
+		{"USAGE_STATISTIC_SHARE", false},
+	} {
+		mutated := map[string]any{
+			"SUBSCRIBE_MODE":            "spider",
+			"SUBSCRIBE_RSS_INTERVAL":    int64(30),
+			"COOKIECLOUD_INTERVAL":      int64(1440),
+			"SITEDATA_REFRESH_INTERVAL": int64(6),
+		}
+		mutated[tc.key] = tc.val
+		if got := schedulerConfigWatchFingerprint(mutated); got == fpBase {
+			t.Fatalf("changing CONFIG_WATCH key %s did not change fingerprint", tc.key)
+		}
+	}
+}

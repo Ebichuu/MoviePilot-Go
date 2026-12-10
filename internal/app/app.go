@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -611,6 +612,8 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		}
 	}
 	envSnap := environmentSettings.Snapshot()
+	var schedulerWatchMu sync.Mutex
+	lastSchedulerWatchFP := schedulerConfigWatchFingerprint(envSnap)
 	applySubscribeRefreshMode(environmentSettings)
 	initialSiteRefreshHours := envAnyInt64(envSnap["SITEDATA_REFRESH_INTERVAL"], int64(jobs.DefaultSiteUserDataRefreshHours))
 	if initialSiteRefreshHours <= 0 {
@@ -682,9 +685,18 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		dirMonitor.Start(ctx)
 	}
 	syncAllRuntimeEnvSettings(ctx, environmentSettings, dirMonitor, cookieCloud, logger)
-	environmentSettings.SetOnChange(func(changeCtx context.Context, _ map[string]any) {
+	environmentSettings.SetOnChange(func(changeCtx context.Context, snap map[string]any) {
 		syncAllRuntimeEnvSettings(changeCtx, environmentSettings, dirMonitor, cookieCloud, logger)
-		applySubscribeRefreshMode(environmentSettings)
+		nextFP := schedulerConfigWatchFingerprint(snap)
+		schedulerWatchMu.Lock()
+		watchChanged := nextFP != lastSchedulerWatchFP
+		if watchChanged {
+			lastSchedulerWatchFP = nextFP
+		}
+		schedulerWatchMu.Unlock()
+		if watchChanged {
+			applySubscribeRefreshMode(environmentSettings)
+		}
 		if proxyHost := environmentSettings.GetString("PROXY_HOST", cfg.ProxyHost); notificationRuntime != nil {
 			_ = notificationRuntime.SetProxy(proxyHost)
 		}
@@ -781,9 +793,9 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 			if err := mediaServerRuntime.Reload(ctx, store, 0, logger); err != nil {
 				return err
 			}
-			// V2 rebuilds the per-server schedules when the media server
-			// configuration changes, so a `sync_interval` edit applies without
-			// a restart.
+			// V2 rebuilds the per-server schedules and re-initializes Scheduler
+			// (SystemConfigKey.MediaServers is in Scheduler.CONFIG_WATCH).
+			applySubscribeRefreshMode(environmentSettings)
 			return applyMediaServerSyncSchedules(ctx, mediaServerRuntime, jobManager)
 		},
 		NotificationSettings: store,

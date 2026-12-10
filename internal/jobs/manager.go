@@ -426,8 +426,9 @@ func (m *Manager) SetRSSSweepInterval(interval time.Duration) error {
 	return nil
 }
 
-// SetSubscribeRefreshSchedule 按 V2 `SUBSCRIBE_MODE`（spider / rss）切换订阅刷新调度策略：
-//   - spider：每日 07:00–23:00 随机生成 32 个时间点（间隔 20–40 分钟），夜间不触发；
+// SetSubscribeRefreshSchedule 按 V2 `SUBSCRIBE_MODE`（spider / rss）初始化或重建订阅刷新调度：
+//   - spider：按 V2 `TimerUtils.random_scheduler(num_executions=32)` 生成一次固定时/分列表并每日沿用，
+//     仅在启动或 V2 `CONFIG_WATCH` 配置项变更调用本方法时重新生成；
 //   - rss：按 `SUBSCRIBE_RSS_INTERVAL`（最低 5 分钟）固定周期轮询。
 func (m *Manager) SetSubscribeRefreshSchedule(mode string, interval time.Duration, loc *time.Location) error {
 	if m == nil || !m.rssSweepEnabled {
@@ -451,11 +452,6 @@ func (m *Manager) SetSubscribeRefreshSchedule(mode string, interval time.Duratio
 	}
 
 	if normMode == SubscribeModeSpider {
-		// 已处于 spider 模式且已注册时复用当日已生成的随机计划，避免无关配置改动重置当日时刻表。
-		if m.rssPeriodicRegistered && m.rssSubscribeMode == SubscribeModeSpider && m.rssSpiderSchedule != nil {
-			m.rssPeriodicInterval = normInterval
-			return nil
-		}
 		sched := NewSpiderRandomSchedule(m.rssLocation)
 		handle, err := m.rssPeriodicJobs.AddSafely(rssSweepSpiderRuntimePeriodicJob(sched))
 		if err != nil {
@@ -485,6 +481,21 @@ func (m *Manager) SetSubscribeRefreshSchedule(mode string, interval time.Duratio
 	m.rssSpiderSchedule = nil
 	m.rssPeriodicInterval = normInterval
 	return nil
+}
+
+// SubscribeSpiderSlots 返回当前生效的爬虫模式固定每日触发时/分列表（非 spider 模式返回 nil）。
+func (m *Manager) SubscribeSpiderSlots() []SpiderClockSlot {
+	if m == nil {
+		return nil
+	}
+	m.rssPeriodicMu.Lock()
+	sched := m.rssSpiderSchedule
+	mode := m.rssSubscribeMode
+	m.rssPeriodicMu.Unlock()
+	if mode != SubscribeModeSpider || sched == nil {
+		return nil
+	}
+	return sched.Slots()
 }
 
 // EnsureRSSSweepSchedule 在启动期保证 RSS 增量扫描周期任务存在（幂等）：
