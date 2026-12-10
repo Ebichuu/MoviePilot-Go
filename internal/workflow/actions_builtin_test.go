@@ -25,6 +25,7 @@ func TestFilterTorrentsSizeUnitsMatchV2MBDefault(t *testing.T) {
 		{name: "unitless less-than defaults to MB", sizeSpec: "<1024", wantTitles: []string{"Tiny.100MB.mkv", "Mid.1024MB.mkv"}},
 		{name: "explicit GB range still works", sizeSpec: "2GB-10GB", wantTitles: []string{"Large.5GB.mkv"}},
 		{name: "mixed MB and GB units", sizeSpec: "500MB-2GB", wantTitles: []string{"Mid.1024MB.mkv"}},
+		{name: "single bare number is unknown and keeps all torrents", sizeSpec: "5000", wantTitles: []string{"Tiny.100MB.mkv", "Mid.1024MB.mkv", "Large.5GB.mkv"}},
 	}
 
 	reg := NewRegistry(nil)

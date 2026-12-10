@@ -88,9 +88,10 @@ docker compose up -d
 .\scripts\dev\up.ps1 -Down      # 停止（保留数据卷）
 ```
 
-开发环境默认管理员账号为 `admin` / `moviepilot-dev`（可通过 `-BootstrapPassword` 覆盖）。也可以直接运行源码：
+开发环境默认管理员账号为 `admin` / `moviepilot-dev`（可通过 `-BootstrapPassword` 覆盖）。也可以直接运行源码（注意 `MOVIEPILOT_ENV` 默认已改为 `production`，本地开发需显式设置 `MOVIEPILOT_ENV=development`）：
 
 ```powershell
+$env:MOVIEPILOT_ENV='development'
 $env:MOVIEPILOT_DATABASE_URL='postgres://moviepilot:<密码>@127.0.0.1:5432/moviepilot?sslmode=disable'
 go run ./cmd/moviepilot-go
 ```
@@ -104,10 +105,12 @@ go run ./cmd/moviepilot-go
 
 | 变量 | 说明 |
 | --- | --- |
-| `MOVIEPILOT_DATABASE_URL` | PostgreSQL DSN，必需 |
-| `MOVIEPILOT_MASTER_KEY` | 敏感配置加密主密钥（≥16 字节）。**首次录入站点凭据后不可更换**，否则已加密的 Cookie/API Key 无法解密 |
+| `MOVIEPILOT_ENV` | 运行环境，默认 **`production`**（安全优先）。`production` 下强制要求下述 5 项必填配置；本地开发请显式设为 `development` |
+| `MOVIEPILOT_DATABASE_URL` | PostgreSQL DSN，生产必需 |
+| `MOVIEPILOT_MASTER_KEY` | 敏感配置加密主密钥（生产必需，且长度 **≥ 16 字节**）。**首次录入站点凭据后不可更换**，否则已加密的 Cookie/API Key 无法解密 |
 | `MOVIEPILOT_JWT_SECRET` | 生产必需；开发环境缺省时生成进程级临时密钥（重启后旧令牌失效） |
 | `MOVIEPILOT_RESOURCE_SECRET` | 生产必需的资源下载令牌密钥 |
+| `MOVIEPILOT_BOOTSTRAP_PASSWORD` | 首次启动初始化管理员密码，生产必需；开发环境默认 `moviepilot-dev` |
 | `MOVIEPILOT_HTTP_ADDR` | HTTP 监听地址，默认 `:3000` |
 | `MOVIEPILOT_FRONTEND_DIR` | 前端静态目录，默认 `web/dist` |
 | `MOVIEPILOT_REDIS_URL` | 可选，Redis 缓存地址 |
@@ -169,6 +172,25 @@ go build -ldflags "-X github.com/moviepilot-go/moviepilot-go/internal/version.Ve
 2. **更新镜像**：更新 `.env` 中的 `MOVIEPILOT_IMAGE`，执行 `docker compose pull && docker compose up -d`；迁移失败会直接退出而非半启动。
 3. **保持密钥不变**：`MOVIEPILOT_MASTER_KEY`、`MOVIEPILOT_JWT_SECRET`、`MOVIEPILOT_RESOURCE_SECRET` 升级前后必须一致。
 4. **回滚**：切回上一版镜像 digest 即可；若新版本包含不可逆 Schema 变更，使用第 1 步备份恢复。
+
+### 破坏性变更与迁移说明（`449b2c0` 起）
+
+从 `449b2c0` 之前的版本升级时，请特别确认以下两项安全默认值变更：
+
+1. **`MOVIEPILOT_ENV` 默认值改为 `production`（fail-closed）**
+   - 未设置 `MOVIEPILOT_ENV` 时不再回落为 `development`，启动时强制校验以下 **5 项必填环境变量**，缺失或不符合要求将直接拒绝启动：
+     - `MOVIEPILOT_DATABASE_URL`（PostgreSQL 连接串）
+     - `MOVIEPILOT_JWT_SECRET`（登录 JWT 签名密钥）
+     - `MOVIEPILOT_RESOURCE_SECRET`（资源访问令牌/Cookie 签名密钥）
+     - `MOVIEPILOT_MASTER_KEY`（敏感凭据加密主密钥，长度 **≥ 16 字节**，推荐 ≥ 32 字节随机串）
+     - `MOVIEPILOT_BOOTSTRAP_PASSWORD`（首次初始化管理员密码）
+   - 若仅用于本地开发调试，请显式设置 `MOVIEPILOT_ENV=development`（仍会自动填充默认开发 DSN、随机临时密钥与默认管理员密码 `moviepilot-dev`）。
+2. **移除硬编码开发主密钥 `moviepilot-dev-master-key-change-me`**
+   - 此前未设置 `MOVIEPILOT_MASTER_KEY` 的旧部署会隐式使用写死在源码中的 `moviepilot-dev-master-key-change-me` 加密站点 Cookie / API Key / Passkey / Token 等敏感凭据（`sites.secrets` 等）。
+   - 该硬编码常量已彻底移除：生产模式下必须显式配置 `MOVIEPILOT_MASTER_KEY`（≥ 16 字节）；显式 `MOVIEPILOT_ENV=development` 且未设主密钥时，改为在 `CONFIG_DIR/.dev_master_key` 自动生成并持久化独立随机密钥。
+   - **此前依赖旧硬编码主密钥的存量部署**升级时可按需二选一：
+     - **方案 A — 切换为新强随机主密钥并重存凭据（推荐）**：生成新的随机 `MOVIEPILOT_MASTER_KEY`（≥ 16 字节，如 `openssl rand -hex 32`），升级启动后在 Web 端「站点管理」重新保存各站点的 Cookie / API Key / Passkey / Token（或通过 CookieCloud 重新同步；如有网盘/存储加密凭据一并重新保存）。
+     - **方案 B — 显式指定旧主密钥保持历史密文可读（临时兼容过渡）**：在 `.env` 或环境变量中显式设置 `MOVIEPILOT_MASTER_KEY=moviepilot-dev-master-key-change-me` 以继续解密历史凭据。注意该字符串曾公开存在于源码历史中，仅建议用于平滑过渡，生产环境请尽快按方案 A 轮换为独立随机密钥。
 
 ## 开发与校验
 

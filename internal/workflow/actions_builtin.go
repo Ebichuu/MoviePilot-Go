@@ -740,13 +740,14 @@ func matchRegexOrSubstring(pattern, text string) bool {
 // matchSizeSpec 对齐 V2 TorrentHelper._parse_filter_size_range 大小过滤：
 // 支持 "min-max"、">N"、"<N"、">=N"、"<=N"（无单位数字默认按 MB，对齐原版 _SIZE_UNIT=1024*1024；
 // 数值显式含 KB/MB/GB/TB 后缀时按后缀解析；项内 size 单位为字节）。
+// 与 V2 一致，不含 "-"、">"、"<" 的单个裸数字返回 "unknown" 语义（不过滤任何种子）。
 func matchSizeSpec(item any, spec string) bool {
-	rawSize, ok := readFloatField(item, "size", "size_bytes")
-	if !ok {
-		return false
-	}
 	spec = strings.TrimSpace(spec)
 	if strings.Contains(spec, "-") {
+		rawSize, ok := readFloatField(item, "size", "size_bytes")
+		if !ok {
+			return false
+		}
 		parts := strings.SplitN(spec, "-", 2)
 		if loStr := strings.TrimSpace(parts[0]); loStr != "" {
 			if lo, ok := parseSizeBytes(loStr); ok && rawSize < lo {
@@ -766,6 +767,10 @@ func matchSizeSpec(item any, spec string) bool {
 			if !ok {
 				return true
 			}
+			rawSize, ok := readFloatField(item, "size", "size_bytes")
+			if !ok {
+				return false
+			}
 			switch prefix {
 			case ">=":
 				return rawSize >= bound
@@ -780,9 +785,6 @@ func matchSizeSpec(item any, spec string) bool {
 				return rawSize <= bound
 			}
 		}
-	}
-	if bound, ok := parseSizeBytes(spec); ok {
-		return rawSize >= bound
 	}
 	return true
 }

@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/moviepilot-go/moviepilot-go/internal/auth"
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
 	"github.com/moviepilot-go/moviepilot-go/internal/cookiecloud"
 )
@@ -16,7 +18,18 @@ import (
 func TestRegularEndpointsAcceptQueryToken(t *testing.T) {
 	t.Parallel()
 
+	authSvc := auth.NewService(nil, "jwt-secret-for-query-test", "resource-secret-for-query-test", time.Hour)
+	jwtToken, err := authSvc.AccessToken(auth.User{
+		ID:        1,
+		Username:  "admin",
+		SuperUser: true,
+	})
+	if err != nil {
+		t.Fatalf("issue access token: %v", err)
+	}
+
 	router := NewRouter(Dependencies{
+		Auth: authSvc,
 		Config: config.Config{
 			APIToken:       "query-api-token-123",
 			MaxRequestBody: 4 << 20,
@@ -26,13 +39,35 @@ func TestRegularEndpointsAcceptQueryToken(t *testing.T) {
 	recOK := httptest.NewRecorder()
 	router.ServeHTTP(recOK, httptest.NewRequest(http.MethodGet, "/api/v1/system/ping?token=query-api-token-123", nil))
 	if recOK.Code != http.StatusOK {
-		t.Fatalf("valid ?token= status = %d, body = %s", recOK.Code, recOK.Body.String())
+		t.Fatalf("valid ?token= API_TOKEN status = %d, body = %s", recOK.Code, recOK.Body.String())
 	}
 
 	recV2 := httptest.NewRecorder()
 	router.ServeHTTP(recV2, httptest.NewRequest(http.MethodGet, "/api/v2/system/ping?token=query-api-token-123", nil))
 	if recV2.Code != http.StatusOK {
-		t.Fatalf("v2 valid ?token= status = %d, body = %s", recV2.Code, recV2.Body.String())
+		t.Fatalf("v2 valid ?token= API_TOKEN status = %d, body = %s", recV2.Code, recV2.Body.String())
+	}
+
+	// Sanity check: the JWT works via Authorization: Bearer header.
+	recBearer := httptest.NewRecorder()
+	reqBearer := httptest.NewRequest(http.MethodGet, "/api/v1/system/ping", nil)
+	reqBearer.Header.Set("Authorization", "Bearer "+jwtToken)
+	router.ServeHTTP(recBearer, reqBearer)
+	if recBearer.Code != http.StatusOK {
+		t.Fatalf("valid Bearer JWT status = %d, want 200", recBearer.Code)
+	}
+
+	// Security & V2 parity: ?token= ONLY validates API_TOKEN and MUST reject JWT access tokens.
+	recJWTQuery := httptest.NewRecorder()
+	router.ServeHTTP(recJWTQuery, httptest.NewRequest(http.MethodGet, "/api/v1/system/ping?token="+jwtToken, nil))
+	if recJWTQuery.Code != http.StatusForbidden {
+		t.Fatalf("JWT via ?token= status = %d, want 403", recJWTQuery.Code)
+	}
+
+	recJWTQueryV2 := httptest.NewRecorder()
+	router.ServeHTTP(recJWTQueryV2, httptest.NewRequest(http.MethodGet, "/api/v2/system/ping?token="+jwtToken, nil))
+	if recJWTQueryV2.Code != http.StatusForbidden {
+		t.Fatalf("v2 JWT via ?token= status = %d, want 403", recJWTQueryV2.Code)
 	}
 
 	recBad := httptest.NewRecorder()

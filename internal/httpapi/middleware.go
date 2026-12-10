@@ -277,14 +277,6 @@ func (d Dependencies) authenticate(next http.Handler) http.Handler {
 				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
-			if d.Auth != nil && queryToken != "" {
-				if claims, err := d.Auth.VerifyAccessToken(queryToken); err == nil {
-					refreshResourceCookie(d.Auth, w, r, claims)
-					ctx := context.WithValue(r.Context(), claimsContextKey, claims)
-					next.ServeHTTP(w, r.WithContext(ctx))
-					return
-				}
-			}
 			writeError(w, http.StatusForbidden, "token校验不通过")
 			return
 		}
