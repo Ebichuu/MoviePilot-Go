@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
+	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/jobs"
 	"github.com/moviepilot-go/moviepilot-go/internal/siteflow"
 )
@@ -27,9 +29,17 @@ type siteSigninStore interface {
 //     并保留原因；它不区分「这个站点做不到」与「登录失败」，这里不臆造 failed；
 //   - 站点读取/写回错误（err != nil）→ failed，带上站点与原因，不影响其他站点。
 type siteSigninSweep struct {
-	store   siteSigninStore
-	updater *siteflow.CookieUpdater
-	logger  *slog.Logger
+	store      siteSigninStore
+	updater    *siteflow.CookieUpdater
+	httpClient *indexer.HTTPClient
+	logger     *slog.Logger
+}
+
+// SetHTTPClient 注入站点 HTTP 客户端，使签到任务执行真实 PT 站点签到请求（/attendance.php 等）。
+func (s *siteSigninSweep) SetHTTPClient(client *indexer.HTTPClient) {
+	if s != nil {
+		s.httpClient = client
+	}
 }
 
 func newSiteSigninSweep(
@@ -80,6 +90,61 @@ func (s *siteSigninSweep) signinSite(ctx context.Context, site database.Site) jo
 		return result
 	}
 	username, password := siteCredentials(site)
+	cookie := stringConfigValue(site.Config, "cookie")
+	ua := stringConfigValue(site.Config, "ua")
+	apiKey := stringConfigValue(site.Config, "apikey")
+	token := stringConfigValue(site.Config, "token")
+	useProxy := configBoolValue(site.Config, "proxy")
+
+	// 优先使用站点已配置的 Cookie/APIKey/Token 执行真实 PT 签到请求（/attendance.php 等）。
+	if s.httpClient != nil && strings.TrimSpace(site.URL) != "" && (cookie != "" || apiKey != "" || token != "") {
+		outcome, err := s.httpClient.SignInSite(ctx, indexer.SiteSignInRequest{
+			URL:       site.URL,
+			Adapter:   site.Adapter,
+			Cookie:    cookie,
+			UserAgent: ua,
+			Proxy:     useProxy,
+			APIKey:    apiKey,
+			Token:     token,
+		})
+		if err == nil && outcome.Signed {
+			result.Status = "signed"
+			result.Reason = outcome.Message
+			return result
+		}
+		// 若 Cookie 已失效且配置了用户名密码，则先刷新 Cookie 再重试一次真实签到。
+		if errors.Is(err, indexer.ErrSiteCookieExpired) && username != "" && password != "" && s.updater != nil {
+			if ok, _, uErr := s.updater.UpdateSiteCookie(ctx, site.ID, username, password, ""); uErr == nil && ok {
+				if refreshedSites, lErr := s.store.ListSites(ctx); lErr == nil {
+					for _, refreshed := range refreshedSites {
+						if refreshed.ID == site.ID {
+							cookie = stringConfigValue(refreshed.Config, "cookie")
+							break
+						}
+					}
+				}
+				if retryOut, retryErr := s.httpClient.SignInSite(ctx, indexer.SiteSignInRequest{
+					URL:       site.URL,
+					Adapter:   site.Adapter,
+					Cookie:    cookie,
+					UserAgent: ua,
+					Proxy:     useProxy,
+					APIKey:    apiKey,
+					Token:     token,
+				}); retryErr == nil && retryOut.Signed {
+					result.Status = "signed"
+					result.Reason = retryOut.Message
+					return result
+				}
+			}
+		}
+		if err != nil {
+			result.Status = "failed"
+			result.Reason = err.Error()
+			return result
+		}
+	}
+
 	if username == "" || password == "" {
 		result.Status = "skipped"
 		result.Reason = "未配置登录凭据"

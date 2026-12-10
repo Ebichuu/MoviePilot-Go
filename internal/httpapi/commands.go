@@ -247,7 +247,13 @@ func (d Dependencies) executeCommand(registry *command.Registry) http.HandlerFun
 		if len(payload.Args) > 0 {
 			text = strings.TrimSpace(text + " " + strings.Join(payload.Args, " "))
 		}
-		result, err := registry.Execute(r.Context(), text, requestFromClaims(r))
+		req := requestFromClaims(r)
+		result, err := registry.Execute(r.Context(), text, req)
+		if err == nil && d.PublishEvent != nil {
+			d.PublishEvent("command.excute", req.Username, map[string]any{"command": text, "args": payload.Args})
+			d.PublishEvent("user.message", req.Username, map[string]any{"text": text})
+			d.PublishEvent("message.action", req.Username, map[string]any{"command": text, "text": result.Text})
+		}
 		d.dispatchCommand(w, result, err)
 	}
 }
@@ -268,7 +274,12 @@ func (d Dependencies) executeCommandName(registry *command.Registry) http.Handle
 		}
 		req := requestFromClaims(r)
 		req.Args = payload.Args
-		result, err := registry.ExecuteName(r.Context(), chi.URLParam(r, "name"), req)
+		cmdName := chi.URLParam(r, "name")
+		result, err := registry.ExecuteName(r.Context(), cmdName, req)
+		if err == nil && d.PublishEvent != nil {
+			d.PublishEvent("command.excute", req.Username, map[string]any{"command": cmdName, "args": payload.Args})
+			d.PublishEvent("message.action", req.Username, map[string]any{"command": cmdName, "text": result.Text})
+		}
 		d.dispatchCommand(w, result, err)
 	}
 }

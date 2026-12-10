@@ -155,6 +155,15 @@ func (d Dependencies) scrapeMedia(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: scrapeErr.Error()})
 		return
 	}
+	if d.PublishEvent != nil {
+		claims, _ := claimsFromContext(r.Context())
+		d.PublishEvent("metadata.scrape", claims.Username, map[string]any{
+			"storage":       storageName,
+			"path":          targetPath,
+			"tmdb_id":       resolvedID,
+			"scraped_count": scrapedCount,
+		})
+	}
 
 	name := strings.TrimSpace(string(item.Name))
 	if name == "" {

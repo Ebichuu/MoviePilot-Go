@@ -15,14 +15,49 @@ import (
 	"time"
 )
 
-// 业务事件类型。命名沿用「领域.动作」，便于后续扩展与过滤。
+// 业务事件类型。命名沿用 V2 `EventType`（`app/schemas/types.py`）的「领域.动作」契约，
+// 保留既有 Go 别名常量以向后兼容。
 const (
+	// V2 30 个非 AI 标准事件类型
+	TypePluginReload             = "plugin.reload"
+	TypePluginAction             = "plugin.action"
+	TypePluginTriggered          = "plugin.triggered"
+	TypeCommandExcute            = "command.excute"
+	TypeSiteDeleted              = "site.deleted"
+	TypeSiteUpdated              = "site.updated"
+	TypeSiteRefreshed            = "site.refreshed"
+	TypeTransferComplete         = "transfer.complete"
+	TypeTransferFailed           = "transfer.failed"
+	TypeSubtitleTransferComplete = "transfer.subtitle.complete"
+	TypeSubtitleTransferFailed   = "transfer.subtitle.failed"
+	TypeAudioTransferComplete    = "transfer.audio.complete"
+	TypeAudioTransferFailed      = "transfer.audio.failed"
+	TypeTransferSubtitleComplete = TypeSubtitleTransferComplete
+	TypeTransferSubtitleFailed   = TypeSubtitleTransferFailed
+	TypeTransferAudioComplete    = TypeAudioTransferComplete
+	TypeTransferAudioFailed      = TypeAudioTransferFailed
+	TypeDownloadAdded            = "download.added"
+	TypeHistoryDeleted           = "history.deleted"
+	TypeDownloadFileDeleted      = "downloadfile.deleted"
+	TypeDownloadDeleted          = "download.deleted"
+	TypeUserMessage              = "user.message"
+	TypeWebhookMessage           = "webhook.message"
+	TypeNoticeMessage            = "notice.message"
+	TypeSubscribeAdded           = "subscribe.added"
+	TypeSubscribeModified        = "subscribe.modified"
+	TypeSubscribeDeleted         = "subscribe.deleted"
+	TypeSubscribeComplete        = "subscribe.complete"
+	TypeSystemError              = "system.error"
+	TypeMetadataScrape           = "metadata.scrape"
+	TypeModuleReload             = "module.reload"
+	TypeConfigUpdated            = "config.updated"
+	TypeMessageAction            = "message.action"
+	TypeWorkflowExecute          = "workflow.execute"
+
+	// 既有 Go 内部事件别名（保留向后兼容）
 	TypeDownloadCompleted     = "download.completed"
 	TypeOrganizationCompleted = "organization.completed"
 	TypeSubscribeCompleted    = "subscribe.completed"
-	TypeWebhookMessage        = "webhook.message"
-	TypeSiteRefreshed         = "site.refreshed"
-	TypeWorkflowExecute       = "workflow.execute"
 	TypeWorkflowExecution     = "workflow.execution"
 )
 

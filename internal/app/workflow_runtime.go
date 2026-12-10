@@ -19,6 +19,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/events"
 	"github.com/moviepilot-go/moviepilot-go/internal/httpapi"
 	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/notification"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
@@ -56,6 +57,7 @@ type workflowActionServices struct {
 	Metadata        *metadata.Coordinator
 	Scraper         httpapi.ManualScraper
 	Storage         storage.Provider
+	LocalMediaIndex httpapi.LocalMediaIndexSource
 	DirMonitor      *directoryMonitor
 	NamingTemplates func() organization.NamingTemplates
 	DefaultUsername string
@@ -137,30 +139,182 @@ func newWorkflowRuntime(
 			if search == nil || siteRegistry == nil {
 				return nil, errors.New("站点搜索服务不可用")
 			}
-			keyword := strings.TrimSpace(env.ParamString("name"))
-			if keyword == "" {
+			searchType := strings.ToLower(strings.TrimSpace(env.ParamString("search_type")))
+			if searchType == "" {
+				searchType = "keyword"
+			}
+			filterYear := strings.TrimSpace(env.ParamString("year"))
+			filterType := strings.TrimSpace(env.ParamString("type"))
+			filterSeason := env.ParamInt("season")
+			matchMedia := env.ParamBool("match_media")
+			siteIDs := env.ParamIntSlice("sites")
+			adapters := filterSiteAdaptersByIDs(siteRegistry.Snapshot(), siteIDs)
+			if len(adapters) == 0 {
 				return []any{}, nil
 			}
-			resources, err := search.Search(context.Background(), siteRegistry.Snapshot(), indexer.Query{
-				Keyword: keyword,
-				Page:    0,
-				Limit:   50,
-			}, nil)
+
+			type searchTarget struct {
+				keyword string
+				year    string
+				mtype   string
+				season  int
+			}
+			var targets []searchTarget
+			if searchType == "media" {
+				for _, raw := range env.List("medias") {
+					m, ok := raw.(map[string]any)
+					if !ok {
+						continue
+					}
+					title, _ := m["title"].(string)
+					title = strings.TrimSpace(title)
+					if title == "" {
+						continue
+					}
+					y, _ := m["year"].(string)
+					if strings.TrimSpace(y) == "" {
+						y = filterYear
+					}
+					mt, _ := m["type"].(string)
+					if strings.TrimSpace(mt) == "" {
+						mt = filterType
+					}
+					sn := filterSeason
+					if sn <= 0 {
+						if s, ok := anyToInt(m["season"]); ok && s > 0 {
+							sn = s
+						}
+					}
+					targets = append(targets, searchTarget{keyword: title, year: strings.TrimSpace(y), mtype: strings.TrimSpace(mt), season: sn})
+				}
+			} else {
+				keyword := strings.TrimSpace(env.ParamString("name"))
+				if keyword != "" {
+					targets = append(targets, searchTarget{
+						keyword: keyword,
+						year:    filterYear,
+						mtype:   filterType,
+						season:  filterSeason,
+					})
+				}
+			}
+			if len(targets) == 0 {
+				return []any{}, nil
+			}
+
+			seen := make(map[string]struct{})
+			out := make([]any, 0)
+			for _, tgt := range targets {
+				kw := tgt.keyword
+				if tgt.season > 0 {
+					kw = fmt.Sprintf("%s S%02d", kw, tgt.season)
+				}
+				resources, err := search.Search(context.Background(), adapters, indexer.Query{
+					Keyword: kw,
+					Page:    0,
+					Limit:   50,
+				}, nil)
+				if err != nil {
+					return nil, err
+				}
+				for _, res := range resources {
+					parsed := media.Parse(res.Title, media.Options{})
+					if tgt.year != "" && parsed.Year != "" && parsed.Year != tgt.year {
+						continue
+					}
+					if tgt.mtype != "" && parsed.Type != "" && parsed.Type != media.TypeUnknown {
+						wantTV := strings.EqualFold(tgt.mtype, "tv") || tgt.mtype == "电视剧"
+						wantMovie := strings.EqualFold(tgt.mtype, "movie") || tgt.mtype == "电影"
+						if (wantTV && parsed.Type != media.TypeTV) || (wantMovie && parsed.Type != media.TypeMovie) {
+							continue
+						}
+					}
+					if tgt.season > 0 && parsed.BeginSeason > 0 && parsed.BeginSeason != tgt.season {
+						continue
+					}
+					dedupKey := res.DownloadURL
+					if dedupKey == "" {
+						dedupKey = fmt.Sprintf("%d:%s", res.SiteID, res.Title)
+					}
+					if _, dup := seen[dedupKey]; dup {
+						continue
+					}
+					seen[dedupKey] = struct{}{}
+					entry := map[string]any{
+						"site":        res.SiteID,
+						"site_name":   res.Site,
+						"title":       res.Title,
+						"description": res.Description,
+						"enclosure":   res.DownloadURL,
+						"page_url":    res.DetailURL,
+						"size":        res.SizeBytes,
+						"seeders":     res.Seeders,
+						"pubdate":     res.PublishedAt.Format(workflowRuntimeTimeLayout),
+					}
+					if matchMedia {
+						rt.enrichTorrentMediaInfo(context.Background(), entry, parsed)
+					}
+					out = append(out, entry)
+				}
+			}
+			return out, nil
+		},
+		FilterTorrentRuleGroups: func(env *workflow.ActionEnv, torrents []any) ([]any, error) {
+			requestedGroups := env.ParamStringSlice("rule_groups")
+			if len(requestedGroups) == 0 || len(torrents) == 0 || rt.services.Subscriptions == nil {
+				return torrents, nil
+			}
+			var groups []subscription.V2FilterRuleGroup
+			_, _ = rt.services.Subscriptions.GetSetting(context.Background(), "UserFilterRuleGroups", &groups)
+			var customRules []subscription.V2CustomFilterRule
+			_, _ = rt.services.Subscriptions.GetSetting(context.Background(), "CustomFilterRules", &customRules)
+			if len(groups) == 0 {
+				return torrents, nil
+			}
+			candidates := make([]subscription.Candidate, 0, len(torrents))
+			byKey := make(map[string]any, len(torrents))
+			for idx, raw := range torrents {
+				item, ok := raw.(map[string]any)
+				if !ok {
+					continue
+				}
+				title, _ := item["title"].(string)
+				desc, _ := item["description"].(string)
+				enclosure, _ := item["enclosure"].(string)
+				siteName, _ := item["site_name"].(string)
+				sizeVal, _ := anyToInt64(item["size"])
+				seeders, _ := anyToInt(item["seeders"])
+				key := fmt.Sprintf("wf-cand-%d", idx)
+				byKey[key] = raw
+				candidates = append(candidates, subscription.Candidate{
+					Key: key,
+					Resource: indexer.Resource{
+						Site:        siteName,
+						Title:       title,
+						Description: desc,
+						DownloadURL: enclosure,
+						SizeBytes:   sizeVal,
+						Seeders:     seeders,
+					},
+					Parsed: media.Parse(title, media.Options{}),
+				})
+			}
+			filtered, err := subscription.FilterV2Candidates(
+				candidates,
+				requestedGroups,
+				groups,
+				customRules,
+				subscription.V2FilterMedia{},
+				time.Now(),
+			)
 			if err != nil {
 				return nil, err
 			}
-			out := make([]any, 0, len(resources))
-			for _, res := range resources {
-				out = append(out, map[string]any{
-					"site":        res.SiteID,
-					"site_name":   res.Site,
-					"title":       res.Title,
-					"description": res.Description,
-					"enclosure":   res.DownloadURL,
-					"page_url":    res.DetailURL,
-					"size":        res.SizeBytes,
-					"seeders":     res.Seeders,
-				})
+			out := make([]any, 0, len(filtered))
+			for _, c := range filtered {
+				if orig, ok := byKey[c.Key]; ok {
+					out = append(out, orig)
+				}
 			}
 			return out, nil
 		},
@@ -172,8 +326,27 @@ func newWorkflowRuntime(
 			if err != nil {
 				return nil, err
 			}
+			filterIDs := make(map[string]struct{})
+			for _, raw := range env.List("downloads") {
+				if m, ok := raw.(map[string]any); ok {
+					for _, k := range []string{"download_id", "hash"} {
+						if s, _ := m[k].(string); strings.TrimSpace(s) != "" {
+							filterIDs[strings.ToLower(strings.TrimSpace(s))] = struct{}{}
+						}
+					}
+				}
+			}
 			out := make([]any, 0, len(tasks))
 			for _, t := range tasks {
+				if len(filterIDs) > 0 {
+					_, matchHash := filterIDs[strings.ToLower(strings.TrimSpace(t.Task.Hash))]
+					if !matchHash {
+						continue
+					}
+				}
+				completed := strings.EqualFold(t.Task.State, "completed") ||
+					strings.EqualFold(t.Task.State, "seeding") ||
+					t.Task.ProgressPercent >= 100
 				out = append(out, map[string]any{
 					"downloader":  t.Downloader,
 					"download_id": t.Task.Hash,
@@ -182,6 +355,7 @@ func newWorkflowRuntime(
 					"path":        t.Task.SavePath,
 					"state":       t.Task.State,
 					"progress":    t.Task.ProgressPercent,
+					"completed":   completed,
 				})
 			}
 			return out, nil
@@ -260,6 +434,13 @@ func newWorkflowRuntime(
 					continue
 				}
 				added = append(added, map[string]any{"id": subID, "name": title, "type": mtype})
+				if bus != nil {
+					bus.Publish(events.Event{
+						Type:     events.TypeSubscribeAdded,
+						Username: username,
+						Payload:  map[string]any{"subscribe_id": subID, "name": title, "type": mtype, "media_id": mediaID},
+					})
+				}
 			}
 			return added, nil
 		},
@@ -267,10 +448,42 @@ func newWorkflowRuntime(
 			if rt.services.Notifications == nil {
 				return errors.New("通知服务未配置")
 			}
-			return rt.services.Notifications.Send(context.Background(), notification.Message{
-				Title: "工作流执行通知",
-				Text:  text,
-			})
+			clients := env.ParamStringSlice("client")
+			userID := strings.TrimSpace(env.ParamString("userid"))
+			if len(clients) == 0 {
+				return rt.services.Notifications.Send(context.Background(), notification.Message{
+					Title:  "工作流执行通知",
+					Text:   text,
+					UserID: userID,
+				})
+			}
+			var lastErr error
+			sentAny := false
+			for _, cl := range clients {
+				cl = strings.TrimSpace(cl)
+				if cl == "" {
+					continue
+				}
+				msg := notification.Message{
+					Source: cl,
+					Title:  "工作流执行通知",
+					Text:   text,
+					UserID: userID,
+				}
+				if notification.SupportedChannel(notification.Channel(strings.ToLower(cl))) {
+					msg.Channel = notification.Channel(strings.ToLower(cl))
+					msg.Source = ""
+				}
+				if err := rt.services.Notifications.Send(context.Background(), msg); err != nil {
+					lastErr = err
+				} else {
+					sentAny = true
+				}
+			}
+			if !sentAny && lastErr != nil {
+				return lastErr
+			}
+			return nil
 		},
 		ScanFiles: func(env *workflow.ActionEnv) ([]any, error) {
 			return rt.scanWorkflowFiles(context.Background(), env)
@@ -300,6 +513,23 @@ func newWorkflowRuntime(
 			res, err := rt.plugins.InvokeWorkflowAction(context.Background(), pluginID, actionID, params)
 			if err != nil {
 				return nil, err
+			}
+			if bus != nil {
+				bus.Publish(events.Event{
+					Type: events.TypePluginAction,
+					Payload: map[string]any{
+						"plugin_id": pluginID,
+						"action_id": actionID,
+						"params":    params,
+					},
+				})
+				bus.Publish(events.Event{
+					Type: events.TypePluginTriggered,
+					Payload: map[string]any{
+						"plugin_id": pluginID,
+						"action_id": actionID,
+					},
+				})
 			}
 			if env.Context != nil {
 				if env.Context.WorkflowContext == nil {
@@ -1023,10 +1253,11 @@ func anyToInt(v any) (int, bool) {
 }
 
 func isWorkflowScannableExt(ext string) bool {
+	if organization.IsScannableExt(ext) {
+		return true
+	}
 	switch strings.ToLower(strings.TrimSpace(ext)) {
-	case ".mp4", ".mkv", ".ts", ".iso", ".rmvb", ".avi", ".mov", ".mpeg", ".mpg", ".wmv", ".3gp", ".asf", ".m4v", ".flv", ".m2ts", ".strm", ".tp", ".f4v",
-		".srt", ".ass", ".ssa", ".sup",
-		".mp3", ".flac", ".wav", ".aac", ".m4a", ".ogg", ".wma", ".ape", ".alac":
+	case ".mp3", ".flac", ".wav", ".aac", ".m4a", ".ogg", ".wma", ".ape", ".alac":
 		return true
 	default:
 		return false

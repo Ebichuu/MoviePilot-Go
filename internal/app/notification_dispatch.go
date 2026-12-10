@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/moviepilot-go/moviepilot-go/internal/events"
 	"github.com/moviepilot-go/moviepilot-go/internal/httpapi"
 	"github.com/moviepilot-go/moviepilot-go/internal/notification"
 )
@@ -14,9 +15,24 @@ type notificationChannelDispatcher struct {
 	registry       *notification.Registry
 	webPush        *notification.WebPushSender
 	systemMessages *httpapi.SystemMessageHub
+	eventBus       *events.Bus
 }
 
 func (d notificationChannelDispatcher) publishRealtime(msg notification.Message) {
+	if d.eventBus != nil {
+		d.eventBus.Publish(events.Event{
+			Type:     events.TypeNoticeMessage,
+			Username: msg.Username,
+			Payload: map[string]any{
+				"title":   msg.Title,
+				"text":    msg.Text,
+				"type":    string(msg.Type),
+				"channel": string(msg.Channel),
+				"source":  msg.Source,
+				"userid":  msg.UserID,
+			},
+		})
+	}
 	if d.systemMessages == nil {
 		return
 	}

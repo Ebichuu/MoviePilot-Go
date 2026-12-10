@@ -510,13 +510,18 @@ func (d Dependencies) reloadPlugin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := registry.Get(resolvedPluginID(registry, r)); err != nil {
+	pluginID := resolvedPluginID(registry, r)
+	if _, err := registry.Get(pluginID); err != nil {
 		pluginFailure(w, err)
 		return
 	}
 	if err := registry.Restore(r.Context()); err != nil {
 		pluginFailure(w, err)
 		return
+	}
+	if d.PublishEvent != nil {
+		claims, _ := claimsFromContext(r.Context())
+		d.PublishEvent("plugin.reload", claims.Username, map[string]any{"plugin_id": pluginID})
 	}
 	writeJSON(w, http.StatusOK, Response{Success: true, Message: "插件状态已重新载入"})
 }
@@ -540,10 +545,16 @@ func (d Dependencies) runPluginAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	result, err := registry.Run(r.Context(), resolvedPluginID(registry, r), action, args)
+	pluginID := resolvedPluginID(registry, r)
+	result, err := registry.Run(r.Context(), pluginID, action, args)
 	if err != nil {
 		pluginFailure(w, err)
 		return
+	}
+	if d.PublishEvent != nil {
+		claims, _ := claimsFromContext(r.Context())
+		d.PublishEvent("plugin.action", claims.Username, map[string]any{"plugin_id": pluginID, "action": action, "args": args})
+		d.PublishEvent("plugin.triggered", claims.Username, map[string]any{"plugin_id": pluginID, "action": action})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,

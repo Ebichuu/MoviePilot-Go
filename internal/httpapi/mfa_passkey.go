@@ -284,14 +284,35 @@ func parseRPFromOriginOrURL(raw string) (string, string, bool) {
 	return hostname, origin, true
 }
 
-func newWebAuthnInstance(rpID string, rpOrigins []string) (*webauthn.WebAuthn, error) {
+func (d Dependencies) passkeyUserVerification() protocol.UserVerificationRequirement {
+	if d.EnvironmentSettings != nil {
+		if raw, ok := d.EnvironmentSettings.Snapshot()["PASSKEY_REQUIRE_UV"]; ok {
+			switch v := raw.(type) {
+			case bool:
+				if v {
+					return protocol.VerificationRequired
+				}
+			case string:
+				if strings.EqualFold(strings.TrimSpace(v), "true") || strings.TrimSpace(v) == "1" {
+					return protocol.VerificationRequired
+				}
+			}
+		}
+	}
+	return protocol.VerificationPreferred
+}
+
+func newWebAuthnInstance(rpID string, rpOrigins []string, uv protocol.UserVerificationRequirement) (*webauthn.WebAuthn, error) {
+	if uv == "" {
+		uv = protocol.VerificationPreferred
+	}
 	return webauthn.New(&webauthn.Config{
 		RPDisplayName: defaultPasskeyDisplayRP,
 		RPID:          rpID,
 		RPOrigins:     rpOrigins,
 		AuthenticatorSelection: protocol.AuthenticatorSelection{
 			ResidentKey:      protocol.ResidentKeyRequirementRequired,
-			UserVerification: protocol.VerificationPreferred,
+			UserVerification: uv,
 		},
 	})
 }
@@ -353,7 +374,7 @@ func (d Dependencies) passkeyRegisterStart(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	rpID, rpOrigins := d.resolvePasskeyRP(r)
-	wa, err := newWebAuthnInstance(rpID, rpOrigins)
+	wa, err := newWebAuthnInstance(rpID, rpOrigins, d.passkeyUserVerification())
 	if err != nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "生成注册选项失败"})
 		return
@@ -419,7 +440,7 @@ func (d Dependencies) passkeyRegisterFinish(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "注册请求已失效，请重新发起注册"})
 		return
 	}
-	wa, err := newWebAuthnInstance(state.RPID, state.RPOrigins)
+	wa, err := newWebAuthnInstance(state.RPID, state.RPOrigins, d.passkeyUserVerification())
 	if err != nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "通行密钥注册失败，请稍后重试"})
 		return
@@ -495,7 +516,7 @@ func (d Dependencies) passkeyAuthenticateStart(w http.ResponseWriter, r *http.Re
 	username := strings.TrimSpace(req.Username)
 
 	rpID, rpOrigins := d.resolvePasskeyRP(r)
-	wa, err := newWebAuthnInstance(rpID, rpOrigins)
+	wa, err := newWebAuthnInstance(rpID, rpOrigins, d.passkeyUserVerification())
 	if err != nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "认证失败"})
 		return
@@ -598,6 +619,10 @@ func (d Dependencies) passkeyAuthenticateFinish(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusUnauthorized, "认证失败")
 		return
 	}
+	if meta := d.loadUserProfileMeta(r.Context(), user.ID); meta.IsActive != nil && !*meta.IsActive {
+		writeError(w, http.StatusUnauthorized, "认证失败")
+		return
+	}
 	if state.UserID != 0 && state.UserID != user.ID {
 		writeError(w, http.StatusUnauthorized, "认证失败")
 		return
@@ -608,7 +633,7 @@ func (d Dependencies) passkeyAuthenticateFinish(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	wa, err := newWebAuthnInstance(state.RPID, state.RPOrigins)
+	wa, err := newWebAuthnInstance(state.RPID, state.RPOrigins, d.passkeyUserVerification())
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, "认证失败")
 		return
@@ -693,11 +718,13 @@ func (d Dependencies) passkeyDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "删除参数无效"})
 		return
 	}
-	if d.Auth != nil {
-		if _, err := d.Auth.Authenticate(r.Context(), user.Username, req.Password); err != nil {
-			writeJSON(w, http.StatusOK, Response{Success: false, Message: "密码错误"})
-			return
-		}
+	if d.Auth == nil || strings.TrimSpace(req.Password) == "" {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "密码错误"})
+		return
+	}
+	if _, err := d.Auth.Authenticate(r.Context(), user.Username, req.Password); err != nil {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "密码错误"})
+		return
 	}
 	targetID, targetCredID := parsePasskeyDeleteTarget(req.PasskeyID)
 	stored, err := d.loadUserPasskeys(r.Context(), user.Username)

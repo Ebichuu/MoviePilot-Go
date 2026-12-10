@@ -160,6 +160,10 @@ func (d Dependencies) createSite(w http.ResponseWriter, r *http.Request) {
 			d.Logger.Warn("新增站点后触发站点数据刷新失败", "site_id", id, "error", err)
 		}
 	}
+	if d.PublishEvent != nil {
+		claims, _ := claimsFromContext(r.Context())
+		d.PublishEvent("site.updated", claims.Username, map[string]any{"site_id": id, "name": site.Name, "domain": site.Domain, "action": "created"})
+	}
 	writeSuccess(w, map[string]any{"id": id})
 }
 
@@ -248,6 +252,10 @@ func (d Dependencies) updateSite(w http.ResponseWriter, r *http.Request) {
 			d.Logger.Warn("更新站点后触发站点数据刷新失败", "site_id", id, "error", err)
 		}
 	}
+	if d.PublishEvent != nil {
+		claims, _ := claimsFromContext(r.Context())
+		d.PublishEvent("site.updated", claims.Username, map[string]any{"site_id": id, "name": site.Name, "domain": site.Domain, "action": "updated"})
+	}
 	writeSuccess(w, nil)
 }
 
@@ -278,6 +286,10 @@ func (d Dependencies) deleteSite(w http.ResponseWriter, r *http.Request) {
 	if err := d.reloadSites(r.Context()); err != nil {
 		writeSiteReloadFailure(w, id)
 		return
+	}
+	if d.PublishEvent != nil {
+		claims, _ := claimsFromContext(r.Context())
+		d.PublishEvent("site.deleted", claims.Username, map[string]any{"site_id": id})
 	}
 	writeSuccess(w, nil)
 }

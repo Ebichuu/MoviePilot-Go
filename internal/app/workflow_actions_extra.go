@@ -22,11 +22,14 @@ import (
 
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
+	"github.com/moviepilot-go/moviepilot-go/internal/events"
+	"github.com/moviepilot-go/moviepilot-go/internal/httpapi"
 	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	"github.com/moviepilot-go/moviepilot-go/internal/organizer"
+	"github.com/moviepilot-go/moviepilot-go/internal/scraper"
 	"github.com/moviepilot-go/moviepilot-go/internal/storage"
 	"github.com/moviepilot-go/moviepilot-go/internal/workflow"
 )
@@ -64,6 +67,11 @@ func (r *workflowRuntime) fetchWorkflowRSS(ctx context.Context, env *workflow.Ac
 	if ref := strings.TrimSpace(env.ParamString("referer")); ref != "" {
 		req.Header.Set("Referer", ref)
 	}
+	if ct := strings.TrimSpace(env.ParamString("content_type")); ct != "" {
+		req.Header.Set("Accept", ct)
+		req.Header.Set("Content-Type", ct)
+	}
+	matchMedia := env.ParamBool("match_media")
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("请求 RSS 失败: %w", err)
@@ -106,14 +114,19 @@ func (r *workflowRuntime) fetchWorkflowRSS(ctx context.Context, env *workflow.Ac
 		if item.PublishedParsed != nil {
 			pubdate = item.PublishedParsed.Format(workflowRuntimeTimeLayout)
 		}
-		out = append(out, map[string]any{
+		entry := map[string]any{
 			"title":       strings.TrimSpace(item.Title),
 			"description": strings.TrimSpace(item.Description),
 			"enclosure":   enclosure,
 			"page_url":    strings.TrimSpace(item.Link),
 			"size":        size,
 			"pubdate":     pubdate,
-		})
+		}
+		if matchMedia {
+			parsed := media.Parse(strings.TrimSpace(item.Title), media.Options{})
+			r.enrichTorrentMediaInfo(ctx, entry, parsed)
+		}
+		out = append(out, entry)
 	}
 	return out, nil
 }
@@ -132,6 +145,8 @@ func (r *workflowRuntime) addWorkflowDownloads(
 	}
 	downloaderName := strings.TrimSpace(env.ParamString("downloader"))
 	savePath := strings.TrimSpace(env.ParamString("save_path"))
+	customLabels := strings.TrimSpace(env.ParamString("labels"))
+	onlyLack := env.ParamBool("only_lack")
 	entry, ok := r.services.Downloads.controlClient(downloaderName)
 	if !ok || entry.client == nil {
 		return nil, errors.New("未找到可用的下载器")
@@ -149,6 +164,9 @@ func (r *workflowRuntime) addWorkflowDownloads(
 		}
 		title, _ := item["title"].(string)
 		title = strings.TrimSpace(title)
+		if onlyLack && r.workflowMediaExistsLocally(ctx, item, title) {
+			continue
+		}
 		downloadURL := enclosure
 		// 如果 enclosure 为内部下载路径 `/api/v1/resource/download/{site_id}/{download_id}`，尝试解析。
 		var resolvedBody []byte
@@ -174,6 +192,9 @@ func (r *workflowRuntime) addWorkflowDownloads(
 		}
 		sum := sha256.Sum256([]byte(fmt.Sprintf("wf:%d:%s:%s", env.WorkflowID, title, enclosure)))
 		label := "mp-" + hex.EncodeToString(sum[:16])
+		if customLabels != "" {
+			label = customLabels
+		}
 		cand := downloader.Candidate{
 			Key:         hex.EncodeToString(sum[:]),
 			DownloadURL: downloadURL,
@@ -208,7 +229,20 @@ func (r *workflowRuntime) addWorkflowDownloads(
 			"download_id": label,
 			"title":       title,
 			"save_path":   savePath,
+			"labels":      label,
 		})
+		if r.bus != nil {
+			r.bus.Publish(events.Event{
+				Type: events.TypeDownloadAdded,
+				Payload: map[string]any{
+					"downloader":  entry.name,
+					"download_id": label,
+					"title":       title,
+					"save_path":   savePath,
+					"labels":      label,
+				},
+			})
+		}
 	}
 	return added, nil
 }
@@ -298,11 +332,17 @@ func (r *workflowRuntime) transferWorkflowFiles(ctx context.Context, env *workfl
 	}
 	sourceKind := strings.ToLower(strings.TrimSpace(env.ParamString("source")))
 	var rawItems []any
-	if sourceKind == "fileitems" || len(env.List("fileitems")) > 0 {
+	switch sourceKind {
+	case "fileitems":
 		rawItems = env.List("fileitems")
-	}
-	if len(rawItems) == 0 && (sourceKind == "" || sourceKind == "downloads") {
+	case "downloads":
 		rawItems = env.List("downloads")
+	default:
+		if items := env.List("fileitems"); len(items) > 0 {
+			rawItems = items
+		} else {
+			rawItems = env.List("downloads")
+		}
 	}
 	if len(rawItems) == 0 {
 		// 兜底触发目录监控扫描，整理目录配置中的待处理文件。
@@ -369,7 +409,7 @@ func (r *workflowRuntime) transferWorkflowFiles(ctx context.Context, env *workfl
 			overwriteMode = strings.ToLower(strings.TrimSpace(*matched.OverwriteMode))
 		}
 
-		parsed := media.Parse(path.Base(strings.ReplaceAll(srcPath, `\`, "/")), media.Options{})
+		parsed := media.ParsePath(srcPath, media.Options{})
 		rel, err := organization.RenderRelativeTarget(organization.NamingInput{
 			SourcePath: srcPath,
 			MediaType:  string(parsed.Type),
@@ -460,9 +500,31 @@ func (r *workflowRuntime) transferWorkflowFiles(ctx context.Context, env *workfl
 		}
 		if execErr != nil {
 			_ = r.services.Subscriptions.RecordFailedOrganization(ctx, srcPath, targetPath, modeStr, execErr.Error())
+			if r.bus != nil {
+				r.bus.Publish(events.Event{
+					Type: events.TypeTransferFailed,
+					Payload: map[string]any{
+						"source": srcPath,
+						"target": targetPath,
+						"mode":   modeStr,
+						"error":  execErr.Error(),
+					},
+				})
+			}
 			continue
 		}
 		_ = r.services.Subscriptions.RecordManualOrganizationWithMode(ctx, srcPath, targetPath, modeStr)
+		if r.bus != nil {
+			r.bus.Publish(events.Event{
+				Type: events.TypeTransferComplete,
+				Payload: map[string]any{
+					"source":  srcPath,
+					"target":  targetPath,
+					"storage": dstStorage,
+					"mode":    modeStr,
+				},
+			})
+		}
 		transferred = append(transferred, map[string]any{
 			"storage": dstStorage,
 			"type":    "file",
@@ -490,10 +552,9 @@ func (r *workflowRuntime) scrapeWorkflowFiles(ctx context.Context, env *workflow
 			continue
 		}
 		st, _ := item["storage"].(string)
-		if st != "" && !strings.EqualFold(st, "local") {
-			continue
-		}
-		parsed := media.Parse(filepath.Base(p), media.Options{})
+		st = strings.TrimSpace(st)
+		isRemote := st != "" && !strings.EqualFold(st, "local")
+		parsed := media.ParsePath(p, media.Options{})
 		if parsed.Name() == "" || r.services.Metadata == nil {
 			continue
 		}
@@ -520,7 +581,16 @@ func (r *workflowRuntime) scrapeWorkflowFiles(ctx context.Context, env *workflow
 		if tmdbID <= 0 {
 			continue
 		}
-		if match.Media.Type == "tv" || parsed.Type == media.TypeTV {
+		isTV := match.Media.Type == "tv" || parsed.Type == media.TypeTV
+		if isRemote {
+			writer, ok := r.services.Storage.(storage.FileWriter)
+			if !ok {
+				continue
+			}
+			if _, serr := scraper.ScrapeRemote(ctx, r.services.Scraper, writer, st, p, isTV, tmdbID, parsed.BeginSeason, parsed.BeginEpisode); serr != nil {
+				continue
+			}
+		} else if isTV {
 			_ = r.services.Scraper.ScrapeTVShowNFO(ctx, tmdbID, p)
 			_ = r.services.Scraper.ScrapeTVShowImages(ctx, tmdbID, p)
 			if parsed.BeginSeason > 0 && parsed.BeginEpisode > 0 {
@@ -532,6 +602,144 @@ func (r *workflowRuntime) scrapeWorkflowFiles(ctx context.Context, env *workflow
 			_ = r.services.Scraper.ScrapeMovieImages(ctx, tmdbID, p)
 		}
 		scraped = append(scraped, item)
+		if r.bus != nil {
+			r.bus.Publish(events.Event{
+				Type: events.TypeMetadataScrape,
+				Payload: map[string]any{
+					"path":    p,
+					"storage": st,
+					"tmdb_id": tmdbID,
+				},
+			})
+		}
 	}
 	return scraped, nil
+}
+
+func parseWorkflowIntSlice(raw any) []int {
+	if raw == nil {
+		return nil
+	}
+	var out []int
+	switch v := raw.(type) {
+	case []int:
+		for _, id := range v {
+			if id > 0 {
+				out = append(out, id)
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if id, ok := anyToInt(item); ok && id > 0 {
+				out = append(out, id)
+			}
+		}
+	case string:
+		for _, part := range strings.Split(v, ",") {
+			if id, err := strconv.Atoi(strings.TrimSpace(part)); err == nil && id > 0 {
+				out = append(out, id)
+			}
+		}
+	}
+	return out
+}
+
+func filterSiteAdaptersByIDs(adapters []indexer.Adapter, siteIDs []int) []indexer.Adapter {
+	if len(siteIDs) == 0 {
+		return adapters
+	}
+	allowed := make(map[int]struct{}, len(siteIDs))
+	for _, id := range siteIDs {
+		allowed[id] = struct{}{}
+	}
+	filtered := make([]indexer.Adapter, 0, len(adapters))
+	for _, ad := range adapters {
+		if idAd, ok := ad.(indexer.SiteIDAdapter); ok {
+			if _, want := allowed[idAd.SiteID()]; want {
+				filtered = append(filtered, ad)
+			}
+		}
+	}
+	return filtered
+}
+
+func anyToInt64(raw any) (int64, bool) {
+	switch v := raw.(type) {
+	case int:
+		return int64(v), true
+	case int64:
+		return v, true
+	case float64:
+		return int64(v), true
+	case string:
+		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		return n, err == nil
+	default:
+		return 0, false
+	}
+}
+
+func (r *workflowRuntime) enrichTorrentMediaInfo(ctx context.Context, entry map[string]any, parsed media.ParseResult) {
+	if r == nil || r.services.Metadata == nil || parsed.Name() == "" {
+		return
+	}
+	q := metadata.Query{Keyword: parsed.Name()}
+	if parsed.Year != "" {
+		if y, err := strconv.Atoi(parsed.Year); err == nil {
+			q.Year = y
+		}
+	}
+	switch parsed.Type {
+	case media.TypeMovie:
+		q.Type = "movie"
+	case media.TypeTV:
+		q.Type = "tv"
+	}
+	match, found, err := r.services.Metadata.Recognize(ctx, q)
+	if err != nil || !found {
+		return
+	}
+	entry["media_info"] = map[string]any{
+		"source": match.Media.Source,
+		"id":     match.Media.ID,
+		"title":  match.Media.Title,
+		"year":   match.Media.Year,
+		"type":   match.Media.Type,
+	}
+}
+
+func (r *workflowRuntime) workflowMediaExistsLocally(ctx context.Context, item map[string]any, title string) bool {
+	if r == nil || r.services.LocalMediaIndex == nil {
+		return false
+	}
+	parsed := media.Parse(title, media.Options{})
+	q := httpapi.LocalMediaExistsQuery{
+		Title: parsed.Name(),
+		Year:  parsed.Year,
+	}
+	if parsed.Type == media.TypeTV {
+		q.Type = "电视剧"
+	} else if parsed.Type == media.TypeMovie {
+		q.Type = "电影"
+	}
+	if parsed.BeginSeason > 0 {
+		s := parsed.BeginSeason
+		q.Season = &s
+	}
+	if mi, ok := item["media_info"].(map[string]any); ok {
+		if t, _ := mi["title"].(string); strings.TrimSpace(t) != "" {
+			q.Title = strings.TrimSpace(t)
+		}
+		if y, _ := mi["year"].(string); strings.TrimSpace(y) != "" {
+			q.Year = strings.TrimSpace(y)
+		}
+		if id, ok := anyToInt64(mi["tmdb_id"]); ok && id > 0 {
+			q.TMDBID = id
+		}
+	}
+	if q.Title == "" && q.TMDBID == 0 {
+		return false
+	}
+	_, exists, err := r.services.LocalMediaIndex.FindLocalMediaServerItem(ctx, q)
+	return err == nil && exists
 }

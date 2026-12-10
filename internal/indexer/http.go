@@ -336,6 +336,18 @@ func (c *HTTPClient) doResponseLimited(
 		LastModified: boundedResponseHeader(response.Header.Get("Last-Modified")),
 	}
 	if !readErrorBody && (response.StatusCode < 200 || response.StatusCode >= 300) {
+		if method == http.MethodGet &&
+			(response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusServiceUnavailable) &&
+			FlareSolverrURL() != "" {
+			peek, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+			if isCloudflareChallenge(response.StatusCode, response.Header, peek) {
+				if fsStatus, fsBody, fsErr := solveWithFlareSolverr(ctx, endpoint, headers.Get("Cookie")); fsErr == nil && int64(len(fsBody)) <= maxBodyBytes {
+					result.StatusCode = fsStatus
+					result.Body = fsBody
+					return result, nil
+				}
+			}
+		}
 		return result, nil
 	}
 	responseBody, err := io.ReadAll(io.LimitReader(response.Body, maxBodyBytes+1))

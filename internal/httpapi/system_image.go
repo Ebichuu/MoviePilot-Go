@@ -51,6 +51,70 @@ func isTruthyFlag(raw string) bool {
 	return trimmed == "1" || strings.EqualFold(trimmed, "true")
 }
 
+func (d Dependencies) isImageCacheExpired(modTime time.Time) bool {
+	days := 7
+	if d.EnvironmentSettings != nil {
+		if raw, ok := d.EnvironmentSettings.Snapshot()["GLOBAL_IMAGE_CACHE_DAYS"]; ok {
+			switch v := raw.(type) {
+			case int64:
+				if v > 0 {
+					days = int(v)
+				}
+			case int:
+				if v > 0 {
+					days = v
+				}
+			case float64:
+				if v > 0 {
+					days = int(v)
+				}
+			}
+		}
+	}
+	if days <= 0 {
+		return false
+	}
+	return time.Since(modTime) > time.Duration(days)*24*time.Hour
+}
+
+func (d Dependencies) isAllowedImageSuffix(urlPath string) bool {
+	ext := strings.ToLower(strings.TrimSpace(filepath.Ext(urlPath)))
+	if ext == "" || len(ext) > 10 {
+		return true
+	}
+	if d.EnvironmentSettings == nil {
+		return true
+	}
+	raw, ok := d.EnvironmentSettings.Snapshot()["SECURITY_IMAGE_SUFFIXES"]
+	if !ok || raw == nil {
+		return true
+	}
+	var allowed []string
+	switch v := raw.(type) {
+	case []string:
+		allowed = v
+	case string:
+		for _, p := range strings.Split(v, ",") {
+			if s := strings.TrimSpace(p); s != "" {
+				allowed = append(allowed, s)
+			}
+		}
+	}
+	if len(allowed) == 0 {
+		return true
+	}
+	for _, a := range allowed {
+		norm := strings.ToLower(strings.TrimSpace(a))
+		if norm != "" && !strings.HasPrefix(norm, ".") {
+			norm = "." + norm
+		}
+		if norm == ext {
+			return true
+		}
+	}
+	return false
+}
+
 func (d Dependencies) serveProxiedImage(w http.ResponseWriter, r *http.Request, rawURL string, useCache bool, explicitProxy bool) {
 	rawURL = rewriteTMDBImageHost(rawURL, d.effectiveTMDBImageDomain(r.Context()))
 	parsed, err := url.Parse(rawURL)
@@ -75,6 +139,11 @@ func (d Dependencies) serveProxiedImage(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
+	if !d.isAllowedImageSuffix(parsed.Path) {
+		writeError(w, http.StatusForbidden, "图片后缀不允许访问")
+		return
+	}
+
 	etag := imageProxyETag(rawURL)
 	if match := strings.TrimSpace(r.Header.Get("If-None-Match")); match != "" &&
 		strings.TrimPrefix(match, "W/") == etag {
@@ -84,9 +153,11 @@ func (d Dependencies) serveProxiedImage(w http.ResponseWriter, r *http.Request, 
 
 	if useCache {
 		if path, ok := d.imageCachePath(rawURL); ok {
-			if content, err := os.ReadFile(path); err == nil && len(content) > 0 {
-				writeImageResponse(w, content, etag)
-				return
+			if info, statErr := os.Stat(path); statErr == nil && !d.isImageCacheExpired(info.ModTime()) {
+				if content, err := os.ReadFile(path); err == nil && len(content) > 0 {
+					writeImageResponse(w, content, etag)
+					return
+				}
 			}
 		}
 	}

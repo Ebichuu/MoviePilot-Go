@@ -12,8 +12,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
+
+	"github.com/moviepilot-go/moviepilot-go/internal/config"
+	"github.com/moviepilot-go/moviepilot-go/internal/database"
 )
 
 // 这两个任务的核心是 SQL：清理只删「已发布且过期」的行，备份只导出未加密行。
@@ -26,17 +30,39 @@ func maintenanceTestPool(t *testing.T) *pgxpool.Pool {
 	if dsn == "" {
 		t.Skipf("未设置 %s，跳过 PostgreSQL 集成测试", maintenanceTestDatabaseEnv)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	pool, err := pgxpool.New(ctx, dsn)
+	adminPool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		t.Fatalf("连接测试数据库失败: %v", err)
 	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
+	if err := adminPool.Ping(ctx); err != nil {
+		adminPool.Close()
 		t.Fatalf("测试数据库不可用: %v", err)
 	}
-	t.Cleanup(pool.Close)
+	schema := "maintit_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	quotedSchema := pgx.Identifier{schema}.Sanitize()
+	if _, err := adminPool.Exec(ctx, "CREATE SCHEMA "+quotedSchema); err != nil {
+		adminPool.Close()
+		t.Fatalf("创建隔离测试 schema 失败: %v", err)
+	}
+	scopedURL := rssRiverDatabaseURLWithSearchPath(t, dsn, schema)
+	if err := database.Migrate(ctx, config.Config{DatabaseURL: scopedURL, PostgresMaxConns: 4}); err != nil {
+		adminPool.Close()
+		t.Fatalf("迁移隔离测试 schema 失败: %v", err)
+	}
+	pool, err := pgxpool.New(ctx, scopedURL)
+	if err != nil {
+		adminPool.Close()
+		t.Fatalf("连接隔离测试 schema 失败: %v", err)
+	}
+	t.Cleanup(func() {
+		pool.Close()
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cleanupCancel()
+		_, _ = adminPool.Exec(cleanupCtx, "DROP SCHEMA "+quotedSchema+" CASCADE")
+		adminPool.Close()
+	})
 	return pool
 }
 
@@ -47,11 +73,19 @@ func TestCleanupOldRecordsDeletesOnlyPublishedExpiredRows(t *testing.T) {
 
 	var username string
 	if err := pool.QueryRow(ctx, `SELECT username FROM users ORDER BY username LIMIT 1`).Scan(&username); err != nil {
-		t.Skipf("测试库没有可用用户，跳过: %v", err)
+		username = "maint-user"
+		if _, insErr := pool.Exec(ctx, `INSERT INTO users (username, password_hash, is_superuser) VALUES ($1, 'hash', true)`, username); insErr != nil {
+			t.Fatalf("种子测试用户失败: %v", insErr)
+		}
 	}
 	var eventID int64
 	if err := pool.QueryRow(ctx, `SELECT id FROM notification_events ORDER BY id LIMIT 1`).Scan(&eventID); err != nil {
-		t.Skipf("测试库没有可用通知事件，跳过: %v", err)
+		if insErr := pool.QueryRow(ctx,
+			`INSERT INTO notification_events (event_key) VALUES ($1) RETURNING id`,
+			"maint-ev-"+uuid.NewString(),
+		).Scan(&eventID); insErr != nil {
+			t.Fatalf("种子通知事件失败: %v", insErr)
+		}
 	}
 
 	suffix := uuid.NewString()

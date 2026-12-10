@@ -414,6 +414,43 @@ func (d Dependencies) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "用户未激活")
 		return
 	}
+	mfaRec, mfaFound, mfaErr := d.getMFARecord(r, user.Username)
+	if mfaErr != nil {
+		writeError(w, http.StatusInternalServerError, "校验二次验证状态失败")
+		return
+	}
+	if mfaFound && mfaRec.Enabled {
+		if strings.TrimSpace(mfaRec.Secret) == "" {
+			writeError(w, http.StatusUnauthorized, "二次验证配置异常")
+			return
+		}
+		otpPassword := strings.TrimSpace(r.FormValue("otp_password"))
+		if otpPassword == "" {
+			otpPassword = strings.TrimSpace(r.FormValue("mfa_code"))
+		}
+		if otpPassword == "" {
+			w.Header().Set("X-MFA-Required", "true")
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"detail":      "需要二次验证",
+				"mfa_methods": []string{"otp"},
+			})
+			return
+		}
+		matchedCounter, valid := mfaValidateCodeCounter(mfaRec.Secret, otpPassword, time.Now())
+		if !valid || (mfaRec.LastUsedCounter > 0 && matchedCounter <= mfaRec.LastUsedCounter) {
+			if lockFor, locked := d.LoginThrottle.fail(username, clientIP); locked && d.Logger != nil {
+				d.Logger.Warn("二次验证失败次数过多，已临时锁定",
+					"username", username, "ip", clientIP, "lock", lockFor.String())
+			}
+			writeError(w, http.StatusUnauthorized, "用户名、密码或验证码错误")
+			return
+		}
+		mfaRec.LastUsedCounter = matchedCounter
+		if err := d.setMFARecord(r, user.Username, mfaRec); err != nil {
+			writeError(w, http.StatusInternalServerError, "更新二次验证状态失败")
+			return
+		}
+	}
 	d.LoginThrottle.reset(username, clientIP)
 	token, err := d.Auth.AccessToken(user)
 	if err != nil {
@@ -1069,6 +1106,10 @@ func (d Dependencies) setSetting(w http.ResponseWriter, r *http.Request) {
 	if err := settingStore.SetSetting(r.Context(), key, value, false); err != nil {
 		writeError(w, http.StatusInternalServerError, "保存系统设置失败")
 		return
+	}
+	if d.PublishEvent != nil {
+		claims, _ := claimsFromContext(r.Context())
+		d.PublishEvent("config.updated", claims.Username, map[string]any{"key": key, "value": value})
 	}
 	if (key == "CustomIdentifiers" || key == "CustomReleaseGroups" || key == "Customization") && d.ReloadMediaParser != nil {
 		reloadCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), notificationReloadLimit)
@@ -1881,6 +1922,12 @@ func (d Dependencies) updateSubscription(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "更新订阅失败")
 		return
 	}
+	if d.PublishEvent != nil {
+		d.PublishEvent("subscribe.modified", observed.Username, map[string]any{
+			"subscribe_id": observed.ID,
+			"name":         observed.Name,
+		})
+	}
 	writeSuccess(w, nil)
 }
 
@@ -1998,6 +2045,14 @@ func (d Dependencies) createSubscription(w http.ResponseWriter, r *http.Request)
 		if _, err := d.Scheduler.RunScheduler(r.Context(), "subscribe_search"); err != nil && d.Logger != nil {
 			d.Logger.Warn("新增订阅后触发精准搜索入队失败", "subscription_id", id, "error", err)
 		}
+	}
+	if d.PublishEvent != nil {
+		d.PublishEvent("subscribe.added", claims.Username, map[string]any{
+			"subscribe_id": id,
+			"name":         input.Name,
+			"type":         input.Type,
+			"media_id":     mediaID,
+		})
 	}
 	writeSuccess(w, map[string]any{"id": id})
 }
@@ -2194,6 +2249,9 @@ func (d Dependencies) deleteSubscription(w http.ResponseWriter, r *http.Request)
 	if !deleted {
 		writeSuccess(w, map[string]any{})
 		return
+	}
+	if d.PublishEvent != nil {
+		d.PublishEvent("subscribe.deleted", claims.Username, map[string]any{"subscribe_id": id})
 	}
 	writeSuccess(w, nil)
 }

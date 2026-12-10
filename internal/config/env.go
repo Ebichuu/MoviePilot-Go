@@ -28,6 +28,7 @@ type EnvironmentSettings struct {
 	envFilePath         string
 	values              map[string]any
 	onRSSIntervalChange func(context.Context, time.Duration) error
+	onChange            func(context.Context, map[string]any)
 }
 
 var protectedEnvKeys = map[string]struct{}{
@@ -85,6 +86,7 @@ var envBoolKeys = map[string]struct{}{
 	"LLM_DISABLE_THINKING":                {},
 	"ALLOW_PRIVATE_SITE_HOSTS":            {},
 	"ADVANCED_MODE":                       {},
+	"PASSKEY_REQUIRE_UV":                  {},
 }
 
 // envIntKeys 声明前端 VSelect / VTextField(number) 消费的整型系统环境配置项。
@@ -104,6 +106,8 @@ var envIntKeys = map[string]struct{}{
 	"META_CACHE_EXPIRE":                  {},
 	"TRANSFER_THREADS":                   {},
 	"MEDIASERVER_SYNC_INTERVAL":          {},
+	"MAX_SEARCH_NAME_LIMIT":              {},
+	"GLOBAL_IMAGE_CACHE_DAYS":            {},
 }
 
 // envFloatKeys 声明浮点型系统环境配置项。
@@ -115,6 +119,13 @@ var envFloatKeys = map[string]struct{}{
 var envStringSliceKeys = map[string]struct{}{
 	"SECURITY_IMAGE_DOMAINS":             {},
 	"IMAGE_PROXY_ALLOWED_PRIVATE_RANGES": {},
+	"RMT_MEDIAEXT":                       {},
+	"RMT_SUBEXT":                         {},
+	"RMT_AUDIOEXT":                       {},
+	"DOWNLOAD_TMPEXT":                    {},
+	"RENAME_FORMAT_S0_NAMES":             {},
+	"SECURITY_IMAGE_SUFFIXES":            {},
+	"COOKIECLOUD_BLACKLIST":              {},
 }
 
 // NewEnvironmentSettings 基于当前 Config 与 `CONFIG_DIR/app.env` 构建系统环境配置视图。
@@ -223,17 +234,45 @@ func NewEnvironmentSettings(
 		}
 	}
 	for k, defVal := range map[string]any{
-		"SUBSCRIBE_SEARCH":          false,
-		"SUBSCRIBE_SEARCH_INTERVAL": int64(24),
-		"LOCAL_EXISTS_SEARCH":       false,
-		"SEARCH_MULTIPLE_NAME":      false,
-		"DOWNLOAD_SUBTITLE":         false,
-		"TORRENT_TAG":               "MOVIEPILOT",
-		"SCRAP_SOURCE":              "themoviedb",
-		"SCRAP_FOLLOW_TMDB":         true,
-		"SITEDATA_REFRESH_INTERVAL": int64(6),
-		"SEARCH_RESOURCE_PAGES":     int64(1),
-		"GLOBAL_IMAGE_CACHE":        false,
+		"SUBSCRIBE_SEARCH":                   false,
+		"SUBSCRIBE_SEARCH_INTERVAL":          int64(24),
+		"LOCAL_EXISTS_SEARCH":                false,
+		"SEARCH_MULTIPLE_NAME":               false,
+		"MAX_SEARCH_NAME_LIMIT":              int64(5),
+		"DOWNLOAD_SUBTITLE":                  false,
+		"TORRENT_TAG":                        "MOVIEPILOT",
+		"SCRAP_SOURCE":                       "themoviedb",
+		"SCRAP_FOLLOW_TMDB":                  true,
+		"TMDB_SCRAP_ORIGINAL_IMAGE":          false,
+		"RECOGNIZE_SOURCE":                   "themoviedb",
+		"FANART_LANG":                        "zh,en",
+		"SITEDATA_REFRESH_INTERVAL":          int64(6),
+		"SEARCH_RESOURCE_PAGES":              int64(1),
+		"GLOBAL_IMAGE_CACHE":                 false,
+		"GLOBAL_IMAGE_CACHE_DAYS":            int64(7),
+		"DEFAULT_SUB":                        "zh-cn",
+		"ANIME_GENREIDS":                     "16",
+		"FLARESOLVERR_URL":                   "",
+		"NO_CACHE_SITE_KEY":                  "",
+		"DATA_CLEANUP_ENABLE":                false,
+		"DATA_CLEANUP_MESSAGE_DAYS":          int64(30),
+		"DATA_CLEANUP_DOWNLOAD_HISTORY_DAYS": int64(30),
+		"DATA_CLEANUP_SITE_USERDATA_DAYS":    int64(30),
+		"DATA_CLEANUP_TRANSFER_HISTORY_DAYS": int64(0),
+		"META_CACHE_EXPIRE":                  int64(24),
+		"MEDIASERVER_SYNC_INTERVAL":          int64(6),
+		"TRANSFER_THREADS":                   int64(2),
+		"PASSKEY_REQUIRE_UV":                 false,
+		"RMT_MEDIAEXT": []string{
+			".mp4", ".mkv", ".ts", ".iso", ".rmvb", ".avi", ".mov", ".mpeg", ".mpg",
+			".wmv", ".3gp", ".asf", ".m4v", ".flv", ".m2ts", ".strm", ".tp", ".f4v",
+		},
+		"RMT_SUBEXT":              []string{".srt", ".ass", ".ssa", ".sup"},
+		"RMT_AUDIOEXT":            []string{".mka"},
+		"DOWNLOAD_TMPEXT":         []string{".!qb", ".part", ".mp"},
+		"RENAME_FORMAT_S0_NAMES":  []string{"Specials", "SP"},
+		"SECURITY_IMAGE_SUFFIXES": []string{".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".ico", ".svg", ".avif"},
+		"COOKIECLOUD_BLACKLIST":   []string{},
 	} {
 		if _, exists := values[k]; !exists {
 			values[k] = defVal
@@ -277,6 +316,170 @@ func cloneEnvValue(value any) any {
 		return cloned
 	}
 	return value
+}
+
+// SetOnChange 注册环境配置更新后的热同步回调。
+func (s *EnvironmentSettings) SetOnChange(fn func(context.Context, map[string]any)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onChange = fn
+	s.mu.Unlock()
+}
+
+// GetString 读取字符串配置项，未设置或为空时返回 fallback。
+func (s *EnvironmentSettings) GetString(key, fallback string) string {
+	if s == nil {
+		return fallback
+	}
+	s.mu.RLock()
+	raw, ok := s.values[key]
+	s.mu.RUnlock()
+	if !ok || raw == nil {
+		return fallback
+	}
+	if str := strings.TrimSpace(formatEnvString(raw)); str != "" {
+		return str
+	}
+	return fallback
+}
+
+// GetBool 读取布尔配置项，未设置时返回 fallback。
+func (s *EnvironmentSettings) GetBool(key string, fallback bool) bool {
+	if s == nil {
+		return fallback
+	}
+	s.mu.RLock()
+	raw, ok := s.values[key]
+	s.mu.RUnlock()
+	if !ok || raw == nil {
+		return fallback
+	}
+	switch v := raw.(type) {
+	case bool:
+		return v
+	case string:
+		return parseBoolDefault(strings.TrimSpace(v), fallback)
+	case int64:
+		return v != 0
+	case int:
+		return v != 0
+	case float64:
+		return v != 0
+	default:
+		return fallback
+	}
+}
+
+// GetInt 读取整型配置项，未设置或解析失败时返回 fallback。
+func (s *EnvironmentSettings) GetInt(key string, fallback int) int {
+	if s == nil {
+		return fallback
+	}
+	s.mu.RLock()
+	raw, ok := s.values[key]
+	s.mu.RUnlock()
+	if !ok || raw == nil {
+		return fallback
+	}
+	switch v := raw.(type) {
+	case int64:
+		return int(v)
+	case int:
+		return v
+	case float64:
+		return int(v)
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+			return n
+		}
+	}
+	return fallback
+}
+
+// GetStringSlice 读取字符串列表配置项，支持 []string、逗号分隔字符串或 JSON 数组。
+func (s *EnvironmentSettings) GetStringSlice(key string, fallback []string) []string {
+	if s == nil {
+		return append([]string(nil), fallback...)
+	}
+	s.mu.RLock()
+	raw, ok := s.values[key]
+	s.mu.RUnlock()
+	if !ok || raw == nil {
+		return append([]string(nil), fallback...)
+	}
+	switch v := raw.(type) {
+	case []string:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if trimmed := strings.TrimSpace(item); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+		return out
+	case string:
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return []string{}
+		}
+		if strings.HasPrefix(trimmed, "[") {
+			var parsed []string
+			if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
+				return parsed
+			}
+		}
+		parts := strings.Split(trimmed, ",")
+		out := make([]string, 0, len(parts))
+		for _, p := range parts {
+			if s := strings.TrimSpace(p); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return append([]string(nil), fallback...)
+	}
+}
+
+// GetIntSlice 读取整数列表配置项（如 ANIME_GENREIDS）。
+func (s *EnvironmentSettings) GetIntSlice(key string, fallback []int) []int {
+	if s == nil {
+		return append([]int(nil), fallback...)
+	}
+	s.mu.RLock()
+	raw, ok := s.values[key]
+	s.mu.RUnlock()
+	if !ok || raw == nil {
+		return append([]int(nil), fallback...)
+	}
+	switch v := raw.(type) {
+	case []int:
+		return append([]int(nil), v...)
+	case []string:
+		var out []int
+		for _, item := range v {
+			if n, err := strconv.Atoi(strings.TrimSpace(item)); err == nil {
+				out = append(out, n)
+			}
+		}
+		return out
+	case string:
+		trimmed := strings.Trim(strings.TrimSpace(v), "[]")
+		if trimmed == "" {
+			return append([]int(nil), fallback...)
+		}
+		var out []int
+		for _, part := range strings.Split(trimmed, ",") {
+			if n, err := strconv.Atoi(strings.TrimSpace(part)); err == nil {
+				out = append(out, n)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return append([]int(nil), fallback...)
 }
 
 // SiteMessagesEnabled 返回当前是否启用了站点消息抓取。
@@ -349,7 +552,12 @@ func (s *EnvironmentSettings) Update(ctx context.Context, env map[string]any) (m
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			s.mu.Unlock()
+		}
+	}()
 
 	staged := make(map[string]any, len(s.values))
 	for k, v := range s.values {
@@ -415,6 +623,19 @@ func (s *EnvironmentSettings) Update(ctx context.Context, env map[string]any) (m
 		return nil, fmt.Errorf("写入环境配置文件: %w", err)
 	}
 	s.values = staged
+	cb := s.onChange
+	var snap map[string]any
+	if cb != nil {
+		snap = make(map[string]any, len(staged))
+		for k, v := range staged {
+			snap[k] = cloneEnvValue(v)
+		}
+	}
+	locked = false
+	s.mu.Unlock()
+	if cb != nil {
+		cb(ctx, snap)
+	}
 	return results, nil
 }
 

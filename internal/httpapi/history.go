@@ -627,6 +627,10 @@ func (d Dependencies) deleteTransferHistory(w http.ResponseWriter, r *http.Reque
 	// 2. 可选按前端勾选清理源文件 / 目标媒体库文件
 	if isTruthyQuery(r, "deletesrc") && strings.TrimSpace(payloadSrc) != "" {
 		d.tryDeleteTransferHistoryFile(r.Context(), payloadSrc)
+		if d.PublishEvent != nil {
+			claims, _ := claimsFromContext(r.Context())
+			d.PublishEvent("downloadfile.deleted", claims.Username, map[string]any{"src": payloadSrc})
+		}
 	}
 	if isTruthyQuery(r, "deletedest") && strings.TrimSpace(payloadDest) != "" {
 		d.tryDeleteTransferHistoryFile(r.Context(), payloadDest)
@@ -658,11 +662,19 @@ func (d Dependencies) deleteTransferHistory(w http.ResponseWriter, r *http.Reque
 			writeError(w, http.StatusInternalServerError, "保存整理记录删除状态失败")
 			return
 		}
+		if d.PublishEvent != nil {
+			claims, _ := claimsFromContext(r.Context())
+			d.PublishEvent("history.deleted", claims.Username, map[string]any{"id": payloadID, "src": payloadSrc, "dest": payloadDest})
+		}
 		writeSuccess(w, map[string]any{"deleted": payloadID})
 		return
 	}
 
 	if physicallyDeleted {
+		if d.PublishEvent != nil {
+			claims, _ := claimsFromContext(r.Context())
+			d.PublishEvent("history.deleted", claims.Username, map[string]any{"id": payloadID, "src": payloadSrc, "dest": payloadDest})
+		}
 		writeSuccess(w, map[string]any{"deleted": payloadID})
 		return
 	}

@@ -20,10 +20,17 @@ type cookieCloudSyncer struct {
 	helper       *cookiecloud.Helper
 	store        *database.Store
 	blacklist    []string
+	envSettings  *config.EnvironmentSettings
 	search       *indexer.Coordinator
 	siteHTTP     *indexer.HTTPClient
 	buildAdapter func(database.Site) (indexer.Adapter, error)
 	reloadSites  func(context.Context) error
+}
+
+func (s *cookieCloudSyncer) SetEnvSettings(env *config.EnvironmentSettings) {
+	if s != nil {
+		s.envSettings = env
+	}
 }
 
 func newCookieCloudSyncer(
@@ -73,7 +80,13 @@ func (s *cookieCloudSyncer) SyncCookieCloud(ctx context.Context) (string, error)
 	if err != nil {
 		return "", err
 	}
-	result, syncErr := service.Sync(ctx, cookiecloud.SyncOptions{Blacklist: s.blacklist})
+	blacklist := s.blacklist
+	if s.envSettings != nil {
+		if dynamic := s.envSettings.GetStringSlice("COOKIECLOUD_BLACKLIST", nil); len(dynamic) > 0 {
+			blacklist = append(append([]string(nil), blacklist...), dynamic...)
+		}
+	}
+	result, syncErr := service.Sync(ctx, cookiecloud.SyncOptions{Blacklist: blacklist})
 	reloadErr := siteStore.reloadIfChanged(ctx, s.reloadSites)
 	if syncErr != nil || reloadErr != nil {
 		return "", errors.Join(syncErr, reloadErr)
@@ -95,7 +108,8 @@ func (d *cookieCloudSiteDirectory) entries(ctx context.Context) ([]indexer.SiteD
 	if err != nil {
 		return nil, err
 	}
-	entries := make([]indexer.SiteDirectoryEntry, 0, len(sites))
+	builtin := indexer.BuiltinSiteCatalog()
+	entries := make([]indexer.SiteDirectoryEntry, 0, len(sites)+len(builtin))
 	for _, site := range sites {
 		entry := indexer.SiteDirectoryEntryFromConfig(site.Name, site.Domain, site.Adapter, site.Config)
 		if strings.TrimSpace(site.Domain) != "" && !strings.EqualFold(strings.TrimSpace(site.Domain), strings.TrimSpace(entry.Domain)) {
@@ -103,6 +117,7 @@ func (d *cookieCloudSiteDirectory) entries(ctx context.Context) ([]indexer.SiteD
 		}
 		entries = append(entries, entry)
 	}
+	entries = append(entries, builtin...)
 	return entries, nil
 }
 

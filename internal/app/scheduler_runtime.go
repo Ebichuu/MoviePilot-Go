@@ -10,8 +10,11 @@ import (
 	"time"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
+	"github.com/moviepilot-go/moviepilot-go/internal/database"
+	"github.com/moviepilot-go/moviepilot-go/internal/events"
 	"github.com/moviepilot-go/moviepilot-go/internal/httpapi"
 	"github.com/moviepilot-go/moviepilot-go/internal/jobs"
+	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/pluginengine"
 	"github.com/moviepilot-go/moviepilot-go/internal/workflow"
 )
@@ -49,6 +52,10 @@ type customTaskState struct {
 
 type schedulerRuntimeExtras struct {
 	EnvSettings           *config.EnvironmentSettings
+	Store                 *database.Store
+	Metadata              *metadata.Coordinator
+	Discover              *metadata.Discover
+	EventBus              *events.Bus
 	Plugins               *pluginengine.Registry
 	Workflows             *workflowRuntime
 	WallpaperRefresh      func(context.Context) (int, error)
@@ -68,6 +75,10 @@ type schedulerRuntime struct {
 	location     *time.Location
 
 	envSettings           *config.EnvironmentSettings
+	store                 *database.Store
+	metadata              *metadata.Coordinator
+	discover              *metadata.Discover
+	eventBus              *events.Bus
 	plugins               *pluginengine.Registry
 	workflows             *workflowRuntime
 	wallpaperRefresh      func(context.Context) (int, error)
@@ -113,6 +124,10 @@ func (s *schedulerRuntime) Configure(extras schedulerRuntimeExtras) {
 		return
 	}
 	s.envSettings = extras.EnvSettings
+	s.store = extras.Store
+	s.metadata = extras.Metadata
+	s.discover = extras.Discover
+	s.eventBus = extras.EventBus
 	s.plugins = extras.Plugins
 	s.workflows = extras.Workflows
 	s.wallpaperRefresh = extras.WallpaperRefresh
@@ -141,6 +156,14 @@ func (s *schedulerRuntime) Start(ctx context.Context) {
 	}
 	if subInterval := s.subscribeSearchInterval(); subInterval > 0 {
 		s.armPeriodicNextRun("subscribe_search", subInterval, now)
+	}
+	s.armPeriodicNextRun("new_subscribe_search", defaultNewSubscribeSearchInterval, now)
+	s.armPeriodicNextRun("subscribe_tmdb", defaultSubscribeTMDBInterval, now)
+	s.armPeriodicNextRun("subscribe_follow", defaultSubscribeFollowInterval, now)
+	s.armPeriodicNextRun("subscribe_calendar_cache", defaultSubscribeCalendarCacheInterval, now)
+	s.armPeriodicNextRun("recommend_refresh", defaultRecommendRefreshInterval, now)
+	if s.isDataCleanupEnabled() {
+		s.armPeriodicNextRun("data_cleanup", defaultDataCleanupInterval, now)
 	}
 	s.armPeriodicNextRun("plugin:"+pluginengine.PluginAutoSubscribe, defaultAutoSubscribeScheduleInterval, now)
 	s.armPeriodicNextRun("plugin:"+pluginengine.PluginSiteStatistic, s.siteDataRefreshInterval(), now)
@@ -205,6 +228,25 @@ func (s *schedulerRuntime) tickPeriodicServices(ctx context.Context, now time.Ti
 				go s.executeSubscribeSearch(ctx, false)
 			}
 		}
+	}
+
+	if s.shouldFirePeriodic("new_subscribe_search", defaultNewSubscribeSearchInterval, now) {
+		go func() { _ = s.executeNewSubscribeSearch(ctx, false) }()
+	}
+	if s.shouldFirePeriodic("subscribe_tmdb", defaultSubscribeTMDBInterval, now) {
+		go func() { _ = s.executeSubscribeTMDBRefresh(ctx, false) }()
+	}
+	if s.shouldFirePeriodic("subscribe_follow", defaultSubscribeFollowInterval, now) {
+		go func() { _ = s.executeSubscribeFollow(ctx, false) }()
+	}
+	if s.isDataCleanupEnabled() && s.shouldFirePeriodic("data_cleanup", defaultDataCleanupInterval, now) {
+		go func() { _ = s.executeDataCleanup(ctx, false) }()
+	}
+	if s.shouldFirePeriodic("subscribe_calendar_cache", defaultSubscribeCalendarCacheInterval, now) {
+		go func() { _ = s.executeSubscribeCalendarCache(ctx, false) }()
+	}
+	if s.shouldFirePeriodic("recommend_refresh", defaultRecommendRefreshInterval, now) {
+		go func() { _ = s.executeRecommendRefresh(ctx, false) }()
 	}
 
 	if s.plugins != nil {
@@ -364,6 +406,37 @@ func (s *schedulerRuntime) ListSchedules(ctx context.Context) []httpapi.Schedule
 				NextRun:  formatScheduleNextRun(now, nextAt, s.location),
 			})
 		}
+	}
+
+	// 8.5 新增订阅搜索 / 订阅元数据更新 / 关注的订阅分享 / 数据表清理 / 订阅日历缓存 / 推荐缓存（对齐 V2 scheduler.py）
+	for _, spec := range []struct {
+		id       string
+		name     string
+		interval time.Duration
+		enabled  bool
+	}{
+		{"new_subscribe_search", "新增订阅搜索", defaultNewSubscribeSearchInterval, s.store != nil},
+		{"subscribe_tmdb", "订阅元数据更新", defaultSubscribeTMDBInterval, s.store != nil && s.metadata != nil},
+		{"subscribe_follow", "关注的订阅分享", defaultSubscribeFollowInterval, s.store != nil},
+		{"data_cleanup", "数据表清理", defaultDataCleanupInterval, s.store != nil && s.isDataCleanupEnabled()},
+		{"subscribe_calendar_cache", "订阅日历缓存", defaultSubscribeCalendarCacheInterval, s.store != nil && s.metadata != nil},
+		{"recommend_refresh", "推荐缓存", defaultRecommendRefreshInterval, s.discover != nil},
+	} {
+		if !spec.enabled {
+			continue
+		}
+		status := "等待"
+		if s.isCustomTaskRunning(spec.id, now) {
+			status = "正在运行"
+		}
+		nextAt := s.nextPeriodicRun(spec.id, spec.interval, now)
+		items = append(items, httpapi.ScheduleInfo{
+			ID:       spec.id,
+			Name:     spec.name,
+			Provider: "[系统]",
+			Status:   status,
+			NextRun:  formatScheduleNextRun(now, nextAt, s.location),
+		})
 	}
 
 	// 9. 已安装且启用的内置插件定时任务
@@ -708,6 +781,36 @@ func (s *schedulerRuntime) RunScheduler(ctx context.Context, jobID string) (bool
 			return false, nil
 		}
 		return true, s.jobs.EnqueueBackupSweep(ctx, "", 7)
+
+	case "new_subscribe_search":
+		s.markCustomTaskTriggered("new_subscribe_search", "正在准备搜索新增订阅...")
+		go func() { _ = s.executeNewSubscribeSearch(context.Background(), true) }()
+		return true, nil
+
+	case "subscribe_tmdb":
+		s.markCustomTaskTriggered("subscribe_tmdb", "正在准备更新订阅元数据...")
+		go func() { _ = s.executeSubscribeTMDBRefresh(context.Background(), true) }()
+		return true, nil
+
+	case "subscribe_follow":
+		s.markCustomTaskTriggered("subscribe_follow", "正在检查关注的订阅分享...")
+		go func() { _ = s.executeSubscribeFollow(context.Background(), true) }()
+		return true, nil
+
+	case "data_cleanup":
+		s.markCustomTaskTriggered("data_cleanup", "正在准备清理过期数据表...")
+		go func() { _ = s.executeDataCleanup(context.Background(), true) }()
+		return true, nil
+
+	case "subscribe_calendar_cache":
+		s.markCustomTaskTriggered("subscribe_calendar_cache", "正在准备刷新订阅日历缓存...")
+		go func() { _ = s.executeSubscribeCalendarCache(context.Background(), true) }()
+		return true, nil
+
+	case "recommend_refresh":
+		s.markCustomTaskTriggered("recommend_refresh", "正在准备刷新推荐缓存...")
+		go func() { _ = s.executeRecommendRefresh(context.Background(), true) }()
+		return true, nil
 
 	case "cleanup", "cleanup_sweep", "clear_cache":
 		if s.jobs == nil {
@@ -1375,6 +1478,8 @@ func canonicalRiverScheduleID(id string) string {
 		return "site_signin"
 	case "backup", "backup_sweep", "cloud_backup":
 		return "backup_sweep"
+	case "new_subscribe_search", "subscribe_tmdb", "subscribe_follow", "data_cleanup", "subscribe_calendar_cache", "recommend_refresh":
+		return id
 	case "cleanup", "cleanup_sweep", "clear_cache":
 		return "cleanup_sweep"
 	default:

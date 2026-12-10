@@ -137,6 +137,86 @@ func (d Dependencies) resolveSearchMediaTarget(r *http.Request) (string, *search
 	return keyword, target
 }
 
+func (d Dependencies) envIntSetting(key string, fallback int) int {
+	if d.EnvironmentSettings == nil {
+		return fallback
+	}
+	raw, ok := d.EnvironmentSettings.Snapshot()[key]
+	if !ok || raw == nil {
+		return fallback
+	}
+	switch v := raw.(type) {
+	case int64:
+		return int(v)
+	case int:
+		return v
+	case float64:
+		return int(v)
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+			return n
+		}
+	}
+	return fallback
+}
+
+func (d Dependencies) envBoolSetting(key string, fallback bool) bool {
+	if d.EnvironmentSettings == nil {
+		return fallback
+	}
+	raw, ok := d.EnvironmentSettings.Snapshot()[key]
+	if !ok || raw == nil {
+		return fallback
+	}
+	switch v := raw.(type) {
+	case bool:
+		return v
+	case string:
+		s := strings.ToLower(strings.TrimSpace(v))
+		if s == "true" || s == "1" {
+			return true
+		}
+		if s == "false" || s == "0" {
+			return false
+		}
+	}
+	return fallback
+}
+
+func (d Dependencies) expandSearchKeywords(keyword string, target *searchMediaTarget) []string {
+	primary := strings.TrimSpace(keyword)
+	if primary == "" {
+		return []string{""}
+	}
+	out := []string{primary}
+	if target == nil || !d.envBoolSetting("SEARCH_MULTIPLE_NAME", false) {
+		return out
+	}
+	limit := d.envIntSetting("MAX_SEARCH_NAME_LIMIT", 5)
+	if limit < 1 {
+		limit = 1
+	}
+	seen := map[string]struct{}{strings.ToLower(primary): {}}
+	if namesRaw, ok := target.mediaInfo["names"].([]string); ok {
+		for _, alias := range namesRaw {
+			alias = strings.TrimSpace(alias)
+			if alias == "" {
+				continue
+			}
+			key := strings.ToLower(alias)
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, alias)
+			if len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out
+}
+
 func collectSearchTargetNames(values ...string) []string {
 	seen := make(map[string]struct{}, len(values))
 	out := make([]string, 0, len(values))
@@ -356,12 +436,44 @@ func (d Dependencies) searchJSONWithTarget(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusOK, "未搜索到任何资源")
 		return
 	}
-	resources, err := d.Search.Search(r.Context(), adapters, indexer.Query{
-		Keyword: keyword, Page: parseSearchPage(r.URL.Query().Get("page")), Limit: 100,
-	}, nil)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "搜索资源失败")
-		return
+	startPage := parseSearchPage(r.URL.Query().Get("page"))
+	maxPages := d.envIntSetting("SEARCH_RESOURCE_PAGES", 1)
+	if maxPages < 1 {
+		maxPages = 1
+	}
+	if maxPages > 5 {
+		maxPages = 5
+	}
+	keywords := d.expandSearchKeywords(keyword, target)
+	var resources []indexer.Resource
+	seen := make(map[string]struct{})
+	for _, kw := range keywords {
+		for p := 0; p < maxPages; p++ {
+			batch, err := d.Search.Search(r.Context(), adapters, indexer.Query{
+				Keyword: kw, Page: startPage + p, Limit: 100,
+			}, nil)
+			if err != nil {
+				if len(resources) == 0 {
+					writeError(w, http.StatusInternalServerError, "搜索资源失败")
+					return
+				}
+				break
+			}
+			for _, res := range batch {
+				key := res.DownloadURL
+				if key == "" {
+					key = fmt.Sprintf("%d:%s", res.SiteID, res.Title)
+				}
+				if _, dup := seen[key]; dup {
+					continue
+				}
+				seen[key] = struct{}{}
+				resources = append(resources, res)
+			}
+			if len(batch) == 0 {
+				break
+			}
+		}
 	}
 	parseOpts := d.mediaParseOptions(r.Context(), nil)
 	filterCtx := d.loadSearchFilterContext(r.Context(), target, parseOpts)

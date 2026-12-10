@@ -30,9 +30,9 @@ func TestCookieCloudSiteDirectoryIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("entries() error = %v", err)
 	}
-	if len(entries) != 1 || entries[0].Name != "RSS站" || entries[0].Domain != "a.example" ||
+	if len(entries) < 1+len(indexer.BuiltinSiteCatalog()) || entries[0].Name != "RSS站" || entries[0].Domain != "a.example" ||
 		entries[0].Adapter != "rss" {
-		t.Fatalf("站点目录条目 = %#v", entries)
+		t.Fatalf("站点目录条目首项不符或缺少内置目录: len=%d first=%+v", len(entries), entries[0])
 	}
 	if _, err := directory.directory(ctx); err != nil {
 		t.Fatalf("directory() error = %v", err)

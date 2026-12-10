@@ -538,7 +538,7 @@ func (d Dependencies) buildV2ManualTransferPlans(ctx context.Context, req v2Manu
 		}
 
 		baseName := path.Base(strings.ReplaceAll(file.filePath, `\`, "/"))
-		parsed := media.Parse(baseName, media.Options{})
+		parsed := media.ParsePath(file.filePath, media.Options{})
 		itemMediaType := explicitMediaType
 		if itemMediaType == "" && resolvedMeta != nil && strings.TrimSpace(resolvedMeta.Type) != "" {
 			itemMediaType = normalizeV2MediaTypeLabel(resolvedMeta.Type)

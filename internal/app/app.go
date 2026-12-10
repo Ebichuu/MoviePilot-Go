@@ -223,10 +223,13 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		logger.Warn("初始化站点用户认证代理失败，沿用直连配置", "error", err)
 	}
 
+	eventBus := events.New(logger, 256)
+	defer eventBus.Close()
 	notificationDispatcher := notificationChannelDispatcher{
 		registry:       notificationRegistry,
 		webPush:        webPushSender,
 		systemMessages: systemMessages,
+		eventBus:       eventBus,
 	}
 	notificationSender := notification.NewSendTimeGateWithContext(
 		logger, notificationDispatcher, sendTimeProvider, 0, cfg.Location, ctx,
@@ -286,8 +289,6 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	// 域事件总线：把「下载完成 / 整理完成」这类业务事实广播给旁路消费者。
 	// 目前消费者是统计落库；后续插件或外部集成按 event.Type 订阅即可，
 	// 不需要在完成路径上再加依赖。
-	eventBus := events.New(logger, 256)
-	defer eventBus.Close()
 	siteRefresher.bus = eventBus
 	eventBus.Subscribe("statistics", func(ctx context.Context, event events.Event) {
 		if err := store.RecordEventStatistic(ctx, event.At, event.Type, event.Username); err != nil {
@@ -340,6 +341,7 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	// 站点签到：依赖站点清单 + 登录能力；任一缺失时保持 nil，jobs 层就不会注册周期任务。
 	var siteSigninHandler jobs.SiteSigninHandler
 	if sweep := newSiteSigninSweep(store, siteflow.NewCookieUpdater(store, buildSiteAdapter), logger); sweep != nil {
+		sweep.SetHTTPClient(searchHTTP)
 		siteSigninHandler = sweep
 	}
 	jobManager, err := jobs.NewManagerWithConfig(db.Pool, logger, jobs.ManagerConfig{
@@ -631,6 +633,10 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		dirMonitor.SetStorage(storageProvider)
 		dirMonitor.Start(ctx)
 	}
+	syncAllRuntimeEnvSettings(ctx, environmentSettings, dirMonitor, cookieCloud, logger)
+	environmentSettings.SetOnChange(func(changeCtx context.Context, _ map[string]any) {
+		syncAllRuntimeEnvSettings(changeCtx, environmentSettings, dirMonitor, cookieCloud, logger)
+	})
 	workflowRT := newWorkflowRuntime(store, eventBus, searchCoordinator, siteRegistry, logger)
 	workflowRT.SetPluginRegistry(pluginRegistry)
 	workflowRT.SetActionServices(workflowActionServices{
@@ -641,6 +647,7 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		Metadata:        metadataCoordinator,
 		Scraper:         manualScraper,
 		Storage:         storageProvider,
+		LocalMediaIndex: mediaServerRuntime,
 		DirMonitor:      dirMonitor,
 		NamingTemplates: namingTemplatesFn,
 		DefaultUsername: cfg.BootstrapUsername,
@@ -762,6 +769,10 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	if schedulerRT != nil {
 		schedulerRT.Configure(schedulerRuntimeExtras{
 			EnvSettings: environmentSettings,
+			Store:       store,
+			Metadata:    metadataCoordinator,
+			Discover:    mediaDiscover,
+			EventBus:    eventBus,
 			Plugins:     pluginRegistry,
 			Workflows:   workflowRT,
 			Logger:      logger,

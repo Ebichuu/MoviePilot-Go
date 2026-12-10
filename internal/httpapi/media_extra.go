@@ -137,7 +137,7 @@ func (d Dependencies) mediaRecognizeFile(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	baseName := filepath.Base(strings.ReplaceAll(path, "\\", "/"))
-	parsed := media.Parse(baseName, d.mediaParseOptions(r.Context(), nil))
+	parsed := media.ParsePath(path, d.mediaParseOptions(r.Context(), nil))
 	metaInfo := v2MetaInfo(parsed, baseName, "")
 	metaInfo["title"] = strings.TrimSpace(parsed.Name())
 	metaInfo["en_title"] = strings.TrimSpace(parsed.Name())

@@ -81,6 +81,40 @@ func (e *ActionEnv) ParamStringSlice(key string) []string {
 	return toStringSlice(e.Param(key))
 }
 
+// ParamIntSlice returns a positive integer list parameter (accepting []int, []any, or comma-separated strings).
+func (e *ActionEnv) ParamIntSlice(key string) []int {
+	raw := e.Param(key)
+	if raw == nil {
+		return nil
+	}
+	var out []int
+	switch v := raw.(type) {
+	case []int:
+		for _, id := range v {
+			if id > 0 {
+				out = append(out, id)
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if n, ok := numberValue(item); ok && int(n) > 0 {
+				out = append(out, int(n))
+			} else if s := stringValue(item); s != "" {
+				if id, err := strconv.Atoi(s); err == nil && id > 0 {
+					out = append(out, id)
+				}
+			}
+		}
+	case string:
+		for _, part := range toStringSlice(v) {
+			if id, err := strconv.Atoi(part); err == nil && id > 0 {
+				out = append(out, id)
+			}
+		}
+	}
+	return out
+}
+
 // ParamFloat returns a numeric parameter.
 func (e *ActionEnv) ParamFloat(key string) float64 {
 	number, _ := numberValue(e.Param(key))

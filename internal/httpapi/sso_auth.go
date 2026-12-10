@@ -509,6 +509,9 @@ func (d Dependencies) exchangeSSOTicket(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		return nil, http.StatusUnauthorized, "关联的本地用户不存在或已被移除"
 	}
+	if meta := d.loadUserProfileMeta(r.Context(), user.ID); meta.IsActive != nil && !*meta.IsActive {
+		return nil, http.StatusUnauthorized, "用户未激活"
+	}
 
 	accessToken, err := d.Auth.AccessToken(user)
 	if err != nil {

@@ -20,6 +20,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	"github.com/moviepilot-go/moviepilot-go/internal/organizer"
+	"github.com/moviepilot-go/moviepilot-go/internal/scraper"
 	"github.com/moviepilot-go/moviepilot-go/internal/storage"
 )
 
@@ -40,6 +41,14 @@ type processedFileStamp struct {
 	modTime int64
 }
 
+type directoryMonitorRuntimeConfig struct {
+	DownloadTmpExts  []string
+	TransferThreads  int
+	ScrapSource      string
+	ScrapFollowTMDB  bool
+	DownloadSubtitle bool
+}
+
 // directoryMonitor 定时巡检 V2 `Directories` 中 `monitor_type == "monitor"` 的本地目录，
 // 对新落盘且已写稳的视频文件执行识别、自定义模板命名、不可变计划整理与成败历史落库。
 type directoryMonitor struct {
@@ -55,6 +64,7 @@ type directoryMonitor struct {
 	storage     storage.Provider
 
 	mu             sync.Mutex
+	runtimeCfg     directoryMonitorRuntimeConfig
 	startedAt      time.Time
 	scanning       bool
 	triggeredUntil time.Time
@@ -62,6 +72,38 @@ type directoryMonitor struct {
 	progressText   string
 	processed      map[string]processedFileStamp
 	triggerCh      chan struct{}
+}
+
+// SetRuntimeConfig 热更新目录监控的临时文件后缀（DOWNLOAD_TMPEXT）、并发线程数（TRANSFER_THREADS）与刮削源配置。
+func (m *directoryMonitor) SetRuntimeConfig(cfg directoryMonitorRuntimeConfig) {
+	if m == nil {
+		return
+	}
+	if cfg.TransferThreads <= 0 {
+		cfg.TransferThreads = 2
+	}
+	if strings.TrimSpace(cfg.ScrapSource) == "" {
+		cfg.ScrapSource = "themoviedb"
+	}
+	m.mu.Lock()
+	m.runtimeCfg = cfg
+	m.mu.Unlock()
+}
+
+func (m *directoryMonitor) currentRuntimeConfig() directoryMonitorRuntimeConfig {
+	if m == nil {
+		return directoryMonitorRuntimeConfig{TransferThreads: 2, ScrapSource: "themoviedb", ScrapFollowTMDB: true}
+	}
+	m.mu.Lock()
+	cfg := m.runtimeCfg
+	m.mu.Unlock()
+	if cfg.TransferThreads <= 0 {
+		cfg.TransferThreads = 2
+	}
+	if strings.TrimSpace(cfg.ScrapSource) == "" {
+		cfg.ScrapSource = "themoviedb"
+	}
+	return cfg
 }
 
 // SetStorage 注入多存储提供方，使目录监控支持本地→云盘（如 115）与云盘同盘整理。
@@ -359,7 +401,7 @@ func (m *directoryMonitor) scanCloudDirectory(
 				return nil
 			}
 			name := entry.Name()
-			if strings.HasPrefix(name, ".") || isTempDownloadFile(name) || !organization.IsVideoFilename(name) || media.MatchTransferExclude(filePath, excludeWords) {
+			if strings.HasPrefix(name, ".") || isTempDownloadFileWithExts(name, m.currentRuntimeConfig().DownloadTmpExts) || !organization.IsVideoFilename(name) || media.MatchTransferExclude(filePath, excludeWords) {
 				return nil
 			}
 			fileInfo, statErr := entry.Info()
@@ -411,7 +453,7 @@ func (m *directoryMonitor) scanCloudDirectory(
 				walkRemote(item.Path, depth+1)
 				continue
 			}
-			if strings.HasPrefix(item.Name, ".") || isTempDownloadFile(item.Name) || !organization.IsVideoFilename(item.Name) || media.MatchTransferExclude(item.Path, excludeWords) {
+			if strings.HasPrefix(item.Name, ".") || isTempDownloadFileWithExts(item.Name, m.currentRuntimeConfig().DownloadTmpExts) || !organization.IsVideoFilename(item.Name) || media.MatchTransferExclude(item.Path, excludeWords) {
 				continue
 			}
 			var sz int64
@@ -567,6 +609,7 @@ func (m *directoryMonitor) organizeCloudFile(
 	if err := m.store.RecordManualOrganizationWithMode(ctx, sourcePath, targetPath, string(mode)); err != nil {
 		m.logger.Warn("云盘目录监控记录整理历史失败", "source", sourcePath, "target", targetPath, "error", err)
 	}
+	cloudScraped := m.scrapeMonitoredCloudFile(ctx, dir, parsed, dstStorage, targetPath)
 	if m.refresher != nil {
 		_ = m.refresher.RefreshAllMediaServers(ctx)
 	}
@@ -581,6 +624,7 @@ func (m *directoryMonitor) organizeCloudFile(
 				"target_storage": dstStorage,
 				"mode":           string(mode),
 				"media_type":     mediaType,
+				"scraped":        cloudScraped,
 			},
 		})
 	}
@@ -621,10 +665,17 @@ func (m *directoryMonitor) scanDirectory(
 			if strings.HasPrefix(entry.Name(), ".") && filePath != absDownload {
 				return filepath.SkipDir
 			}
+			// 识别蓝光原盘目录（BDMV），整盘保留目录结构整理并跳过拆散内部 .m2ts 流文件。
+			if filePath != absDownload && organization.IsBluRayDir(filePath) {
+				if err := m.organizeBluRayDisc(ctx, dir, absDownload, absLibrary, filePath, mode, templates); err != nil {
+					m.logger.Warn("目录监控蓝光原盘整理失败", "source", filePath, "error", err)
+				}
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		name := entry.Name()
-		if strings.HasPrefix(name, ".") || isTempDownloadFile(name) || !organization.IsVideoFilename(name) || media.MatchTransferExclude(filePath, excludeWords) {
+		if strings.HasPrefix(name, ".") || isTempDownloadFileWithExts(name, m.currentRuntimeConfig().DownloadTmpExts) || !organization.IsVideoFilename(name) || media.MatchTransferExclude(filePath, excludeWords) {
 			return nil
 		}
 		fileInfo, statErr := entry.Info()
@@ -665,7 +716,7 @@ func (m *directoryMonitor) organizeMonitoredFile(
 	mode organizer.Mode,
 	templates organization.NamingTemplates,
 ) error {
-	parsed := media.Parse(filepath.Base(sourcePath), media.Options{})
+	parsed := media.ParsePath(sourcePath, media.Options{})
 	mediaType := string(parsed.Type)
 	if dir.MediaType != nil && strings.TrimSpace(*dir.MediaType) != "" {
 		mediaType = strings.TrimSpace(*dir.MediaType)
@@ -733,8 +784,28 @@ func (m *directoryMonitor) organizeMonitoredFile(
 	}
 	if err := organizer.ExecuteWithinSourceRoot(ctx, downloadRoot, plan); err != nil {
 		_ = m.store.RecordFailedOrganization(ctx, sourcePath, targetPath, string(mode), err.Error())
+		if m.eventBus != nil {
+			m.eventBus.Publish(events.Event{
+				Type: events.TypeTransferFailed,
+				Payload: map[string]any{
+					"source":      "directory_monitor",
+					"source_path": sourcePath,
+					"target_path": targetPath,
+					"mode":        string(mode),
+					"error":       err.Error(),
+				},
+			})
+		}
 		return err
 	}
+	// 洗版/覆盖模式下清理同目录被替代的旧版本文件
+	if overwriteMode == "always" || overwriteMode == "size" || overwriteMode == "latest" {
+		if _, delErr := organization.DeleteReplacedFiles(targetPath, nil); delErr != nil {
+			m.logger.Warn("清理旧版本文件失败", "target", targetPath, "error", delErr)
+		}
+	}
+	// 同步整理配套字幕（RMT_SUBEXT）与外挂音轨（RMT_AUDIOEXT）并广播标准事件
+	m.transferCompanionFiles(ctx, downloadRoot, libraryRoot, sourcePath, targetPath, mode, overwriteMode)
 	if err := m.store.RecordManualOrganizationWithMode(ctx, sourcePath, targetPath, string(mode)); err != nil {
 		m.logger.Warn("目录监控记录整理成功历史失败", "source", sourcePath, "target", targetPath, "error", err)
 	}
@@ -779,10 +850,14 @@ func (m *directoryMonitor) scrapeMonitoredFile(
 		return false
 	}
 	yearInt, _ := strconv.Atoi(strings.TrimSpace(parsed.Year))
+	scrapSrc := m.currentRuntimeConfig().ScrapSource
+	if scrapSrc == "" {
+		scrapSrc = "themoviedb"
+	}
 	results, err := m.recognizer.Search(ctx, metadata.Query{
 		Keyword: keyword,
 		Year:    yearInt,
-		Source:  "themoviedb",
+		Source:  scrapSrc,
 	})
 	if err != nil {
 		return false
@@ -831,6 +906,187 @@ func (m *directoryMonitor) scrapeMonitoredFile(
 	return true
 }
 
+func (m *directoryMonitor) transferCompanionFiles(
+	ctx context.Context,
+	downloadRoot, libraryRoot, videoSource, videoTarget string,
+	mode organizer.Mode,
+	overwriteMode string,
+) {
+	companions := organization.FindCompanionFiles(videoSource, videoTarget)
+	for _, comp := range companions {
+		size, sum, fpErr := organizer.FingerprintFile(ctx, comp.SourcePath)
+		var transferErr error
+		if fpErr != nil {
+			transferErr = fpErr
+		} else if plan, perr := organizer.BuildPlan(libraryRoot, []organizer.Operation{{
+			Source:         comp.SourcePath,
+			Target:         comp.TargetPath,
+			Mode:           mode,
+			OverwriteMode:  overwriteMode,
+			ExpectedSize:   size,
+			ExpectedSHA256: sum,
+		}}); perr != nil {
+			transferErr = perr
+		} else {
+			transferErr = organizer.ExecuteWithinSourceRoot(ctx, downloadRoot, plan)
+		}
+		if m.eventBus == nil {
+			continue
+		}
+		payload := map[string]any{
+			"source_path": comp.SourcePath,
+			"target_path": comp.TargetPath,
+			"kind":        string(comp.Kind),
+			"lang":        comp.LangTag,
+		}
+		if transferErr != nil {
+			payload["error"] = transferErr.Error()
+			if comp.Kind == organization.CompanionAudio {
+				m.eventBus.Publish(events.Event{Type: events.TypeAudioTransferFailed, Payload: payload})
+			} else {
+				m.eventBus.Publish(events.Event{Type: events.TypeSubtitleTransferFailed, Payload: payload})
+			}
+			continue
+		}
+		if comp.Kind == organization.CompanionAudio {
+			m.eventBus.Publish(events.Event{Type: events.TypeAudioTransferComplete, Payload: payload})
+		} else {
+			m.eventBus.Publish(events.Event{Type: events.TypeSubtitleTransferComplete, Payload: payload})
+		}
+	}
+}
+
+func (m *directoryMonitor) organizeBluRayDisc(
+	ctx context.Context,
+	dir downloadconfig.Directory,
+	downloadRoot, libraryRoot, discSourceDir string,
+	mode organizer.Mode,
+	templates organization.NamingTemplates,
+) error {
+	relDir, err := organization.RenderBluRayTargetDir(discSourceDir, templates)
+	if err != nil {
+		return err
+	}
+	parsed := media.ParsePath(discSourceDir, media.Options{})
+	mediaType := string(parsed.Type)
+	if dir.MediaType != nil && strings.TrimSpace(*dir.MediaType) != "" {
+		mediaType = strings.TrimSpace(*dir.MediaType)
+	}
+	if dir.LibraryTypeFolder != nil && *dir.LibraryTypeFolder && mediaType != "" && mediaType != string(media.TypeUnknown) {
+		relDir = path.Join(mediaType, relDir)
+	}
+	targetDiscDir := filepath.Clean(filepath.Join(libraryRoot, filepath.FromSlash(relDir)))
+	overwriteMode := ""
+	if dir.OverwriteMode != nil {
+		overwriteMode = strings.ToLower(strings.TrimSpace(*dir.OverwriteMode))
+	}
+	var ops []organizer.Operation
+	_ = filepath.WalkDir(discSourceDir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return nil
+		}
+		rel, rerr := filepath.Rel(discSourceDir, p)
+		if rerr != nil {
+			return nil
+		}
+		sz, sum, fpErr := organizer.FingerprintFile(ctx, p)
+		if fpErr != nil {
+			return nil
+		}
+		ops = append(ops, organizer.Operation{
+			Source:         p,
+			Target:         filepath.Join(targetDiscDir, rel),
+			Mode:           mode,
+			OverwriteMode:  overwriteMode,
+			ExpectedSize:   sz,
+			ExpectedSHA256: sum,
+		})
+		return nil
+	})
+	if len(ops) == 0 {
+		return nil
+	}
+	plan, err := organizer.BuildPlan(libraryRoot, ops)
+	if err != nil {
+		_ = m.store.RecordFailedOrganization(ctx, discSourceDir, targetDiscDir, string(mode), err.Error())
+		return err
+	}
+	if err := organizer.ExecuteWithinSourceRoot(ctx, downloadRoot, plan); err != nil {
+		_ = m.store.RecordFailedOrganization(ctx, discSourceDir, targetDiscDir, string(mode), err.Error())
+		return err
+	}
+	_ = m.store.RecordManualOrganizationWithMode(ctx, discSourceDir, targetDiscDir, string(mode))
+	if m.eventBus != nil {
+		m.eventBus.Publish(events.Event{
+			Type: events.TypeOrganizationCompleted,
+			Payload: map[string]any{
+				"source":      "directory_monitor_bluray",
+				"source_path": discSourceDir,
+				"target_path": targetDiscDir,
+				"mode":        string(mode),
+				"media_type":  mediaType,
+			},
+		})
+	}
+	return nil
+}
+
+func (m *directoryMonitor) scrapeMonitoredCloudFile(
+	ctx context.Context,
+	dir downloadconfig.Directory,
+	parsed media.ParseResult,
+	storageName string,
+	remoteTargetPath string,
+) bool {
+	if m == nil || m.scraper == nil || m.recognizer == nil || m.storage == nil || dir.Scraping == nil || !*dir.Scraping {
+		return false
+	}
+	writer, ok := m.storage.(storage.FileWriter)
+	if !ok {
+		return false
+	}
+	keyword := strings.TrimSpace(parsed.Name())
+	if keyword == "" {
+		return false
+	}
+	yearInt, _ := strconv.Atoi(strings.TrimSpace(parsed.Year))
+	scrapSrc := m.currentRuntimeConfig().ScrapSource
+	if scrapSrc == "" {
+		scrapSrc = "themoviedb"
+	}
+	results, err := m.recognizer.Search(ctx, metadata.Query{
+		Keyword: keyword,
+		Year:    yearInt,
+		Source:  scrapSrc,
+	})
+	if err != nil {
+		return false
+	}
+	tmdbID := 0
+	isTV := parsed.Type == media.TypeTV
+	for _, match := range results.Matches {
+		if !strings.EqualFold(match.Media.Source, "themoviedb") {
+			continue
+		}
+		if id, convErr := strconv.Atoi(strings.TrimSpace(match.Media.ID)); convErr == nil && id > 0 {
+			tmdbID = id
+			if strings.EqualFold(match.Media.Type, "tv") || match.Media.Type == "电视剧" {
+				isTV = true
+			}
+			break
+		}
+	}
+	if tmdbID <= 0 {
+		return false
+	}
+	uploaded, err := scraper.ScrapeRemote(ctx, m.scraper, writer, storageName, remoteTargetPath, isTV, tmdbID, parsed.BeginSeason, parsed.BeginEpisode)
+	if err != nil {
+		m.logger.Warn("云盘目录监控远端刮削失败", "storage", storageName, "target", remoteTargetPath, "error", err)
+		return uploaded > 0
+	}
+	return uploaded > 0
+}
+
 func isDirectoryMonitorEnabled(dir downloadconfig.Directory) bool {
 	if dir.MonitorType == nil {
 		return false
@@ -857,8 +1113,23 @@ func parseMonitorTransferMode(raw *string) (organizer.Mode, bool) {
 }
 
 func isTempDownloadFile(name string) bool {
+	return isTempDownloadFileWithExts(name, nil)
+}
+
+func isTempDownloadFileWithExts(name string, configured []string) bool {
 	lower := strings.ToLower(name)
-	for _, suffix := range []string{".!qb", ".part", ".tmp", ".crdownload", ".downloading"} {
+	suffixes := configured
+	if len(suffixes) == 0 {
+		suffixes = []string{".!qb", ".part", ".mp", ".tmp", ".crdownload", ".downloading"}
+	}
+	for _, raw := range suffixes {
+		suffix := strings.ToLower(strings.TrimSpace(raw))
+		if suffix == "" {
+			continue
+		}
+		if !strings.HasPrefix(suffix, ".") {
+			suffix = "." + suffix
+		}
 		if strings.HasSuffix(lower, suffix) {
 			return true
 		}

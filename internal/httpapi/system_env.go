@@ -173,6 +173,19 @@ func (d Dependencies) syncSystemEnvRuntime(
 		}
 	}
 
+	if d.PublishEvent != nil {
+		updatedKeys := make([]string, 0, len(env))
+		for k := range env {
+			if res, hasRes := results[k]; hasRes && res.Failed {
+				continue
+			}
+			updatedKeys = append(updatedKeys, k)
+		}
+		if len(updatedKeys) > 0 {
+			d.PublishEvent("config.updated", "", map[string]any{"keys": updatedKeys})
+		}
+	}
+
 	if d.ReloadMetadata == nil {
 		return
 	}
@@ -197,6 +210,9 @@ func (d Dependencies) syncSystemEnvRuntime(
 			} else {
 				d.Logger.Info("系统环境媒体源设置已热加载")
 			}
+		}
+		if err == nil && d.PublishEvent != nil {
+			d.PublishEvent("module.reload", "", map[string]any{"module": "metadata"})
 		}
 	}
 }

@@ -62,6 +62,13 @@ func (d Dependencies) controlDownloadTask(w http.ResponseWriter, r *http.Request
 		writeDownloadControlResult(w, false)
 		return
 	}
+	if action == downloader.TaskControlDelete && d.PublishEvent != nil {
+		d.PublishEvent("download.deleted", claims.Username, map[string]any{
+			"hash":       hash,
+			"downloader": named.Downloader,
+			"title":      named.Task.Title,
+		})
+	}
 	writeDownloadControlResult(w, true)
 }
 

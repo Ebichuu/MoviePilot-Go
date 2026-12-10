@@ -62,7 +62,7 @@ func RenderRelativeTarget(input NamingInput, templates NamingTemplates) (string,
 		return "", errors.New("源文件名不能为空")
 	}
 
-	parsed := media.Parse(base, media.Options{})
+	parsed := media.ParsePath(input.SourcePath, media.Options{})
 	extWithDot := path.Ext(base)
 	extNoDot := strings.TrimPrefix(extWithDot, ".")
 
@@ -99,6 +99,13 @@ func RenderRelativeTarget(input NamingInput, templates NamingTemplates) (string,
 	if seasonNum > 0 {
 		seasonStr = strconv.Itoa(seasonNum)
 		seasonEpisode = fmt.Sprintf("S%02d", seasonNum)
+	} else if mediaType == "电视剧" && parsed.BeginSeason == 0 && parsed.BeginEpisode > 0 {
+		if s0Names := S0FolderNames(); len(s0Names) > 0 {
+			seasonStr = s0Names[0]
+		} else {
+			seasonStr = "0"
+		}
+		seasonEpisode = fmt.Sprintf("S00E%02d", parsed.BeginEpisode)
 	}
 	episodeStr := ""
 	if len(input.Episodes) > 1 {
@@ -243,12 +250,14 @@ func sanitizePathSegment(segment string) string {
 	return segment
 }
 
-// IsVideoFilename 判断文件名是否为受支持的视频媒体扩展名。
+// IsVideoFilename 判断文件名是否为受支持的视频媒体扩展名（遵循 RMT_MEDIAEXT 配置）。
 func IsVideoFilename(filename string) bool {
-	switch strings.ToLower(filepath.Ext(strings.TrimSpace(filename))) {
-	case ".mkv", ".mp4", ".avi", ".mov", ".ts", ".m2ts", ".iso", ".rmvb", ".wmv", ".flv", ".webm", ".strm":
-		return true
-	default:
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(filename)))
+	if ext == "" {
 		return false
 	}
+	if IsMediaExt(ext) {
+		return true
+	}
+	return ext == ".webm"
 }

@@ -124,40 +124,62 @@ func TestWebPushStoreIntegration(t *testing.T) {
 
 func TestMFAOTPStoreIntegration(t *testing.T) {
 	deps := newHTTPAPIIntegrationDeps(t)
-	seedHTTPAPIUser(t, deps, "alice", false)
-	seedHTTPAPIUser(t, deps, "bob", false)
+	deps.Auth = auth.NewService(deps.Store, "mfa-jwt-secret", "mfa-resource-secret", time.Hour)
+	alice := seedHTTPAPIUser(t, deps, "alice", false)
+	bob := seedHTTPAPIUser(t, deps, "bob", false)
+	admin := seedHTTPAPIUser(t, deps, "mfa-admin", true)
+	aliceClaims := claimsForUser(alice)
+	bobClaims := claimsForUser(bob)
+	adminClaims := claimsForUser(admin)
 
-	// 用户名为空：三个写接口与状态接口都要拒绝。
+	// 未登录访问四个 MFA 接口都必须返回 401。
 	for _, handler := range []http.HandlerFunc{deps.mfaOTPGenerate, deps.mfaOTPVerify, deps.mfaOTPDisable} {
 		recorder := httptest.NewRecorder()
 		handler(recorder, httpapiJSONRequest(http.MethodPost, "/mfa/otp", nil, auth.Claims{}, `{}`))
-		if body := decodeResponseBody(t, recorder.Body.Bytes()); body.Success || body.Message != "用户名不能为空" {
-			t.Fatalf("空用户名 = %+v", body)
+		if recorder.Code != http.StatusUnauthorized {
+			t.Fatalf("未登录 status = %d, want 401", recorder.Code)
 		}
 	}
 	recorder := httptest.NewRecorder()
 	deps.mfaStatus(recorder, httpapiClaimsRequest(http.MethodGet, "/mfa/status/", nil, auth.Claims{}))
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("状态未登录 status = %d, want 401", recorder.Code)
+	}
+
+	// 已登录但状态路径用户名为空时拒绝；跨用户操作他人 MFA 必须返回 403。
+	recorder = httptest.NewRecorder()
+	deps.mfaStatus(recorder, httpapiClaimsRequest(http.MethodGet, "/mfa/status/", nil, aliceClaims))
 	if body := decodeResponseBody(t, recorder.Body.Bytes()); body.Success || body.Message != "用户名不能为空" {
 		t.Fatalf("状态空用户名 = %+v", body)
+	}
+	recorder = httptest.NewRecorder()
+	deps.mfaOTPGenerate(recorder, httpapiJSONRequest(http.MethodPost, "/mfa/otp/generate", nil, bobClaims, `{"username":"alice"}`))
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("跨用户生成 MFA status = %d, want 403", recorder.Code)
+	}
+	recorder = httptest.NewRecorder()
+	deps.mfaStatus(recorder, httpapiClaimsRequest(http.MethodGet, "/mfa/status/alice", map[string]string{"username": "alice"}, bobClaims))
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("跨用户查询 MFA 状态 status = %d, want 403", recorder.Code)
 	}
 
 	// 未生成密钥时校验/关闭都要提示先配置。
 	recorder = httptest.NewRecorder()
-	deps.mfaOTPVerify(recorder, httpapiJSONRequest(http.MethodPost, "/mfa/otp/verify", nil, auth.Claims{},
-		`{"username":"alice","code":"123456"}`))
+	deps.mfaOTPVerify(recorder, httpapiJSONRequest(http.MethodPost, "/mfa/otp/verify", nil, aliceClaims,
+		`{"otpPassword":"123456"}`))
 	if body := decodeResponseBody(t, recorder.Body.Bytes()); body.Success || body.Message != "请先生成 MFA 密钥" {
 		t.Fatalf("未生成校验 = %+v", body)
 	}
 	recorder = httptest.NewRecorder()
-	deps.mfaOTPDisable(recorder, httpapiJSONRequest(http.MethodPost, "/mfa/otp/disable", nil, auth.Claims{},
-		`{"username":"bob","code":"123456"}`))
+	deps.mfaOTPDisable(recorder, httpapiJSONRequest(http.MethodPost, "/mfa/otp/disable", nil, bobClaims,
+		`{"password":"abcd1234"}`))
 	if body := decodeResponseBody(t, recorder.Body.Bytes()); body.Success || body.Message != "未启用 MFA" {
 		t.Fatalf("未启用关闭 = %+v", body)
 	}
 
-	// 生成：走 query 参数分支，返回 32 位 base32 种子与 otpauth URI。
+	// 生成：无需传 username，直接按当前登录用户生成，同时返回 uri 与 otpauth_url。
 	recorder = httptest.NewRecorder()
-	deps.mfaOTPGenerate(recorder, httpapiJSONRequest(http.MethodPost, "/mfa/otp/generate?username=alice", nil, auth.Claims{}, ``))
+	deps.mfaOTPGenerate(recorder, httpapiJSONRequest(http.MethodPost, "/mfa/otp/generate", nil, aliceClaims, ``))
 	var generated struct {
 		Success bool           `json:"success"`
 		Data    map[string]any `json:"data"`
@@ -169,15 +191,16 @@ func TestMFAOTPStoreIntegration(t *testing.T) {
 	if !generated.Success || len(secret) != 32 || generated.Data["enabled"] != false {
 		t.Fatalf("生成 MFA = %s", recorder.Body.String())
 	}
-	if uri, _ := generated.Data["otpauth_url"].(string); !strings.Contains(uri, secret) || !strings.HasPrefix(uri, "otpauth://totp/MoviePilot:alice") {
-		t.Fatalf("otpauth url = %q", generated.Data["otpauth_url"])
+	uri, _ := generated.Data["uri"].(string)
+	if !strings.Contains(uri, secret) || !strings.HasPrefix(uri, "otpauth://totp/MoviePilot:alice") || generated.Data["otpauth_url"] != uri {
+		t.Fatalf("otpauth uri = %q / %q", uri, generated.Data["otpauth_url"])
 	}
 
 	// 状态：未校验前 otp.enabled=false。
 	statusOtp := func() bool {
 		recorder := httptest.NewRecorder()
 		deps.mfaStatus(recorder, httpapiClaimsRequest(http.MethodGet, "/mfa/status/alice",
-			map[string]string{"username": "alice"}, auth.Claims{}))
+			map[string]string{"username": "alice"}, aliceClaims))
 		var body struct {
 			Success bool `json:"success"`
 			Data    struct {
@@ -202,17 +225,17 @@ func TestMFAOTPStoreIntegration(t *testing.T) {
 		t.Fatal("生成后不应启用")
 	}
 
-	// 校验：错误验证码失败，正确验证码启用。
+	// 校验：错误验证码失败，篡改 URI secret 失败，正确验证码启用。
 	recorder = httptest.NewRecorder()
-	deps.mfaOTPVerify(recorder, httpapiJSONRequest(http.MethodPost, "/mfa/otp/verify", nil, auth.Claims{},
-		`{"username":"alice","code":"000000"}`))
+	deps.mfaOTPVerify(recorder, httpapiJSONRequest(http.MethodPost, "/mfa/otp/verify", nil, aliceClaims,
+		`{"uri":"`+uri+`","otpPassword":"000000"}`))
 	if body := decodeResponseBody(t, recorder.Body.Bytes()); body.Success || body.Message != "验证码错误" {
 		t.Fatalf("错误验证码 = %+v", body)
 	}
-	code := mfaCodeAt(secret, time.Now().Unix()/30)
+	code := mfaCodeAt(secret, time.Now().Unix()/30-1)
 	recorder = httptest.NewRecorder()
-	deps.mfaOTPVerify(recorder, httpapiJSONRequest(http.MethodPost, "/mfa/otp/verify", nil, auth.Claims{},
-		`{"username":"alice","code":"`+code+`"}`))
+	deps.mfaOTPVerify(recorder, httpapiJSONRequest(http.MethodPost, "/mfa/otp/verify", nil, aliceClaims,
+		`{"uri":"`+uri+`","otpPassword":"`+code+`"}`))
 	if body := decodeResponseBody(t, recorder.Body.Bytes()); !body.Success {
 		t.Fatalf("正确验证码 = %+v", body)
 	}
@@ -220,16 +243,23 @@ func TestMFAOTPStoreIntegration(t *testing.T) {
 		t.Fatal("校验后应启用")
 	}
 
-	// 关闭：错误验证码失败，正确验证码关闭。
+	// 已启用状态下再次调用 generate 不允许覆盖或解除当前 MFA。
 	recorder = httptest.NewRecorder()
-	deps.mfaOTPDisable(recorder, httpapiJSONRequest(http.MethodPost, "/mfa/otp/disable", nil, auth.Claims{},
-		`{"username":"alice","code":"000000"}`))
-	if body := decodeResponseBody(t, recorder.Body.Bytes()); body.Success || body.Message != "验证码错误" {
-		t.Fatalf("关闭错误验证码 = %+v", body)
+	deps.mfaOTPGenerate(recorder, httpapiJSONRequest(http.MethodPost, "/mfa/otp/generate", nil, aliceClaims, ``))
+	if body := decodeResponseBody(t, recorder.Body.Bytes()); body.Success || !statusOtp() {
+		t.Fatalf("已启用再次 generate 应拒绝 = %+v", body)
+	}
+
+	// 关闭：错误密码失败，正确登录密码关闭。
+	recorder = httptest.NewRecorder()
+	deps.mfaOTPDisable(recorder, httpapiJSONRequest(http.MethodPost, "/mfa/otp/disable", nil, aliceClaims,
+		`{"password":"wrong-password"}`))
+	if body := decodeResponseBody(t, recorder.Body.Bytes()); body.Success || body.Message != "密码错误" {
+		t.Fatalf("关闭错误密码 = %+v", body)
 	}
 	recorder = httptest.NewRecorder()
-	deps.mfaOTPDisable(recorder, httpapiJSONRequest(http.MethodPost, "/mfa/otp/disable", nil, auth.Claims{},
-		`{"username":"alice","code":"`+code+`"}`))
+	deps.mfaOTPDisable(recorder, httpapiJSONRequest(http.MethodPost, "/mfa/otp/disable", nil, aliceClaims,
+		`{"password":"abcd1234"}`))
 	if body := decodeResponseBody(t, recorder.Body.Bytes()); !body.Success {
 		t.Fatalf("关闭 = %+v", body)
 	}
@@ -238,17 +268,18 @@ func TestMFAOTPStoreIntegration(t *testing.T) {
 	}
 
 	// 关闭后记录里没有种子，再校验要提示重新生成。
+	nextCode := mfaCodeAt(secret, time.Now().Unix()/30)
 	recorder = httptest.NewRecorder()
-	deps.mfaOTPVerify(recorder, httpapiJSONRequest(http.MethodPost, "/mfa/otp/verify", nil, auth.Claims{},
-		`{"username":"alice","code":"`+code+`"}`))
+	deps.mfaOTPVerify(recorder, httpapiJSONRequest(http.MethodPost, "/mfa/otp/verify", nil, aliceClaims,
+		`{"otpPassword":"`+nextCode+`"}`))
 	if body := decodeResponseBody(t, recorder.Body.Bytes()); body.Success || body.Message != "请先生成 MFA 密钥" {
 		t.Fatalf("关闭后校验 = %+v", body)
 	}
 
-	// 未知用户的统计不报错。
+	// 超级管理员查询未知用户状态不报错。
 	recorder = httptest.NewRecorder()
 	deps.mfaStatus(recorder, httpapiClaimsRequest(http.MethodGet, "/mfa/status/ghost",
-		map[string]string{"username": "ghost"}, auth.Claims{}))
+		map[string]string{"username": "ghost"}, adminClaims))
 	if body := decodeResponseBody(t, recorder.Body.Bytes()); !body.Success {
 		t.Fatalf("未知用户状态 = %+v", body)
 	}

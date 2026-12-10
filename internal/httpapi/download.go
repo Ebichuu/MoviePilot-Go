@@ -732,6 +732,27 @@ func (d Dependencies) submitDownload(w http.ResponseWriter, r *http.Request) {
 		writeDownloadFailure(w, "任务添加失败")
 		return
 	}
+	if d.PublishEvent != nil {
+		torrentTag := "MOVIEPILOT"
+		downloadSub := false
+		if d.EnvironmentSettings != nil {
+			snap := d.EnvironmentSettings.Snapshot()
+			if t, ok := snap["TORRENT_TAG"].(string); ok && strings.TrimSpace(t) != "" {
+				torrentTag = strings.TrimSpace(t)
+			}
+			if b, ok := snap["DOWNLOAD_SUBTITLE"].(bool); ok {
+				downloadSub = b
+			}
+		}
+		d.PublishEvent("download.added", username, map[string]any{
+			"download_id":       downloadID.String(),
+			"title":             request.TorrentIn.Title,
+			"downloader":        request.Downloader,
+			"save_path":         request.SavePath,
+			"torrent_tag":       torrentTag,
+			"download_subtitle": downloadSub,
+		})
+	}
 	writeSuccess(w, map[string]any{"download_id": downloadID.String()})
 }
 
