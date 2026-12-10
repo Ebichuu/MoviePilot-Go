@@ -1,0 +1,322 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
+	"github.com/moviepilot-go/moviepilot-go/internal/events"
+	"github.com/moviepilot-go/moviepilot-go/internal/organization"
+)
+
+// DownloadFileRecord mirrors V2 DownloadFiles table row (state: 1=normal, 0=deleted).
+type DownloadFileRecord struct {
+	ID           int64  `json:"id"`
+	Downloader   string `json:"downloader"`
+	DownloadHash string `json:"download_hash"`
+	FullPath     string `json:"fullpath"`
+	SavePath     string `json:"savepath"`
+	FilePath     string `json:"filepath"`
+	TorrentName  string `json:"torrentname"`
+	State        int    `json:"state"`
+}
+
+// DownloadDeleteLinkageStore abstracts TransferHistory and DownloadFiles mutations
+// needed by V2-parity delete linkage.
+type DownloadDeleteLinkageStore interface {
+	ListDirectories(ctx context.Context) ([]downloadconfig.Directory, error)
+	GetTransferHistoryByID(ctx context.Context, id int64) (TransferHistoryRecord, bool, error)
+	DeleteTransferHistoryByID(ctx context.Context, id int64) error
+	MarkDownloadFileDeletedByPath(ctx context.Context, fullPath string) error
+}
+
+// DownloadDeleteLinkage mirrors V2 DownloadChain.download_file_deleted
+// (app/chain/download.py:1808-1829) and history delete_transfer_history
+// (app/api/endpoints/history.py:221-257) + StorageChain.delete_media_file.
+type DownloadDeleteLinkage struct {
+	client     DownloadTransferClient
+	store      DownloadDeleteLinkageStore
+	bus        *events.Bus
+	torrentTag string
+	tmpExts    []string
+
+	mu            sync.Mutex
+	deletedEvents []map[string]any
+}
+
+// NewDownloadDeleteLinkage builds a V2-parity delete linkage coordinator.
+func NewDownloadDeleteLinkage(
+	client DownloadTransferClient,
+	store DownloadDeleteLinkageStore,
+	bus *events.Bus,
+	torrentTag string,
+) (*DownloadDeleteLinkage, error) {
+	if client == nil || store == nil {
+		return nil, errors.New("删除联动处理器依赖不完整")
+	}
+	tag := strings.TrimSpace(torrentTag)
+	if tag == "" {
+		tag = DefaultTorrentTag
+	}
+	return &DownloadDeleteLinkage{
+		client:     client,
+		store:      store,
+		bus:        bus,
+		torrentTag: tag,
+		tmpExts:    []string{".!qB", ".part", ".mp"},
+	}, nil
+}
+
+// RegisterEventHandlers wires events.TypeDownloadFileDeleted onto the event bus
+// matching V2 @eventmanager.register(EventType.DownloadFileDeleted).
+func (l *DownloadDeleteLinkage) RegisterEventHandlers() {
+	if l == nil || l.bus == nil {
+		return
+	}
+	l.bus.Subscribe("download-delete-linkage", func(ctx context.Context, ev events.Event) {
+		if ev.Type != events.TypeDownloadFileDeleted {
+			return
+		}
+		l.HandleDownloadFileDeleted(ctx, ev)
+	})
+}
+
+// HandleDownloadFileDeleted mirrors V2 DownloadChain.download_file_deleted:
+// When a downloaded source file is deleted, query the downloader for the torrent
+// by hash (respecting TORRENT_TAG); if present, remove the torrent WITHOUT
+// deleting files (deleteFiles=false) so sibling files remain intact, and publish
+// events.TypeDownloadDeleted.
+func (l *DownloadDeleteLinkage) HandleDownloadFileDeleted(ctx context.Context, ev events.Event) {
+	if l == nil || l.client == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	hashStr, _ := ev.Payload["hash"].(string)
+	hashStr = strings.ToLower(strings.TrimSpace(hashStr))
+	if hashStr == "" {
+		return
+	}
+	torrent, found, err := l.client.GetTorrent(ctx, hashStr, l.torrentTag)
+	if err != nil || !found {
+		return
+	}
+	if err := l.client.RemoveTorrent(ctx, hashStr, false); err != nil {
+		return
+	}
+	payload := map[string]any{
+		"hash":     hashStr,
+		"torrents": []DownloadTransferTorrent{torrent},
+	}
+	l.mu.Lock()
+	l.deletedEvents = append(l.deletedEvents, payload)
+	l.mu.Unlock()
+	if l.bus != nil {
+		l.bus.Publish(events.Event{
+			Type:     events.TypeDownloadDeleted,
+			Username: ev.Username,
+			Payload:  payload,
+		})
+	}
+}
+
+// DownloadDeletedEvents returns a snapshot of download.deleted payloads emitted.
+func (l *DownloadDeleteLinkage) DownloadDeletedEvents() []map[string]any {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	cp := make([]map[string]any, len(l.deletedEvents))
+	copy(cp, l.deletedEvents)
+	return cp
+}
+
+// DeleteTransferHistory mirrors V2 DELETE /api/v1/history/transfer?deletesrc=&deletedest=.
+func (l *DownloadDeleteLinkage) DeleteTransferHistory(
+	ctx context.Context,
+	historyID int64,
+	deleteSrc bool,
+	deleteDest bool,
+) (bool, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if l == nil || l.store == nil {
+		return false, "存储不可用", errors.New("delete linkage store unavailable")
+	}
+	hist, found, err := l.store.GetTransferHistoryByID(ctx, historyID)
+	if err != nil {
+		return false, err.Error(), err
+	}
+	if !found {
+		return false, "记录不存在", nil
+	}
+
+	dirs, _ := l.store.ListDirectories(ctx)
+
+	if deleteDest && strings.TrimSpace(hist.Dest) != "" {
+		_ = l.DeleteMediaFile(hist.Dest, dirs)
+	}
+
+	if deleteSrc && strings.TrimSpace(hist.Src) != "" {
+		if !l.DeleteMediaFile(hist.Src, dirs) {
+			return false, hist.Src + " 删除失败", nil
+		}
+		posixSrc := filepath.ToSlash(filepath.Clean(filepath.FromSlash(hist.Src)))
+		if err := l.store.MarkDownloadFileDeletedByPath(ctx, posixSrc); err != nil {
+			return false, err.Error(), err
+		}
+		ev := events.Event{
+			Type: events.TypeDownloadFileDeleted,
+			Payload: map[string]any{
+				"src":  hist.Src,
+				"hash": hist.DownloadHash,
+			},
+		}
+		if l.bus != nil {
+			l.bus.Publish(ev)
+		} else {
+			l.HandleDownloadFileDeleted(ctx, ev)
+		}
+	}
+
+	if err := l.store.DeleteTransferHistoryByID(ctx, historyID); err != nil {
+		return false, err.Error(), err
+	}
+	return true, "", nil
+}
+
+// RemoveDownloadingTask mirrors V2 DownloadChain.remove_downloading (delete_file=True).
+func (l *DownloadDeleteLinkage) RemoveDownloadingTask(ctx context.Context, hash string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if l == nil || l.client == nil {
+		return errors.New("下载器不可用")
+	}
+	return l.client.RemoveTorrent(ctx, hash, true)
+}
+
+// DeleteMediaFile mirrors V2 StorageChain.delete_media_file (app/chain/storage.py:171-234):
+//  1. Rejects shallow root/first-level paths (<= 2 path parts);
+//  2. Removes the target file (or Blu-ray folder);
+//  3. Walks parent directories upward, deleting empty directories that contain
+//     NO remaining media/subtitle/audio/tmp files, stopping before configured
+//     download_path / library_path roots (or stopping when a sibling file exists).
+func (l *DownloadDeleteLinkage) DeleteMediaFile(rawPath string, dirs []downloadconfig.Directory) bool {
+	cleaned := filepath.Clean(filepath.FromSlash(strings.TrimSpace(rawPath)))
+	if cleaned == "" || cleaned == "." || pathPartsCount(cleaned) <= 2 {
+		return false
+	}
+
+	info, err := os.Stat(cleaned)
+	if err != nil {
+		return false
+	}
+	if info.IsDir() {
+		if organization.IsBluRayDir(cleaned) {
+			if err := os.RemoveAll(cleaned); err != nil {
+				return false
+			}
+		}
+	} else {
+		if err := os.Remove(cleaned); err != nil {
+			return false
+		}
+	}
+
+	// Determine the deepest associated configured download/library root.
+	var associatedRoot string
+	associatedParts := -1
+	for _, d := range dirs {
+		for _, candidate := range []string{derefDirStr(d.DownloadPath), derefDirStr(d.LibraryPath)} {
+			candidate = strings.TrimSpace(candidate)
+			if candidate == "" {
+				continue
+			}
+			rootClean := filepath.Clean(filepath.FromSlash(candidate))
+			if isLocalSubPath(rootClean, cleaned) {
+				parts := pathPartsCount(rootClean)
+				if parts > associatedParts {
+					associatedRoot = rootClean
+					associatedParts = parts
+				}
+			}
+		}
+	}
+
+	dirPath := cleaned
+	if !info.IsDir() {
+		dirPath = filepath.Dir(cleaned)
+	}
+
+	for dirPath != "" && pathPartsCount(dirPath) > 2 {
+		if associatedRoot != "" && isLocalSubPath(dirPath, associatedRoot) {
+			// dirPath is the configured root itself or an ancestor of it: stop.
+			break
+		}
+		if associatedRoot == "" {
+			entries, readErr := os.ReadDir(dirPath)
+			if readErr != nil || len(entries) > 0 {
+				break
+			}
+		}
+		if l.dirHasAnyMediaFiles(dirPath) {
+			break
+		}
+		if err := os.RemoveAll(dirPath); err != nil {
+			return false
+		}
+		parent := filepath.Dir(dirPath)
+		if parent == dirPath {
+			break
+		}
+		dirPath = parent
+	}
+	return true
+}
+
+func (l *DownloadDeleteLinkage) dirHasAnyMediaFiles(dirPath string) bool {
+	found := false
+	_ = filepath.WalkDir(dirPath, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if isAllowedTransferExt(p) {
+			found = true
+			return filepath.SkipAll
+		}
+		ext := strings.ToLower(path.Ext(strings.ReplaceAll(p, `\`, "/")))
+		for _, tmp := range l.tmpExts {
+			if strings.EqualFold(ext, tmp) {
+				found = true
+				return filepath.SkipAll
+			}
+		}
+		return nil
+	})
+	return found
+}
+
+func pathPartsCount(p string) int {
+	posix := filepath.ToSlash(filepath.Clean(p))
+	trimmed := strings.Trim(posix, "/")
+	if trimmed == "" {
+		return 0
+	}
+	parts := strings.Split(trimmed, "/")
+	// On POSIX absolute paths ("/a/b"), Path("/a/b").parts has 3 elements: ('/', 'a', 'b').
+	// On Windows ("C:/a/b"), Path("C:/a/b").parts has 3 elements: ('C:/', 'a', 'b').
+	if strings.HasPrefix(posix, "/") {
+		return len(parts) + 1
+	}
+	return len(parts)
+}
