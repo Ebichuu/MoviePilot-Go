@@ -106,6 +106,21 @@ func TestMediaSearchGuardsAndPagination(t *testing.T) {
 	if len(items) != 1 || items[0]["title"] != "电影3" || items[0]["type"] != "电影" {
 		t.Fatalf("分页结果 = %#v", items)
 	}
+	// GET /media/search 对应 V2 response_model=List[dict]，必须完整返回 MediaInfo.to_dict() 的 68 个键。
+	if len(items[0]) != 68 {
+		t.Fatalf("media search item keys = %d, want 68", len(items[0]))
+	}
+	for _, extraKey := range []string{
+		"anilist_info", "bangumi_info", "content_rating", "douban_info",
+		"hk_title", "logo_path", "season_years", "sg_title", "tmdb_info", "tw_title",
+	} {
+		if _, ok := items[0][extraKey]; !ok {
+			t.Fatalf("media search item 缺少 V2 to_dict 字段 %q", extraKey)
+		}
+	}
+	if sy, ok := items[0]["season_years"].(map[string]any); !ok || len(sy) != 0 {
+		t.Fatalf("media search movie season_years = %#v, want {}", items[0]["season_years"])
+	}
 	if len(provider.searches) != 1 || provider.searches[0] != "xx" {
 		t.Fatalf("搜索关键词 = %v", provider.searches)
 	}
@@ -258,5 +273,61 @@ func TestEmptyMediaInfoShape(t *testing.T) {
 	}
 	if info["title"] != nil || info["year"] != nil || info["type"] != nil {
 		t.Fatalf("空值字段 = %#v", info)
+	}
+}
+
+func TestMediaSearchCollectionReturnsAll68V2Fields(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/3/search/collection" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"page": 1,
+			"results": []map[string]any{{
+				"id":                726871,
+				"name":              "沙丘系列",
+				"original_name":     "Dune Collection",
+				"original_language": "en",
+				"overview":          "沙丘科幻系列",
+				"poster_path":       "/dune_col.jpg",
+				"backdrop_path":     "/dune_col_bg.jpg",
+			}},
+		})
+	}))
+	t.Cleanup(server.Close)
+
+	deps, _ := tmdbDeps(t, server.URL)
+	recorder := httptest.NewRecorder()
+	deps.mediaSearch(recorder, httptest.NewRequest(http.MethodGet, "/media/search?title=Dune&type=collection&source=themoviedb", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", recorder.Code, recorder.Body.String())
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &items); err != nil {
+		t.Fatalf("unmarshal collection search: %v; body=%s", err, recorder.Body.String())
+	}
+	if len(items) != 1 {
+		t.Fatalf("len(items) = %d, want 1", len(items))
+	}
+	item := items[0]
+	if len(item) != 68 {
+		t.Fatalf("collection search item keys = %d, want 68", len(item))
+	}
+	for _, k := range []string{
+		"anilist_info", "bangumi_info", "content_rating", "douban_info",
+		"hk_title", "logo_path", "season_years", "sg_title", "tmdb_info", "tw_title",
+	} {
+		val, exists := item[k]
+		if !exists {
+			t.Fatalf("collection search item 缺少字段 %q", k)
+		}
+		if k == "season_years" {
+			if sy, ok := val.(map[string]any); !ok || len(sy) != 0 {
+				t.Fatalf("collection season_years = %#v, want {}", val)
+			}
+		} else if val != nil {
+			t.Fatalf("collection %s = %#v, want nil", k, val)
+		}
 	}
 }

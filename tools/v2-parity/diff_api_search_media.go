@@ -1962,8 +1962,15 @@ func searchMediaDiffCheckContextItem(v2Raw, goRaw any, expectMediaInfo bool) []s
 		goMI, _ := goCtx["media_info"].(map[string]any)
 		if v2MI == nil || goMI == nil {
 			diffs = append(diffs, fmt.Sprintf("media_info expected non-nil: V2=%T Go=%T", v2Ctx["media_info"], goCtx["media_info"]))
-		} else if fmt.Sprint(v2MI["tmdb_id"]) != fmt.Sprint(goMI["tmdb_id"]) {
-			diffs = append(diffs, fmt.Sprintf("media_info.tmdb_id: V2=%v vs Go=%v", v2MI["tmdb_id"], goMI["tmdb_id"]))
+		} else {
+			for _, k := range []string{"tmdb_info", "douban_info", "bangumi_info", "anilist_info", "season_years", "content_rating", "logo_path", "hk_title", "tw_title", "sg_title"} {
+				if _, ok := goMI[k]; !ok {
+					diffs = append(diffs, fmt.Sprintf("media_info missing key %q in Go", k))
+				}
+			}
+			if fmt.Sprint(v2MI["tmdb_id"]) != fmt.Sprint(goMI["tmdb_id"]) {
+				diffs = append(diffs, fmt.Sprintf("media_info.tmdb_id: V2=%v vs Go=%v", v2MI["tmdb_id"], goMI["tmdb_id"]))
+			}
 		}
 	}
 	return diffs
@@ -2106,7 +2113,7 @@ func searchMediaDiffCompareMedia(id string, v2Res, goRes APIProbeResponse) (bool
 		return compareErrorEnvelope(v2Res, goRes)
 
 	case "media:search_media", "media:search_collection":
-		return searchMediaDiffCompareMediaInfoList(v2Res, goRes, true)
+		return searchMediaDiffCompareMediaInfoList(v2Res, goRes)
 
 	case "media:search_person":
 		return searchMediaDiffCompareMediaPersonList(v2Res, goRes)
@@ -2146,7 +2153,7 @@ func searchMediaDiffCompareMedia(id string, v2Res, goRes APIProbeResponse) (bool
 		"tmdb:collection_p1", "tmdb:collection_p2", "tmdb:person_credits",
 		"douban:recommend_movie", "douban:person_credits",
 		"bangumi:recommend", "bangumi:person_credits":
-		return searchMediaDiffCompareMediaInfoList(v2Res, goRes, false)
+		return searchMediaDiffCompareMediaInfoList(v2Res, goRes)
 
 	case "tmdb:credits_movie", "tmdb:credits_tv", "douban:credits_movie", "bangumi:credits":
 		return searchMediaDiffCompareMediaPersonList(v2Res, goRes)
@@ -2216,7 +2223,7 @@ func searchMediaDiffCompareRecognizeHit(v2Res, goRes APIProbeResponse, isFile bo
 	if v2MI == nil || goMI == nil {
 		diffs = append(diffs, fmt.Sprintf("media_info: V2=%T vs Go=%T", v2Map["media_info"], goMap["media_info"]))
 	} else {
-		diffs = append(diffs, searchMediaDiffCompareMediaInfoMaps(v2MI, goMI, false, false)...)
+		diffs = append(diffs, searchMediaDiffCompareMediaInfoMaps(v2MI, goMI, false)...)
 	}
 	if len(diffs) == 0 {
 		return true, fmt.Sprintf("status=%d recognize context + media_info matched (title=%v tmdb_id=%v)", goRes.StatusCode, goMI["title"], goMI["tmdb_id"])
@@ -2224,28 +2231,12 @@ func searchMediaDiffCompareRecognizeHit(v2Res, goRes APIProbeResponse, isFile bo
 	return false, fmt.Sprintf("%s | V2=%s vs Go=%s", strings.Join(diffs, "; "), truncBody(v2Res.BodyText), truncBody(goRes.BodyText))
 }
 
-func searchMediaDiffCompareMediaInfoMaps(v2MI, goMI map[string]any, expectEmpty bool, allowV2RawDictExtras bool) []string {
+func searchMediaDiffCompareMediaInfoMaps(v2MI, goMI map[string]any, expectEmpty bool) []string {
 	var diffs []string
-	// Verify all 58 canonical V2 schemas.MediaInfo keys exist in Go response!
-	// Note: V2 `GET /media/search` declares `response_model=List[dict]` so FastAPI
-	// does not strip 10 internal helper attributes from MediaInfo.to_dict()
-	// (tmdb_info, douban_info, bangumi_info, anilist_info, hk/tw/sg_title, logo_path, season_years, content_rating).
+	// Strictly compare ALL MediaInfo keys returned by V2 and Go with ZERO skipped keys:
+	// 58 keys for schemas.MediaInfo endpoints and 68 keys for raw MediaInfo.to_dict() endpoints.
 	v2Keys := sortedMapKeys(v2MI)
 	goKeys := sortedMapKeys(goMI)
-	if allowV2RawDictExtras {
-		internalExtras := map[string]bool{
-			"anilist_info": true, "bangumi_info": true, "content_rating": true,
-			"douban_info": true, "hk_title": true, "logo_path": true,
-			"season_years": true, "sg_title": true, "tmdb_info": true, "tw_title": true,
-		}
-		var filteredV2 []string
-		for _, k := range v2Keys {
-			if !internalExtras[k] {
-				filteredV2 = append(filteredV2, k)
-			}
-		}
-		v2Keys = filteredV2
-	}
 	if !reflect.DeepEqual(v2Keys, goKeys) {
 		diffs = append(diffs, fmt.Sprintf("media_info keys mismatch: missing_in_go=%v extra_in_go=%v",
 			searchMediaDiffKeyDiff(v2Keys, goKeys), searchMediaDiffKeyDiff(goKeys, v2Keys)))
@@ -2295,6 +2286,25 @@ func searchMediaDiffCompareMediaInfoMaps(v2MI, goMI map[string]any, expectEmpty 
 	if _, ok := goMI["seasons"].(map[string]any); !ok {
 		diffs = append(diffs, fmt.Sprintf("seasons in Go is %T (want JSON object)", goMI["seasons"]))
 	}
+	// When V2 returns raw MediaInfo.to_dict() (68 keys), verify the 10 extra fields' shapes/values.
+	if v2SY, hasSY := v2MI["season_years"]; hasSY {
+		goSY, ok := goMI["season_years"].(map[string]any)
+		if !ok {
+			diffs = append(diffs, fmt.Sprintf("season_years in Go is %T (want JSON object)", goMI["season_years"]))
+		} else if !reflect.DeepEqual(v2SY, goSY) {
+			diffs = append(diffs, fmt.Sprintf("season_years: V2=%#v vs Go=%#v", v2SY, goSY))
+		}
+		for _, rawKey := range []string{"tmdb_info", "douban_info", "bangumi_info", "anilist_info"} {
+			if !reflect.DeepEqual(v2MI[rawKey], goMI[rawKey]) {
+				diffs = append(diffs, fmt.Sprintf("%s: V2=%#v vs Go=%#v", rawKey, v2MI[rawKey], goMI[rawKey]))
+			}
+		}
+		for _, optKey := range []string{"hk_title", "tw_title", "sg_title", "logo_path", "content_rating"} {
+			if !reflect.DeepEqual(v2MI[optKey], goMI[optKey]) {
+				diffs = append(diffs, fmt.Sprintf("%s: V2=%#v vs Go=%#v", optKey, v2MI[optKey], goMI[optKey]))
+			}
+		}
+	}
 	return diffs
 }
 
@@ -2307,14 +2317,14 @@ func searchMediaDiffCompareMediaInfoObject(v2Res, goRes APIProbeResponse, expect
 	if !v2OK || !goOK {
 		return false, fmt.Sprintf("json_object: V2=%T vs Go=%T | V2=%s vs Go=%s", v2Res.JSON, goRes.JSON, truncBody(v2Res.BodyText), truncBody(goRes.BodyText))
 	}
-	diffs := searchMediaDiffCompareMediaInfoMaps(v2MI, goMI, expectEmpty, false)
+	diffs := searchMediaDiffCompareMediaInfoMaps(v2MI, goMI, expectEmpty)
 	if len(diffs) == 0 {
 		return true, fmt.Sprintf("status=%d MediaInfo (%d keys) matched (source=%v title=%v)", goRes.StatusCode, len(goMI), goMI["source"], goMI["title"])
 	}
 	return false, fmt.Sprintf("%s | V2=%s vs Go=%s", strings.Join(diffs, "; "), truncBody(v2Res.BodyText), truncBody(goRes.BodyText))
 }
 
-func searchMediaDiffCompareMediaInfoList(v2Res, goRes APIProbeResponse, allowV2RawDictExtras bool) (bool, string) {
+func searchMediaDiffCompareMediaInfoList(v2Res, goRes APIProbeResponse) (bool, string) {
 	if v2Res.StatusCode != goRes.StatusCode {
 		return false, fmt.Sprintf("status: V2=%d vs Go=%d", v2Res.StatusCode, goRes.StatusCode)
 	}
@@ -2337,12 +2347,16 @@ func searchMediaDiffCompareMediaInfoList(v2Res, goRes APIProbeResponse, allowV2R
 			diffs = append(diffs, fmt.Sprintf("[%d] object: V2=%T Go=%T", i, v2Arr[i], goArr[i]))
 			continue
 		}
-		for _, d := range searchMediaDiffCompareMediaInfoMaps(v2M, goM, false, allowV2RawDictExtras) {
+		for _, d := range searchMediaDiffCompareMediaInfoMaps(v2M, goM, false) {
 			diffs = append(diffs, fmt.Sprintf("[%d].%s", i, d))
 		}
 	}
 	if len(diffs) == 0 {
-		return true, fmt.Sprintf("status=%d len=%d MediaInfo list matched", goRes.StatusCode, len(goArr))
+		firstKeys := 0
+		if m, ok := goArr[0].(map[string]any); ok {
+			firstKeys = len(m)
+		}
+		return true, fmt.Sprintf("status=%d len=%d MediaInfo (%d keys) list matched", goRes.StatusCode, len(goArr), firstKeys)
 	}
 	return false, fmt.Sprintf("%s | V2=%s vs Go=%s", strings.Join(diffs, "; "), truncBody(v2Res.BodyText), truncBody(goRes.BodyText))
 }

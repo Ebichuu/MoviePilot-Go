@@ -68,7 +68,7 @@ func (d Dependencies) mediaSearch(w http.ResponseWriter, r *http.Request) {
 			if backdrop != "" && !strings.HasPrefix(backdrop, "http://") && !strings.HasPrefix(backdrop, "https://") {
 				backdrop = "https://image.tmdb.org/t/p/original" + backdrop
 			}
-			info := v2MediaInfoDefaults()
+			info := v2MediaInfoToDictDefaults()
 			info["source"] = "themoviedb"
 			info["type"] = "系列"
 			info["title"] = name
@@ -83,6 +83,21 @@ func (d Dependencies) mediaSearch(w http.ResponseWriter, r *http.Request) {
 			info["collection_id"] = id
 			info["mediaid_prefix"] = "themoviedb"
 			info["media_id"] = strconv.Itoa(id)
+			if v, _ := obj["hk_title"].(string); strings.TrimSpace(v) != "" {
+				info["hk_title"] = strings.TrimSpace(v)
+			}
+			if v, _ := obj["tw_title"].(string); strings.TrimSpace(v) != "" {
+				info["tw_title"] = strings.TrimSpace(v)
+			}
+			if v, _ := obj["sg_title"].(string); strings.TrimSpace(v) != "" {
+				info["sg_title"] = strings.TrimSpace(v)
+			}
+			if v, _ := obj["logo_path"].(string); strings.TrimSpace(v) != "" {
+				info["logo_path"] = strings.TrimSpace(v)
+			}
+			if v, _ := obj["content_rating"].(string); strings.TrimSpace(v) != "" {
+				info["content_rating"] = strings.TrimSpace(v)
+			}
 			all = append(all, info)
 		}
 		writeJSON(w, http.StatusOK, paginateMaps(all, page, count))
@@ -144,7 +159,7 @@ func (d Dependencies) mediaSearch(w http.ResponseWriter, r *http.Request) {
 		start := (page - 1) * count
 		items := make([]map[string]any, 0, count)
 		for index := start; index < len(result.Matches) && len(items) < count; index++ {
-			items = append(items, v2MediaInfo(result.Matches[index].Media, 0))
+			items = append(items, v2MediaInfoToDict(result.Matches[index].Media, 0))
 		}
 		writeJSON(w, http.StatusOK, items)
 		return

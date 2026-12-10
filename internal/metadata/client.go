@@ -56,6 +56,12 @@ type Media struct {
 	// number_of_seasons / number_of_episodes。
 	NumberOfSeasons  int `json:"number_of_seasons,omitempty"`
 	NumberOfEpisodes int `json:"number_of_episodes,omitempty"`
+	// V2 MediaInfo.to_dict() 扩展属性（schemas.MediaInfo 之外的 5 个标量字段）。
+	HKTitle       string `json:"hk_title,omitempty"`
+	TWTitle       string `json:"tw_title,omitempty"`
+	SGTitle       string `json:"sg_title,omitempty"`
+	LogoPath      string `json:"logo_path,omitempty"`
+	ContentRating string `json:"content_rating,omitempty"`
 }
 
 // MediaPerson 是演职员条目，字段对齐 V2 `schemas.MediaPerson`：
@@ -275,6 +281,11 @@ func (c *TMDB) Search(ctx context.Context, keyword string) ([]Media, error) {
 			VoteAverage      float64  `json:"vote_average"`
 			GenreIDs         []int    `json:"genre_ids"`
 			OriginCountries  []string `json:"origin_country"`
+			HKTitle          string   `json:"hk_title"`
+			TWTitle          string   `json:"tw_title"`
+			SGTitle          string   `json:"sg_title"`
+			LogoPath         string   `json:"logo_path"`
+			ContentRating    string   `json:"content_rating"`
 		} `json:"results"`
 	}
 	query := url.Values{"query": {keyword}, "language": {"zh-CN"}}
@@ -297,6 +308,8 @@ func (c *TMDB) Search(ctx context.Context, keyword string) ([]Media, error) {
 			PosterURL: tmdbPoster(item.PosterPath), BackdropURL: tmdbBackdrop(item.BackdropPath),
 			VoteAverage: item.VoteAverage,
 			GenreIDs:    append([]int(nil), item.GenreIDs...), OriginCountries: append([]string(nil), item.OriginCountries...),
+			HKTitle: item.HKTitle, TWTitle: item.TWTitle, SGTitle: item.SGTitle,
+			LogoPath: item.LogoPath, ContentRating: item.ContentRating,
 		})
 	}
 	return result, nil
@@ -331,6 +344,11 @@ func (c *TMDB) Detail(ctx context.Context, id string) (Media, error) {
 		NumberOfSeasons  int          `json:"number_of_seasons"`
 		NumberOfEpisodes int          `json:"number_of_episodes"`
 		Seasons          []SeasonInfo `json:"seasons"`
+		HKTitle          string       `json:"hk_title"`
+		TWTitle          string       `json:"tw_title"`
+		SGTitle          string       `json:"sg_title"`
+		LogoPath         string       `json:"logo_path"`
+		ContentRating    string       `json:"content_rating"`
 		Genres           []struct {
 			ID   int    `json:"id"`
 			Name string `json:"name"`
@@ -417,6 +435,8 @@ func (c *TMDB) Detail(ctx context.Context, id string) (Media, error) {
 		ProductionCountries: productionCountries,
 		// 富字段：详情页的「片长 / 类型 / 演员 / 导演」区块都读它们。
 		ReleaseDate: date, Runtime: response.Runtime,
+		HKTitle: response.HKTitle, TWTitle: response.TWTitle, SGTitle: response.SGTitle,
+		LogoPath: response.LogoPath, ContentRating: response.ContentRating,
 		EpisodeRunTime: append([]int(nil), response.EpisodeRunTime...),
 		VoteCount:      response.VoteCount, Popularity: response.Popularity,
 		Genres: genres, Actors: actors, Directors: directors,

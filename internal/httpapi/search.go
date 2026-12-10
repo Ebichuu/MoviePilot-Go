@@ -127,7 +127,7 @@ func (d Dependencies) resolveSearchMediaTarget(r *http.Request) (string, *search
 				if year == "" && item.Year > 0 {
 					year = strconv.Itoa(item.Year)
 				}
-				info := v2MediaInfo(item, season)
+				info := v2MediaInfoToDict(item, season)
 				if imdbID != "" {
 					info["imdb_id"] = imdbID
 				}
@@ -151,7 +151,7 @@ func (d Dependencies) resolveSearchMediaTarget(r *http.Request) (string, *search
 		keyword = mediaKey
 	}
 	if target == nil && strings.TrimSpace(query.Get("title")) != "" {
-		info := v2MediaInfoDefaults()
+		info := v2MediaInfoToDictDefaults()
 		info["title"] = keyword
 		if year != "" {
 			info["year"] = year

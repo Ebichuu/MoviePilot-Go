@@ -121,7 +121,7 @@ func (d Dependencies) systemRuleTest(w http.ResponseWriter, r *http.Request) {
 	mediaRecognized := false
 	if d.Metadata != nil {
 		if item, found, err := d.identifyMedia(r.Context(), parsed, "", title); err == nil && found {
-			info := v2MediaInfo(item, parsed.BeginSeason)
+			info := v2MediaInfoToDict(item, parsed.BeginSeason)
 			mType, _ := info["type"].(string)
 			cat := metadata.V2Category(mType, item)
 			if cat != "" {

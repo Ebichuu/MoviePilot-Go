@@ -406,6 +406,87 @@ func v2MediaInfo(item metadata.Media, season int) map[string]any {
 	return info
 }
 
+// v2MediaInfoToDictDefaults 返回 V2 `app/core/context.py:MediaInfo.to_dict()` 的完整 68 键默认映射：
+// 58 个 `schemas.MediaInfo` 字段 + 10 个内部/扩展字段（`hk_title`、`tw_title`、`sg_title`、
+// `logo_path`、`season_years`、`tmdb_info`、`douban_info`、`bangumi_info`、`anilist_info`、`content_rating`）。
+// 用于 V2 声明 `response_model=List[dict]` 或直接将 `MediaInfo.to_dict()` 放入 `Response.data` 的接口
+// （如 `GET /media/search`、`GET /system/ruletest`、`GET /search/media/{mediaid}`），这些接口不经
+// FastAPI `schemas.MediaInfo` 裁剪，会原样输出全部 68 个键。
+// 与 V2 `MediaInfo.to_dict()` 保持一致：4 个 `*_info` 字段在序列化时固定为 null，`season_years` 为 `{}`。
+func v2MediaInfoToDictDefaults() map[string]any {
+	info := v2MediaInfoDefaults()
+	info["hk_title"] = nil
+	info["tw_title"] = nil
+	info["sg_title"] = nil
+	info["logo_path"] = nil
+	info["season_years"] = map[string]any{}
+	info["tmdb_info"] = nil
+	info["douban_info"] = nil
+	info["bangumi_info"] = nil
+	info["anilist_info"] = nil
+	info["content_rating"] = nil
+	return info
+}
+
+// v2MediaInfoToDict 将统一媒体模型投影为 V2 `MediaInfo.to_dict()` 的完整 68 键 JSON 映射。
+func v2MediaInfoToDict(item metadata.Media, season int) map[string]any {
+	info := v2MediaInfo(item, season)
+	info["hk_title"] = optionalText(strings.TrimSpace(item.HKTitle))
+	info["tw_title"] = optionalText(strings.TrimSpace(item.TWTitle))
+	info["sg_title"] = optionalText(strings.TrimSpace(item.SGTitle))
+	info["logo_path"] = optionalText(strings.TrimSpace(item.LogoPath))
+	info["season_years"] = v2MediaSeasonYears(item, season)
+	info["tmdb_info"] = nil
+	info["douban_info"] = nil
+	info["bangumi_info"] = nil
+	info["anilist_info"] = nil
+	info["content_rating"] = optionalText(strings.TrimSpace(item.ContentRating))
+	return info
+}
+
+// v2MediaSeasonYears 对齐 V2 `MediaInfo.season_years` 的构建规则：
+//   - TV 存在带 `air_date` 的分季信息时，按季号取年份前 4 位；
+//   - 豆瓣 / AniList TV 无分季明细时按 V2 回退逻辑写入对应季的年份；
+//   - 电影、合集或无年份数据时返回空对象 `{}`（不为 null）。
+func v2MediaSeasonYears(item metadata.Media, requestedSeason int) map[string]any {
+	years := map[string]any{}
+	if item.Type != "tv" && item.Type != "anime" {
+		return years
+	}
+	for _, info := range item.SeasonInfo {
+		if info.SeasonNumber < 0 || info.SeasonNumber > maxMetadataSeason {
+			continue
+		}
+		airDate := strings.TrimSpace(info.AirDate)
+		if len(airDate) >= 4 {
+			years[strconv.Itoa(info.SeasonNumber)] = airDate[:4]
+		}
+	}
+	if len(years) > 0 {
+		return years
+	}
+	season := requestedSeason
+	if season <= 0 {
+		season = 1
+	}
+	if season > maxMetadataSeason {
+		return years
+	}
+	switch strings.ToLower(strings.TrimSpace(item.Source)) {
+	case "douban":
+		if item.Year > 0 {
+			years[strconv.Itoa(season)] = strconv.Itoa(item.Year)
+		} else {
+			years[strconv.Itoa(season)] = nil
+		}
+	case "anilist":
+		if item.EpisodeCount > 0 && item.Year > 0 {
+			years[strconv.Itoa(season)] = strconv.Itoa(item.Year)
+		}
+	}
+	return years
+}
+
 // v2MediaPersons 把识别层的演职员转成 V2 `schemas.MediaPerson` 的 JSON 形状。
 // 前端 PersonCard 读 source / name / character，头像优先 profile_path（TMDB）或 avatar（豆瓣）。
 func v2MediaPersons(people []metadata.MediaPerson) []any {
