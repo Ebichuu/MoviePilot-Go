@@ -54,17 +54,26 @@ type Gap struct {
 }
 
 type Report struct {
-	TotalChecks int            `json:"total_checks"`
-	Passed      int            `json:"passed"`
-	Failed      int            `json:"failed"`
-	ByDomain    map[string]int `json:"gaps_by_domain"`
-	Gaps        []Gap          `json:"gaps"`
+	TotalChecks  int                 `json:"total_checks"`
+	Passed       int                 `json:"passed"`
+	Failed       int                 `json:"failed"`
+	ByDomain     map[string]int      `json:"gaps_by_domain"`
+	Gaps         []Gap               `json:"gaps"`
+	Differential DifferentialSummary `json:"differential"`
+}
+
+type EvaluateOptions struct {
+	V2Root    string
+	V2Python  string
+	RequireV2 bool
 }
 
 func main() {
 	repoRoot := flag.String("repo", ".", "Go repository root")
 	manifestPath := flag.String("manifest", "tools/v2-parity/v2.15.6-parity-manifest.json", "Parity manifest JSON")
-	v2Root := flag.String("v2-root", "", "Optional local moviepilot_v2 checkout for manifest drift check")
+	v2Root := flag.String("v2-root", "", "Optional local moviepilot_v2 checkout for manifest drift check and live V2-vs-Go differential testing")
+	v2Python := flag.String("v2-python", "", "Optional Python 3 interpreter path for tools/v2-parity/v2_probe.py")
+	requireV2 := flag.Bool("require-v2", false, "Fail if the live Python V2 differential probe cannot execute")
 	reportOut := flag.String("report", "", "Optional output JSON report path")
 	flag.Parse()
 
@@ -73,7 +82,12 @@ func main() {
 		fmt.Fprintf(os.Stderr, "load manifest: %v\n", err)
 		os.Exit(2)
 	}
-	report, err := Evaluate(*repoRoot, manifest, *v2Root)
+	resolvedV2Root := detectV2Root(*repoRoot, *v2Root)
+	report, err := EvaluateWithOptions(*repoRoot, manifest, EvaluateOptions{
+		V2Root:    resolvedV2Root,
+		V2Python:  *v2Python,
+		RequireV2: *requireV2,
+	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "evaluate parity: %v\n", err)
 		os.Exit(2)
@@ -84,6 +98,21 @@ func main() {
 	}
 
 	fmt.Printf("V2.15.6 Parity Audit: %d/%d checks passed (%d gaps)\n", report.Passed, report.TotalChecks, report.Failed)
+	if report.Differential.Ran {
+		fmt.Printf("Live V2-vs-Go Differential (%s, Python %s): %d/%d cases passed (%d failed) [diff_transfer: %d/%d, diff_workflow: %d/%d]\n",
+			report.Differential.V2Version,
+			report.Differential.PythonVersion,
+			report.Differential.PassedCases,
+			report.Differential.TotalCases,
+			report.Differential.FailedCases,
+			report.Differential.TransferPass,
+			report.Differential.TransferTotal,
+			report.Differential.WorkflowPass,
+			report.Differential.WorkflowTotal,
+		)
+	} else {
+		fmt.Printf("Live V2-vs-Go Differential: skipped (%s)\n", report.Differential.SkippedReason)
+	}
 	domains := make([]string, 0, len(report.ByDomain))
 	for d := range report.ByDomain {
 		domains = append(domains, d)
@@ -113,6 +142,11 @@ func loadManifest(path string) (Manifest, error) {
 }
 
 func Evaluate(repoRoot string, manifest Manifest, v2Root string) (Report, error) {
+	return EvaluateWithOptions(repoRoot, manifest, EvaluateOptions{V2Root: v2Root})
+}
+
+func EvaluateWithOptions(repoRoot string, manifest Manifest, opts EvaluateOptions) (Report, error) {
+	v2Root := opts.V2Root
 	rep := Report{ByDomain: make(map[string]int)}
 	addResult := func(domain, item string, ok bool, detail string) {
 		rep.TotalChecks++
@@ -258,6 +292,13 @@ func Evaluate(repoRoot string, manifest Manifest, v2Root string) (Report, error)
 
 	// 6. Behavioral Parity Verification (executes real Go transfer, workflow, auth, CookieCloud, Servarr, and Telegram proxy flows)
 	evaluateBehavioralParity(allProdSrc, addResult)
+
+	// 7. Two-Sided Differential Parity Verification (runs identical fixtures against real Python V2 and Go)
+	diffSummary, diffErr := evaluateDifferentialParity(repoRoot, v2Root, opts.V2Python, opts.RequireV2, addResult)
+	rep.Differential = diffSummary
+	if diffErr != nil {
+		return rep, diffErr
+	}
 
 	return rep, nil
 }
