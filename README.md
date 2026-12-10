@@ -69,7 +69,7 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
 
 > **对齐判定规则**：只有经过上游 Python V2（`v2.15.6`）与 Go 后端**双边实测**且 **100% 一致**的模块才标记为 `ALIGNED`（已对齐）；静态清单检查与 Go 单侧行为测试仅作为覆盖清单，统一标记为 `UNVERIFIED_INVENTORY`，**不计入已对齐**。
 
-当前实测汇总（`go run ./tools/v2-parity -v2-root <moviepilot_v2> -require-v2`）：**13/13** 个双边实测域全部 `ALIGNED`（**723/723** 用例一致，0 偏差）；另有 16 个静态/Go 单侧检查域（273/273）保持 `UNVERIFIED_INVENTORY`。
+当前实测汇总（`go run ./tools/v2-parity -v2-root <moviepilot_v2> -require-v2`）：**21/21** 个双边实测域全部 `ALIGNED`（**1,018/1,018** 用例一致，0 偏差）；另有 16 个静态/Go 单侧检查域（273/273）保持 `UNVERIFIED_INVENTORY`。
 
 | 域 / 模块 | 分级 | 状态 | 双边实测用例 | 覆盖范围 |
 | --- | --- | --- | --- | --- |
@@ -86,9 +86,16 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
 | `api_system_write` | Priority-1 | `ALIGNED` | `29/29` | `/system/env` 持久化、系统设置写入、定时任务触发与重启/升级接口 |
 | `api_site_write` | Priority-1 | `ALIGNED` | `22/22` | 站点增删改、优先级/开关更新、CookieCloud 同步与索引器配置写入 |
 | `api_users_mfa` | Priority-1 | `ALIGNED` | `79/79` | 登录令牌、票据兑换、用户 CRUD/头像/权限、TOTP MFA 与 Passkey/WebAuthn（25 个接口 + 落库状态） |
-| 订阅/工作流写操作、媒体/探索/刮削、媒体库/仪表板 | Priority-2 | `UNVERIFIED_INVENTORY` | 待双边对比 | `/subscribe/*` 写操作与 Seerr、`/workflow/*` 写操作、`/media/*`、`/discover/*`、`/recommend/*`、`/mediaserver/*`、`/dashboard/*` |
-| 通知/字幕/插件/Webhook/杂项接口 | Priority-3 | `UNVERIFIED_INVENTORY` | 待双边对比 | `/message/*`、`/subtitle/*`、`/plugin/*`、`/webhook/*` 及其他长尾只读接口 |
-| 后台周期任务与异步工作流闭环 | Background | `UNVERIFIED_INVENTORY` | 待双边对比 | RSS 轮询、自动订阅搜索与洗版、目录监控、下载对账、站点签到与媒体库同步等后台任务 |
+| `api_subscribe` | Priority-2 | `ALIGNED` | `68/68` | 订阅 CRUD、状态/复位、历史、用户/媒体订阅、热门/分享/关注/复用、Seerr 与权限校验 |
+| `api_workflow` | Priority-2 | `ALIGNED` | `42/42` | 工作流 CRUD、启用/暂停/重置、DAG 执行、事件/动作元数据、分享/复用与权限校验 |
+| `api_search` | Priority-2 | `ALIGNED` | `18/18` | 标题/媒体/TMDB/豆瓣搜索、最近搜索结果缓存与站点过滤查询 |
+| `api_media` | Priority-2 | `ALIGNED` | `52/52` | 媒体识别、详情/季集/演职员、本地刮削、TMDB/豆瓣/Bangumi 与字幕查询接口 |
+| `api_message_webhook` | Priority-2 | `ALIGNED` | `32/32` | Web/Telegram 消息收发、通知设置与历史、WebPush 订阅/410 清理及 Emby/Jellyfin/Plex Webhook |
+| `api_mediaserver` | Priority-2 | `ALIGNED` | `28/28` | 媒体服务器列表/媒体库、最近入库、继续观看、入库确认、播放链接与条目同步接口 |
+| `api_dashboard` | Priority-2 | `ALIGNED` | `24/24` | 仪表板统计、资源占用（CPU/内存/网络/存储）、下载器概况、日程进度与整理趋势（含 `2` 令牌接口） |
+| `api_site_read` | Priority-2 | `ALIGNED` | `31/31` | 站点列表/详情/图标/统计/用户数据、站点分类/资源浏览、认证与支持列表只读接口 |
+| 推荐/探索/AniList、种子、Go 原生插件与剩余系统只读接口 | Priority-3 | `UNVERIFIED_INVENTORY` | 待双边对比 | `/recommend/*`、`/discover/*`、`/anilist/*`、`/torrent/*`、Go 原生 `/plugin/*` 及剩余 `/system/*` 只读接口 |
+| 后台周期任务与异步工作流闭环 | Background | `UNVERIFIED_INVENTORY` | 待双边对比 | 5 类后台流：RSS 轮询与自动订阅搜索/洗版、目录监控、下载对账、站点签到、媒体库同步 |
 
 > **不纳入对比范围（45 个原版接口，共 357 个 V2 接口中的裁剪边界）**：AI / LLM / Agent / MCP（31 个）+ AI 辅助路由（3 个）+ Python 插件市场（6 个）+ 非 Telegram / WebPush 第三方通知渠道（5 个），其余 **312/312** 个在范围内接口均已纳入全量鉴权对比并按优先级推进功能双边实测。
 

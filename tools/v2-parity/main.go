@@ -458,6 +458,86 @@ func EvaluateWithOptions(repoRoot string, manifest Manifest, opts EvaluateOption
 					diffSummary.APIUsersMFAFail = st.Failed
 				},
 			},
+			{
+				domain:      "api_subscribe",
+				checkDomain: "diff_api_subscribe",
+				eval:        evaluateAPISubscribeDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.APISubscribeTotal = st.Total
+					diffSummary.APISubscribePass = st.Passed
+					diffSummary.APISubscribeFail = st.Failed
+				},
+			},
+			{
+				domain:      "api_workflow",
+				checkDomain: "diff_api_workflow",
+				eval:        evaluateAPIWorkflowDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.APIWorkflowTotal = st.Total
+					diffSummary.APIWorkflowPass = st.Passed
+					diffSummary.APIWorkflowFail = st.Failed
+				},
+			},
+			{
+				domain:      "api_search",
+				checkDomain: "diff_api_search",
+				eval:        evaluateAPISearchDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.APISearchTotal = st.Total
+					diffSummary.APISearchPass = st.Passed
+					diffSummary.APISearchFail = st.Failed
+				},
+			},
+			{
+				domain:      "api_media",
+				checkDomain: "diff_api_media",
+				eval:        evaluateAPIMediaDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.APIMediaTotal = st.Total
+					diffSummary.APIMediaPass = st.Passed
+					diffSummary.APIMediaFail = st.Failed
+				},
+			},
+			{
+				domain:      "api_message_webhook",
+				checkDomain: "diff_api_message_webhook",
+				eval:        evaluateAPIMessageWebhookDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.APIMessageWebhookTotal = st.Total
+					diffSummary.APIMessageWebhookPass = st.Passed
+					diffSummary.APIMessageWebhookFail = st.Failed
+				},
+			},
+			{
+				domain:      "api_mediaserver",
+				checkDomain: "diff_api_mediaserver",
+				eval:        evaluateAPIMediaServerDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.APIMediaServerTotal = st.Total
+					diffSummary.APIMediaServerPass = st.Passed
+					diffSummary.APIMediaServerFail = st.Failed
+				},
+			},
+			{
+				domain:      "api_dashboard",
+				checkDomain: "diff_api_dashboard",
+				eval:        evaluateAPIDashboardDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.APIDashboardTotal = st.Total
+					diffSummary.APIDashboardPass = st.Passed
+					diffSummary.APIDashboardFail = st.Failed
+				},
+			},
+			{
+				domain:      "api_site_read",
+				checkDomain: "diff_api_site_read",
+				eval:        evaluateAPISiteReadDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.APISiteReadTotal = st.Total
+					diffSummary.APISiteReadPass = st.Passed
+					diffSummary.APISiteReadFail = st.Failed
+				},
+			},
 		}
 
 		for _, suite := range apiSuites {

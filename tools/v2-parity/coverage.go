@@ -273,6 +273,126 @@ var registeredLiveDiffDomains = []LiveDiffDomainSpec{
 			}
 		},
 	},
+	{
+		Domain:      "api_subscribe",
+		CheckDomain: "diff_api_subscribe",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "api_subscribe",
+				CheckDomain:   "diff_api_subscribe",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.APISubscribeTotal,
+				Passed:        diff.APISubscribePass,
+				Failed:        diff.APISubscribeFail,
+			}
+		},
+	},
+	{
+		Domain:      "api_workflow",
+		CheckDomain: "diff_api_workflow",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "api_workflow",
+				CheckDomain:   "diff_api_workflow",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.APIWorkflowTotal,
+				Passed:        diff.APIWorkflowPass,
+				Failed:        diff.APIWorkflowFail,
+			}
+		},
+	},
+	{
+		Domain:      "api_search",
+		CheckDomain: "diff_api_search",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "api_search",
+				CheckDomain:   "diff_api_search",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.APISearchTotal,
+				Passed:        diff.APISearchPass,
+				Failed:        diff.APISearchFail,
+			}
+		},
+	},
+	{
+		Domain:      "api_media",
+		CheckDomain: "diff_api_media",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "api_media",
+				CheckDomain:   "diff_api_media",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.APIMediaTotal,
+				Passed:        diff.APIMediaPass,
+				Failed:        diff.APIMediaFail,
+			}
+		},
+	},
+	{
+		Domain:      "api_message_webhook",
+		CheckDomain: "diff_api_message_webhook",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "api_message_webhook",
+				CheckDomain:   "diff_api_message_webhook",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.APIMessageWebhookTotal,
+				Passed:        diff.APIMessageWebhookPass,
+				Failed:        diff.APIMessageWebhookFail,
+			}
+		},
+	},
+	{
+		Domain:      "api_mediaserver",
+		CheckDomain: "diff_api_mediaserver",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "api_mediaserver",
+				CheckDomain:   "diff_api_mediaserver",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.APIMediaServerTotal,
+				Passed:        diff.APIMediaServerPass,
+				Failed:        diff.APIMediaServerFail,
+			}
+		},
+	},
+	{
+		Domain:      "api_dashboard",
+		CheckDomain: "diff_api_dashboard",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "api_dashboard",
+				CheckDomain:   "diff_api_dashboard",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.APIDashboardTotal,
+				Passed:        diff.APIDashboardPass,
+				Failed:        diff.APIDashboardFail,
+			}
+		},
+	},
+	{
+		Domain:      "api_site_read",
+		CheckDomain: "diff_api_site_read",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "api_site_read",
+				CheckDomain:   "diff_api_site_read",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.APISiteReadTotal,
+				Passed:        diff.APISiteReadPass,
+				Failed:        diff.APISiteReadFail,
+			}
+		},
+	},
 }
 
 type domainCounter struct {
