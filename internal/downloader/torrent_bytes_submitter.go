@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -72,6 +73,7 @@ var _ TorrentBytesClient = (*QBittorrent)(nil)
 // TorrentBytesSubmitter 协调内存种子字节的幂等提交与后续对账。
 type TorrentBytesSubmitter struct {
 	client TorrentBytesClient
+	sleep  func(context.Context, time.Duration) error
 }
 
 // NewTorrentBytesSubmitter 创建种子字节提交协调器。
@@ -309,7 +311,7 @@ func (s *TorrentBytesSubmitter) AddOnce(
 	}
 	definitiveFailure := errors.Is(addErr, ErrDefinitiveAddFailure)
 
-	reconciled, found, reconcileErr := s.Reconcile(ctx, intent)
+	reconciled, found, reconcileErr := s.reconcileAfterAdd(ctx, intent, addErr == nil)
 	if reconcileErr != nil {
 		return intent, ErrReconciliationPending
 	}
@@ -346,6 +348,54 @@ func (s *TorrentBytesSubmitter) AddOnce(
 		return failed, ErrDefinitiveAddFailure
 	}
 	return intent, ErrReconciliationPending
+}
+
+// postAddReconcilePolicy 允许异步注册种子的下载器（如 qBittorrent）在 Add 成功后
+// 短暂轮询确认种子可见，对齐 V2 `qbittorrent.py:390` 的 get_torrent_id_by_tag 等待行为，
+// 避免刚提交即查不到 Hash 而把单次多集订阅搜索提前中止。
+type postAddReconcilePolicy interface {
+	PostAddReconcileDelays() []time.Duration
+}
+
+func (s *TorrentBytesSubmitter) reconcileAfterAdd(
+	ctx context.Context,
+	intent Intent,
+	addSucceeded bool,
+) (Intent, bool, error) {
+	reconciled, found, err := s.Reconcile(ctx, intent)
+	if found || err != nil || !addSucceeded {
+		return reconciled, found, err
+	}
+	policy, ok := s.client.(postAddReconcilePolicy)
+	if !ok {
+		return reconciled, false, nil
+	}
+	for _, delay := range policy.PostAddReconcileDelays() {
+		if delay > 0 {
+			if sleepErr := s.sleepWithContext(ctx, delay); sleepErr != nil {
+				return intent, false, sleepErr
+			}
+		}
+		reconciled, found, err = s.Reconcile(ctx, intent)
+		if found || err != nil {
+			return reconciled, found, err
+		}
+	}
+	return reconciled, false, nil
+}
+
+func (s *TorrentBytesSubmitter) sleepWithContext(ctx context.Context, delay time.Duration) error {
+	if s != nil && s.sleep != nil {
+		return s.sleep(ctx, delay)
+	}
+	timer := time.NewTimer(delay)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // torrentAddedResumer is the optional V2 `force_resume` capability of a

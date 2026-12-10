@@ -100,14 +100,18 @@ func mountWorkflowRoutes(router chi.Router, d Dependencies) {
 // 非 superuser 且 `permissions["manage"] != true` 时返回 HTTP 400 `{"detail":"用户权限不足"}`。
 func (d Dependencies) requireWorkflowManage(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user, ok := d.authorizedUser(r)
-		if !ok {
+		if d.userLookup() == nil {
 			// 无 Store/Users 注入的纯路由单测兜底检查 JWT claims.SuperUser。
 			if claims, hasClaims := claimsFromContext(r.Context()); hasClaims && claims.SuperUser {
 				next.ServeHTTP(w, r)
 				return
 			}
 			writeError(w, http.StatusBadRequest, "用户权限不足")
+			return
+		}
+		user, ok := d.authorizedUser(r)
+		if !ok {
+			writeError(w, http.StatusForbidden, "用户不存在")
 			return
 		}
 		if user.SuperUser {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -791,4 +792,134 @@ func mustTorrentBytesIntent(t *testing.T, username string, candidate Candidate) 
 		t.Fatalf("创建种子字节意图 fixture: %v", err)
 	}
 	return intent
+}
+
+type delayedReconcileTorrentBytesClient struct {
+	*scriptedTorrentBytesClient
+	delays []time.Duration
+}
+
+func (c *delayedReconcileTorrentBytesClient) PostAddReconcileDelays() []time.Duration {
+	return c.delays
+}
+
+func TestTorrentBytesSubmitterAddOnceRetriesPostAddReconcile(t *testing.T) {
+	t.Parallel()
+
+	candidate := Candidate{
+		Key:         "delayed-qb-candidate",
+		DownloadURL: "https://fixture.invalid/delayed.torrent",
+		SavePath:    "/downloads",
+	}
+	intent := mustTorrentBytesIntent(t, "alice", candidate)
+	submitting, err := intent.Transition(IntentSubmitting)
+	if err != nil {
+		t.Fatalf("Transition(submitting): %v", err)
+	}
+	metainfo := []byte("metainfo-delayed-qb")
+	submitting.TorrentHash = torrentBytesTestHash
+
+	base := &scriptedTorrentBytesClient{
+		// 首次加种后立即查不到（模拟 qBittorrent 异步注册），第二次查到。
+		hashResults: []bytesLookupResult{
+			{found: false},
+			{hash: torrentBytesTestHash, found: true},
+		},
+		labelResults: []bytesLookupResult{
+			{found: false},
+		},
+	}
+	client := &delayedReconcileTorrentBytesClient{
+		scriptedTorrentBytesClient: base,
+		delays:                     []time.Duration{time.Millisecond, time.Millisecond},
+	}
+
+	got, err := NewTorrentBytesSubmitter(client).AddOnce(t.Context(), submitting, candidate, metainfo)
+	if err != nil {
+		t.Fatalf("AddOnce() error = %v", err)
+	}
+	if got.State != IntentDownloading || got.TorrentHash != torrentBytesTestHash {
+		t.Fatalf("AddOnce() = (%s, %q), want (downloading, %q)", got.State, got.TorrentHash, torrentBytesTestHash)
+	}
+	if base.addCalls != 1 || base.hashCalls != 2 {
+		t.Fatalf("addCalls=%d hashCalls=%d, want 1/2", base.addCalls, base.hashCalls)
+	}
+}
+
+type elapsedAwareReconcileClient struct {
+	*scriptedTorrentBytesClient
+	delays      []time.Duration
+	visibleAt   time.Duration
+	elapsedFunc func() time.Duration
+	hash        string
+}
+
+func (c *elapsedAwareReconcileClient) PostAddReconcileDelays() []time.Duration {
+	return c.delays
+}
+
+func (c *elapsedAwareReconcileClient) FindByLabel(context.Context, string) (string, bool, error) {
+	c.labelCalls++
+	if c.elapsedFunc() >= c.visibleAt {
+		return c.hash, true, nil
+	}
+	return "", false, nil
+}
+
+func TestQBittorrentPostAddReconcileWaitsAtLeast27sAndSucceedsAt20s(t *testing.T) {
+	t.Parallel()
+
+	delays := (*QBittorrent)(nil).PostAddReconcileDelays()
+	var total time.Duration
+	for _, d := range delays {
+		total += d
+	}
+	if total < 27*time.Second {
+		t.Fatalf("QBittorrent total post-add wait = %v, want >= 27s (matching V2 9x3s)", total)
+	}
+	if len(delays) == 0 || delays[0] > 500*time.Millisecond {
+		t.Fatalf("first retry delay = %v, want <= 500ms for fast normal confirmation", delays)
+	}
+
+	candidate := Candidate{
+		Key:         "slow-qb-20s-candidate",
+		DownloadURL: "https://fixture.invalid/slow-qb.torrent",
+		SavePath:    "/downloads",
+	}
+	intent := mustTorrentBytesIntent(t, "alice", candidate)
+	submitting, err := intent.Transition(IntentSubmitting)
+	if err != nil {
+		t.Fatalf("Transition(submitting): %v", err)
+	}
+
+	var elapsed time.Duration
+	client := &elapsedAwareReconcileClient{
+		scriptedTorrentBytesClient: &scriptedTorrentBytesClient{},
+		delays:                     delays,
+		visibleAt:                  20 * time.Second,
+		elapsedFunc:                func() time.Duration { return elapsed },
+		hash:                       torrentBytesTestHash,
+	}
+	submitter := NewTorrentBytesSubmitter(client)
+	submitter.sleep = func(ctx context.Context, d time.Duration) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		elapsed += d
+		return nil
+	}
+
+	got, err := submitter.AddOnce(t.Context(), submitting, candidate, []byte("metainfo-slow-qb"))
+	if err != nil {
+		t.Fatalf("AddOnce() at 20s visibility failed: %v (elapsed=%v)", err, elapsed)
+	}
+	if got.State != IntentDownloading || got.TorrentHash != torrentBytesTestHash {
+		t.Fatalf("AddOnce() = (%s, %q), want (downloading, %q)", got.State, got.TorrentHash, torrentBytesTestHash)
+	}
+	if elapsed < 20*time.Second || elapsed > 24*time.Second {
+		t.Fatalf("virtual elapsed = %v, expected right after 20s threshold", elapsed)
+	}
+	if client.addCalls != 1 {
+		t.Fatalf("addCalls = %d, want 1", client.addCalls)
+	}
 }

@@ -255,6 +255,12 @@ func (d Dependencies) authenticate(next http.Handler) http.Handler {
 				return
 			}
 			if userID, parseErr := strconv.ParseInt(claims.Subject, 10, 64); parseErr == nil && userID > 0 {
+				if lookup := d.userLookup(); lookup != nil {
+					if _, userErr := lookup.UserByID(r.Context(), userID); userErr != nil {
+						writeError(w, http.StatusForbidden, "用户不存在")
+						return
+					}
+				}
 				if meta := d.loadUserProfileMeta(r.Context(), userID); meta.IsActive != nil && !*meta.IsActive {
 					writeError(w, http.StatusForbidden, "用户未激活")
 					return
@@ -494,26 +500,7 @@ func (d Dependencies) requireAPITokenOrBearer(next http.Handler) http.Handler {
 
 func (d Dependencies) requireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if d.Users == nil && d.Store == nil {
-			if claims, ok := claimsFromContext(r.Context()); ok && claims.SuperUser {
-				next.ServeHTTP(w, r)
-				return
-			}
-			writeError(w, http.StatusBadRequest, "用户权限不足")
-			return
-		}
-		user, ok := d.authorizedUser(r)
-		if !ok || !user.SuperUser {
-			writeError(w, http.StatusBadRequest, "用户权限不足")
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-func (d Dependencies) requireManage(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if d.Users == nil && d.Store == nil {
+		if d.userLookup() == nil {
 			if claims, ok := claimsFromContext(r.Context()); ok && claims.SuperUser {
 				next.ServeHTTP(w, r)
 				return
@@ -523,7 +510,30 @@ func (d Dependencies) requireManage(next http.Handler) http.Handler {
 		}
 		user, ok := d.authorizedUser(r)
 		if !ok {
+			writeError(w, http.StatusForbidden, "用户不存在")
+			return
+		}
+		if !user.SuperUser {
 			writeError(w, http.StatusBadRequest, "用户权限不足")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (d Dependencies) requireManage(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if d.userLookup() == nil {
+			if claims, ok := claimsFromContext(r.Context()); ok && claims.SuperUser {
+				next.ServeHTTP(w, r)
+				return
+			}
+			writeError(w, http.StatusBadRequest, "用户权限不足")
+			return
+		}
+		user, ok := d.authorizedUser(r)
+		if !ok {
+			writeError(w, http.StatusForbidden, "用户不存在")
 			return
 		}
 		if user.SuperUser {
@@ -539,6 +549,16 @@ func (d Dependencies) requireManage(next http.Handler) http.Handler {
 	})
 }
 
+func (d Dependencies) userLookup() UserLookup {
+	if d.Users != nil {
+		return d.Users
+	}
+	if d.Store != nil {
+		return d.Store
+	}
+	return nil
+}
+
 func (d Dependencies) authorizedUser(r *http.Request) (auth.User, bool) {
 	claims, ok := claimsFromContext(r.Context())
 	if !ok {
@@ -548,12 +568,9 @@ func (d Dependencies) authorizedUser(r *http.Request) (auth.User, bool) {
 	if err != nil {
 		return auth.User{}, false
 	}
-	lookup := d.Users
+	lookup := d.userLookup()
 	if lookup == nil {
-		if d.Store == nil {
-			return auth.User{}, false
-		}
-		lookup = d.Store
+		return auth.User{}, false
 	}
 	user, err := lookup.UserByID(r.Context(), id)
 	if err != nil {

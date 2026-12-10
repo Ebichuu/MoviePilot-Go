@@ -99,6 +99,27 @@ func NewQBittorrent(cfg QBittorrentConfig) (*QBittorrent, error) {
 	}, nil
 }
 
+// PostAddReconcileDelays 返回 qBittorrent 异步加种后的确认重试间隔：
+// 前 5 次采用短间隔让正常场景快速确认，后续按 V2 `qbittorrent.py:389-398`
+// （get_torrent_id_by_tag：9 次 × 3s = 27s）以 3s 间隔继续轮询，总等待时长 29.25s（不短于 V2）。
+func (q *QBittorrent) PostAddReconcileDelays() []time.Duration {
+	return []time.Duration{
+		250 * time.Millisecond,
+		500 * time.Millisecond,
+		time.Second,
+		1500 * time.Millisecond,
+		2 * time.Second,
+		3 * time.Second,
+		3 * time.Second,
+		3 * time.Second,
+		3 * time.Second,
+		3 * time.Second,
+		3 * time.Second,
+		3 * time.Second,
+		3 * time.Second,
+	}
+}
+
 // CloseIdleConnections 释放 qBittorrent 客户端持有的空闲连接。
 func (q *QBittorrent) CloseIdleConnections() {
 	if q != nil && q.transport != nil {

@@ -38,6 +38,13 @@ func TestAPIAuthHarnessSelfConsistent(t *testing.T) {
 			wantStatus:   403,
 		},
 		{
+			name:         "v1 ping deleted user rejected 403",
+			ep:           authDiffEndpoint{Method: "GET", Path: "/api/v1/system/ping", NormalizedPath: "/api/v1/system/ping", AuthTier: "get_current_active_user"},
+			id:           authDiffIDDeletedUser,
+			expectReject: true,
+			wantStatus:   403,
+		},
+		{
 			name:         "v1 ping inactive user rejected",
 			ep:           authDiffEndpoint{Method: "GET", Path: "/api/v1/system/ping", NormalizedPath: "/api/v1/system/ping", AuthTier: "get_current_active_user"},
 			id:           authDiffIDInactiveUser,
@@ -262,6 +269,9 @@ func TestAPIAuthDifferentialAgainstLiveV2(t *testing.T) {
 			} else if exp.ExpectReject && exp.ExpectedStatus > 0 && out.StatusCode != exp.ExpectedStatus {
 				t.Errorf("/api/v2 mirror %s %s (%s): status=%d want=%d (body=%s)",
 					ep.Method, ep.Path, exp.Identity, out.StatusCode, exp.ExpectedStatus, authDiffTrunc(out.Body))
+			} else if exp.ExpectReject && exp.ExpectedBodyContains != "" && !strings.Contains(out.Body, exp.ExpectedBodyContains) {
+				t.Errorf("/api/v2 mirror %s %s (%s): body=%s want substring %q",
+					ep.Method, ep.Path, exp.Identity, authDiffTrunc(out.Body), exp.ExpectedBodyContains)
 			}
 		}
 	}

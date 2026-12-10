@@ -577,15 +577,10 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	}
 	environmentSettings := config.NewEnvironmentSettings(
 		cfg,
-		func(ctx context.Context, interval time.Duration) error {
-			if err := jobManager.SetRSSSweepInterval(interval); err != nil {
-				return err
-			}
-			if currentEnv := currentEnvironmentSettings.Load(); currentEnv != nil &&
-				jobs.NormalizeSubscribeMode(currentEnv.GetString("SUBSCRIBE_MODE", jobs.SubscribeModeSpider)) == jobs.SubscribeModeSpider {
-				return rssHandler.SetPollInterval(5 * time.Minute)
-			}
-			return rssHandler.SetPollInterval(interval)
+		func(_ context.Context, interval time.Duration) error {
+			// 注意：此回调在 EnvironmentSettings.Update 持有写锁期间调用，禁止重入读取 environmentSettings；
+			// 具体的 spider/rss 调度切换与 rssHandler.SetPollInterval 会在锁释放后的 SetOnChange 中统一应用。
+			return jobManager.SetRSSSweepInterval(interval)
 		},
 	)
 	currentEnvironmentSettings.Store(environmentSettings)

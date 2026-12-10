@@ -23,7 +23,10 @@ type EnvironmentUpdateResult struct {
 }
 
 // EnvironmentSettings 承载 V2 `/api/v1/system/env` 的运行期读写与 `app.env` 持久化。
+// updateMu 串行化 Update 写入与落盘；mu 仅保护内存字段读写，调用外部回调前必须释放 mu，
+// 避免回调重入读取 EnvironmentSettings 时产生 RWMutex 自死锁。
 type EnvironmentSettings struct {
+	updateMu            sync.Mutex
 	mu                  sync.RWMutex
 	envFilePath         string
 	values              map[string]any
@@ -597,18 +600,25 @@ func (s *EnvironmentSettings) Update(ctx context.Context, env map[string]any) (m
 		return results, nil
 	}
 
-	s.mu.Lock()
-	locked := true
+	s.updateMu.Lock()
+	updateLocked := true
 	defer func() {
-		if locked {
-			s.mu.Unlock()
+		if updateLocked {
+			s.updateMu.Unlock()
 		}
 	}()
 
+	s.mu.RLock()
 	staged := make(map[string]any, len(s.values))
 	for k, v := range s.values {
 		staged[k] = cloneEnvValue(v)
 	}
+	prevRSS, hasPrevRSS := s.values["SUBSCRIBE_RSS_INTERVAL"]
+	if hasPrevRSS {
+		prevRSS = cloneEnvValue(prevRSS)
+	}
+	rssCB := s.onRSSIntervalChange
+	s.mu.RUnlock()
 
 	var pendingRSSInterval *time.Duration
 	anyChanged := false
@@ -652,15 +662,16 @@ func (s *EnvironmentSettings) Update(ctx context.Context, env map[string]any) (m
 		return results, nil
 	}
 
-	if pendingRSSInterval != nil && s.onRSSIntervalChange != nil {
-		if err := s.onRSSIntervalChange(ctx, *pendingRSSInterval); err != nil {
+	// 外部回调一律在未持有 s.mu 的情况下调用，避免回调重入读取配置导致自死锁。
+	if pendingRSSInterval != nil && rssCB != nil {
+		if err := rssCB(ctx, *pendingRSSInterval); err != nil {
 			results["SUBSCRIBE_RSS_INTERVAL"] = EnvironmentUpdateResult{
 				Failed:  true,
 				Message: "更新 RSS 扫描周期失败",
 			}
 			delete(staged, "SUBSCRIBE_RSS_INTERVAL")
-			if prev, exists := s.values["SUBSCRIBE_RSS_INTERVAL"]; exists {
-				staged["SUBSCRIBE_RSS_INTERVAL"] = prev
+			if hasPrevRSS {
+				staged["SUBSCRIBE_RSS_INTERVAL"] = prevRSS
 			}
 		}
 	}
@@ -668,6 +679,8 @@ func (s *EnvironmentSettings) Update(ctx context.Context, env map[string]any) (m
 	if err := persistEnvFile(s.envFilePath, staged); err != nil {
 		return nil, fmt.Errorf("写入环境配置文件: %w", err)
 	}
+
+	s.mu.Lock()
 	s.values = staged
 	cb := s.onChange
 	var snap map[string]any
@@ -677,8 +690,11 @@ func (s *EnvironmentSettings) Update(ctx context.Context, env map[string]any) (m
 			snap[k] = cloneEnvValue(v)
 		}
 	}
-	locked = false
 	s.mu.Unlock()
+
+	updateLocked = false
+	s.updateMu.Unlock()
+
 	if cb != nil {
 		cb(ctx, snap)
 	}

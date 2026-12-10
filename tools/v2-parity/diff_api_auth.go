@@ -74,6 +74,7 @@ const (
 	authDiffIDAPITokenQuery     authDiffIdentity = "api_token_query"
 	authDiffIDResourceRegular   authDiffIdentity = "resource_regular"
 	authDiffIDResourceSuperuser authDiffIdentity = "resource_superuser"
+	authDiffIDDeletedUser       authDiffIdentity = "deleted_user"
 	authDiffIDInactiveUser      authDiffIdentity = "inactive_user"
 	authDiffIDRegularUser       authDiffIdentity = "regular_user"
 	authDiffIDManageUser        authDiffIdentity = "manage_user"
@@ -189,6 +190,7 @@ type authDiffHarness struct {
 	panicCapture    *authDiffPanicCapture
 	apiToken        string
 	ccAuthHeader    string
+	deletedJWT      string
 	inactiveJWT     string
 	regularJWT      string
 	manageJWT       string
@@ -234,10 +236,21 @@ func newAuthDiffHarness() (*authDiffHarness, error) {
 		SuperUser:   false,
 		Permissions: map[string]any{},
 	}
+	deletedUser := auth.User{
+		ID:          99,
+		Username:    "deleted",
+		SuperUser:   false,
+		Permissions: map[string]any{},
+	}
 
 	userStore := newAuthDiffUserStore(adminUser, manageUser, regularUser, inactiveUser)
 	authSvc := auth.NewService(userStore, jwtSecret, resourceSecret, time.Hour)
 
+	deletedJWT, err := authSvc.AccessToken(deletedUser)
+	if err != nil {
+		_ = os.RemoveAll(cookieDir)
+		return nil, fmt.Errorf("issue deleted JWT: %w", err)
+	}
 	inactiveJWT, err := authSvc.AccessToken(inactiveUser)
 	if err != nil {
 		_ = os.RemoveAll(cookieDir)
@@ -309,6 +322,7 @@ func newAuthDiffHarness() (*authDiffHarness, error) {
 		panicCapture:    panicCapture,
 		apiToken:        apiToken,
 		ccAuthHeader:    ccAuthHeader,
+		deletedJWT:      deletedJWT,
 		inactiveJWT:     inactiveJWT,
 		regularJWT:      regularJWT,
 		manageJWT:       manageJWT,
@@ -339,6 +353,8 @@ func authDiffIdentitySelf(id authDiffIdentity) (username string, userID string) 
 		return "admin", "1"
 	case authDiffIDManageUser:
 		return "manager", "2"
+	case authDiffIDDeletedUser:
+		return "deleted", "99"
 	case authDiffIDInactiveUser:
 		return "disabled", "4"
 	default:
@@ -559,6 +575,8 @@ func (h *authDiffHarness) probeWithTarget(ep authDiffEndpoint, id authDiffIdenti
 		req.AddCookie(&http.Cookie{Name: "MoviePilot", Value: h.regularResToken})
 	case authDiffIDResourceSuperuser:
 		req.AddCookie(&http.Cookie{Name: "MoviePilot", Value: h.superResToken})
+	case authDiffIDDeletedUser:
+		req.Header.Set("Authorization", "Bearer "+h.deletedJWT)
 	case authDiffIDInactiveUser:
 		req.Header.Set("Authorization", "Bearer "+h.inactiveJWT)
 	case authDiffIDRegularUser:
@@ -660,9 +678,10 @@ func authDiffIsAuthRejected(normPath string, status int, body string) bool {
 }
 
 type authDiffExpectation struct {
-	Identity       authDiffIdentity
-	ExpectReject   bool
-	ExpectedStatus int // Exact V2 HTTP status code required when ExpectReject is true.
+	Identity             authDiffIdentity
+	ExpectReject         bool
+	ExpectedStatus       int    // Exact V2 HTTP status code required when ExpectReject is true.
+	ExpectedBodyContains string // Optional exact error message substring required when ExpectReject is true.
 }
 
 // authDiffExpectationsForTier defines the exact identity matrix and exact V2 HTTP status codes
@@ -746,6 +765,8 @@ func authDiffExpectationsForTier(tier string) ([]authDiffExpectation, error) {
 		return []authDiffExpectation{
 			{Identity: authDiffIDAnonymous, ExpectReject: true, ExpectedStatus: http.StatusUnauthorized},
 			{Identity: authDiffIDInvalidToken, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
+			{Identity: authDiffIDDeletedUser, ExpectReject: true, ExpectedStatus: http.StatusForbidden, ExpectedBodyContains: "用户不存在"},
+			{Identity: authDiffIDInactiveUser, ExpectReject: true, ExpectedStatus: http.StatusForbidden, ExpectedBodyContains: "用户未激活"},
 			{Identity: authDiffIDRegularUser, ExpectReject: false},
 			{Identity: authDiffIDManageUser, ExpectReject: false},
 			{Identity: authDiffIDSuperuser, ExpectReject: false},
@@ -756,7 +777,8 @@ func authDiffExpectationsForTier(tier string) ([]authDiffExpectation, error) {
 		return []authDiffExpectation{
 			{Identity: authDiffIDAnonymous, ExpectReject: true, ExpectedStatus: http.StatusUnauthorized},
 			{Identity: authDiffIDInvalidToken, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
-			{Identity: authDiffIDInactiveUser, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
+			{Identity: authDiffIDDeletedUser, ExpectReject: true, ExpectedStatus: http.StatusForbidden, ExpectedBodyContains: "用户不存在"},
+			{Identity: authDiffIDInactiveUser, ExpectReject: true, ExpectedStatus: http.StatusForbidden, ExpectedBodyContains: "用户未激活"},
 			{Identity: authDiffIDRegularUser, ExpectReject: false},
 			{Identity: authDiffIDManageUser, ExpectReject: false},
 			{Identity: authDiffIDSuperuser, ExpectReject: false},
@@ -767,8 +789,9 @@ func authDiffExpectationsForTier(tier string) ([]authDiffExpectation, error) {
 		return []authDiffExpectation{
 			{Identity: authDiffIDAnonymous, ExpectReject: true, ExpectedStatus: http.StatusUnauthorized},
 			{Identity: authDiffIDInvalidToken, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
-			{Identity: authDiffIDInactiveUser, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
-			{Identity: authDiffIDRegularUser, ExpectReject: true, ExpectedStatus: http.StatusBadRequest},
+			{Identity: authDiffIDDeletedUser, ExpectReject: true, ExpectedStatus: http.StatusForbidden, ExpectedBodyContains: "用户不存在"},
+			{Identity: authDiffIDInactiveUser, ExpectReject: true, ExpectedStatus: http.StatusForbidden, ExpectedBodyContains: "用户未激活"},
+			{Identity: authDiffIDRegularUser, ExpectReject: true, ExpectedStatus: http.StatusBadRequest, ExpectedBodyContains: "用户权限不足"},
 			{Identity: authDiffIDManageUser, ExpectReject: false},
 			{Identity: authDiffIDSuperuser, ExpectReject: false},
 			{Identity: authDiffIDAPIKey, ExpectReject: false},
@@ -778,9 +801,10 @@ func authDiffExpectationsForTier(tier string) ([]authDiffExpectation, error) {
 		return []authDiffExpectation{
 			{Identity: authDiffIDAnonymous, ExpectReject: true, ExpectedStatus: http.StatusUnauthorized},
 			{Identity: authDiffIDInvalidToken, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
-			{Identity: authDiffIDInactiveUser, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
-			{Identity: authDiffIDRegularUser, ExpectReject: true, ExpectedStatus: http.StatusBadRequest},
-			{Identity: authDiffIDManageUser, ExpectReject: true, ExpectedStatus: http.StatusBadRequest},
+			{Identity: authDiffIDDeletedUser, ExpectReject: true, ExpectedStatus: http.StatusForbidden, ExpectedBodyContains: "用户不存在"},
+			{Identity: authDiffIDInactiveUser, ExpectReject: true, ExpectedStatus: http.StatusForbidden, ExpectedBodyContains: "用户未激活"},
+			{Identity: authDiffIDRegularUser, ExpectReject: true, ExpectedStatus: http.StatusBadRequest, ExpectedBodyContains: "用户权限不足"},
+			{Identity: authDiffIDManageUser, ExpectReject: true, ExpectedStatus: http.StatusBadRequest, ExpectedBodyContains: "用户权限不足"},
 			{Identity: authDiffIDSuperuser, ExpectReject: false},
 			{Identity: authDiffIDAPIKey, ExpectReject: false},
 		}, nil
@@ -915,6 +939,8 @@ func evaluateAPIAuthDifferential(
 				diffs = append(diffs, fmt.Sprintf("PRIV_ESCALATION %s allowed (status=%d body=%s)", exp.Identity, out.StatusCode, authDiffTrunc(out.Body)))
 			} else if exp.ExpectReject && exp.ExpectedStatus > 0 && out.StatusCode != exp.ExpectedStatus {
 				diffs = append(diffs, fmt.Sprintf("STATUS_MISMATCH %s: got=%d want=%d (body=%s)", exp.Identity, out.StatusCode, exp.ExpectedStatus, authDiffTrunc(out.Body)))
+			} else if exp.ExpectReject && exp.ExpectedBodyContains != "" && !strings.Contains(out.Body, exp.ExpectedBodyContains) {
+				diffs = append(diffs, fmt.Sprintf("BODY_MISMATCH %s: body=%s want substring %q", exp.Identity, authDiffTrunc(out.Body), exp.ExpectedBodyContains))
 			} else if !exp.ExpectReject && out.AuthRejected {
 				diffs = append(diffs, fmt.Sprintf("OVER_RESTRICTED %s rejected (status=%d body=%s)", exp.Identity, out.StatusCode, authDiffTrunc(out.Body)))
 			}

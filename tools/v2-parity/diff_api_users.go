@@ -553,10 +553,51 @@ func usersDiffDefaultInput(customizeWallpaperURL string) usersDiffProbeInput {
 				Body:    usersDiffStrPtr(`{"name":"charlie","email":"charlie@moviepilot.local","password":"CharliePass123!","is_active":true,"is_superuser":false}`),
 			},
 			{
+				ID:      "user:login_charlie_for_token",
+				Method:  http.MethodPost,
+				Path:    "/api/v1/login/access-token",
+				Headers: map[string]string{"Content-Type": "application/x-www-form-urlencoded"},
+				Body:    usersDiffStrPtr("username=charlie&password=CharliePass123!"),
+				Capture: map[string]string{
+					"charlie_token": "access_token",
+				},
+			},
+			{
+				ID:      "user:disable_charlie",
+				Method:  http.MethodPut,
+				Path:    "/api/v1/user/",
+				Headers: map[string]string{"Authorization": "Bearer {{admin_token}}", "Content-Type": "application/json"},
+				Body:    usersDiffStrPtr(`{"id":{{id_charlie}},"name":"charlie","email":"charlie@moviepilot.local","is_active":false,"is_superuser":false}`),
+			},
+			{
+				ID:      "user:disabled_jwt_current",
+				Method:  http.MethodGet,
+				Path:    "/api/v1/user/current",
+				Headers: map[string]string{"Authorization": "Bearer {{charlie_token}}"},
+			},
+			{
+				ID:      "user:disabled_jwt_get_self",
+				Method:  http.MethodGet,
+				Path:    "/api/v1/user/charlie",
+				Headers: map[string]string{"Authorization": "Bearer {{charlie_token}}"},
+			},
+			{
 				ID:      "user:delete_by_name_valid",
 				Method:  http.MethodDelete,
 				Path:    "/api/v1/user/name/charlie",
 				Headers: map[string]string{"Authorization": "Bearer {{admin_token}}"},
+			},
+			{
+				ID:      "user:deleted_jwt_current",
+				Method:  http.MethodGet,
+				Path:    "/api/v1/user/current",
+				Headers: map[string]string{"Authorization": "Bearer {{charlie_token}}"},
+			},
+			{
+				ID:      "user:deleted_jwt_list_admin",
+				Method:  http.MethodGet,
+				Path:    "/api/v1/user/",
+				Headers: map[string]string{"Authorization": "Bearer {{charlie_token}}"},
 			},
 
 			// ==================== D. MFA OTP (4 endpoints + Login 2FA) ====================
@@ -1823,6 +1864,7 @@ func usersDiffCompareResponse(id string, v2Res, goRes usersDiffResponse) (bool, 
 		"login:after_otp_disable",
 		"user:login_created_bob",
 		"user:login_bob_new_password_ok",
+		"user:login_charlie_for_token",
 		"mfa:passkey_auth_finish_live":
 		return usersDiffCompareTokenResponse(v2Res, goRes, true)
 
@@ -1851,6 +1893,10 @@ func usersDiffCompareResponse(id string, v2Res, goRes usersDiffResponse) (bool, 
 		"login:otp_wrong_code_repeat_5",
 		"login:otp_wrong_code_repeat_6",
 		"user:login_bob_old_password_fails",
+		"user:disabled_jwt_current",
+		"user:disabled_jwt_get_self",
+		"user:deleted_jwt_current",
+		"user:deleted_jwt_list_admin",
 		"user:get_missing",
 		"auth:exchange_empty_ticket",
 		"auth:exchange_invalid_ticket",
@@ -1904,6 +1950,7 @@ func usersDiffCompareResponse(id string, v2Res, goRes usersDiffResponse) (bool, 
 		"user:update_valid_password",
 		"user:delete_by_id_valid",
 		"user:create_charlie_for_name_delete",
+		"user:disable_charlie",
 		"user:delete_by_name_valid",
 		"mfa:otp_verify_valid",
 		"mfa:otp_disable_valid":
