@@ -73,14 +73,26 @@ func TestFindCompanionFilesAndDefaultSub(t *testing.T) {
 	}
 }
 
+func TestShouldDeleteReplacedFilesOnlyForLatest(t *testing.T) {
+	if !ShouldDeleteReplacedFiles("latest") || !ShouldDeleteReplacedFiles(" LATEST ") {
+		t.Fatal("expected ShouldDeleteReplacedFiles to return true for latest")
+	}
+	for _, mode := range []string{"", "never", "always", "size", "ALWAYS", "SIZE"} {
+		if ShouldDeleteReplacedFiles(mode) {
+			t.Fatalf("expected ShouldDeleteReplacedFiles(%q) = false", mode)
+		}
+	}
+}
+
 func TestDeleteReplacedFilesRemovesOlderBestVersion(t *testing.T) {
 	dir := t.TempDir()
 	oldVideo := filepath.Join(dir, "Show - S01E01 - 1080p.mkv")
 	oldNFO := filepath.Join(dir, "Show - S01E01 - 1080p.nfo")
 	oldSub := filepath.Join(dir, "Show - S01E01 - 1080p.zh-cn.srt")
+	oldAudio := filepath.Join(dir, "Show - S01E01 - 1080p.mka")
 	newVideo := filepath.Join(dir, "Show - S01E01 - 2160p.mkv")
 	otherEp := filepath.Join(dir, "Show - S01E02 - 1080p.mkv")
-	for _, p := range []string{oldVideo, oldNFO, oldSub, newVideo, otherEp} {
+	for _, p := range []string{oldVideo, oldNFO, oldSub, oldAudio, newVideo, otherEp} {
 		if err := os.WriteFile(p, []byte("data"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -96,11 +108,14 @@ func TestDeleteReplacedFilesRemovesOlderBestVersion(t *testing.T) {
 	if _, err := os.Stat(oldVideo); !os.IsNotExist(err) {
 		t.Fatal("expected old 1080p video to be deleted")
 	}
-	if _, err := os.Stat(oldNFO); !os.IsNotExist(err) {
-		t.Fatal("expected old NFO to be deleted")
+	if _, err := os.Stat(oldNFO); err != nil {
+		t.Fatal("expected old NFO to remain (V2 issue #5449)")
 	}
-	if _, err := os.Stat(oldSub); !os.IsNotExist(err) {
-		t.Fatal("expected old subtitle to be deleted")
+	if _, err := os.Stat(oldSub); err != nil {
+		t.Fatal("expected old subtitle to remain (V2 issue #5449)")
+	}
+	if _, err := os.Stat(oldAudio); err != nil {
+		t.Fatal("expected old audio track to remain (V2 issue #5449)")
 	}
 	if _, err := os.Stat(newVideo); err != nil {
 		t.Fatal("expected new 2160p video to remain")

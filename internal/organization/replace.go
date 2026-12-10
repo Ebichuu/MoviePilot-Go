@@ -8,8 +8,11 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 )
 
-// DeleteReplacedFiles 在洗版（BestVersion）或覆盖整理产生新版本目标文件时，
-// 安全清理被替代的旧版本视频及其关联字幕/NFO 文件（严格跳过当前新 targetPath 自身）。
+// DeleteReplacedFiles 在洗版（overwrite_mode == "latest"）产生新版本目标文件时，
+// 安全清理被替代的旧版本视频文件（严格跳过当前新 targetPath 自身）。
+// 对齐 V2 transhandler.__delete_version_files：
+//   - 仅删除视频文件（RMT_MEDIAEXT / IsVideoFilename），保留字幕、音轨与 NFO（V2 issue #5449）；
+//   - 多 Part 文件（Part1/Part2、CD1/CD2 等）互不误删（V2 issue #5862）。
 func DeleteReplacedFiles(targetPath string, previousTargets []string) ([]string, error) {
 	cleanTarget := filepath.Clean(strings.TrimSpace(targetPath))
 	if cleanTarget == "" || cleanTarget == "." {
@@ -20,7 +23,7 @@ func DeleteReplacedFiles(targetPath string, previousTargets []string) ([]string,
 
 	for _, prev := range previousTargets {
 		p := filepath.Clean(strings.TrimSpace(prev))
-		if p != "" && p != "." && !samePathFold(p, cleanTarget) {
+		if p != "" && p != "." && !samePathFold(p, cleanTarget) && IsVideoFilename(p) {
 			candidates[p] = struct{}{}
 		}
 	}
@@ -46,6 +49,9 @@ func DeleteReplacedFiles(targetPath string, previousTargets []string) ([]string,
 	var deleted []string
 	var firstErr error
 	for oldPath := range candidates {
+		if !IsVideoFilename(oldPath) {
+			continue
+		}
 		if _, err := os.Stat(oldPath); err != nil {
 			continue
 		}
@@ -56,17 +62,16 @@ func DeleteReplacedFiles(targetPath string, previousTargets []string) ([]string,
 			continue
 		}
 		deleted = append(deleted, oldPath)
-		// 同步清理旧视频的配套字幕、音轨与单集 NFO
-		oldStem := strings.TrimSuffix(oldPath, filepath.Ext(oldPath))
-		_ = os.Remove(oldStem + ".nfo")
-		for _, comp := range FindCompanionFiles(oldPath, oldPath) {
-			_ = os.Remove(comp.SourcePath)
-		}
 	}
 	return deleted, firstErr
 }
 
 func isSameEpisodeOrMovie(a, b media.ParseResult) bool {
+	partA := strings.TrimSpace(a.Part)
+	partB := strings.TrimSpace(b.Part)
+	if partA != "" && partB != "" && !strings.EqualFold(partA, partB) {
+		return false
+	}
 	if a.Type == media.TypeTV || b.Type == media.TypeTV || a.BeginEpisode > 0 || b.BeginEpisode > 0 {
 		return a.BeginEpisode > 0 && b.BeginEpisode > 0 &&
 			a.BeginSeason == b.BeginSeason && a.BeginEpisode == b.BeginEpisode

@@ -126,6 +126,9 @@ func checkTransferBehavior(
 	addResult("behavior_transfer", "download_complete_planner_preserves_bdmv", planBDMVOK, fmt.Sprintf("err=%v ops=%+v", planErr, prepared.Plan.Operations))
 
 	// 4. Companion subtitle/audio migration + wash/replace old version deletion + events.
+	// Aligned with V2 transhandler.py: overwrite_mode=="latest" deletes ONLY older video files
+	// while preserving .srt/.nfo/.mka (issue #5449); "always"/"size" do NOT delete other versions;
+	// Part1/Part2 do NOT delete each other (issue #5862).
 	vidDir := filepath.Join(dlRoot, "video")
 	vidSrc := filepath.Join(vidDir, "Inception.2010.2160p.mkv")
 	subSrc := filepath.Join(vidDir, "Inception.2010.2160p.chs.srt")
@@ -137,8 +140,12 @@ func checkTransferBehavior(
 	targetMovieDir := filepath.Join(libRoot, "Inception (2010)")
 	old1080p := filepath.Join(targetMovieDir, "Inception (2010) - 1080p.mkv")
 	oldNFO := filepath.Join(targetMovieDir, "Inception (2010) - 1080p.nfo")
+	oldSub := filepath.Join(targetMovieDir, "Inception (2010) - 1080p.chs.srt")
+	oldAud := filepath.Join(targetMovieDir, "Inception (2010) - 1080p.mka")
 	mustMkWrite(old1080p, "old-1080p")
 	mustMkWrite(oldNFO, "<movie/>")
+	mustMkWrite(oldSub, "old-sub")
+	mustMkWrite(oldAud, "old-aud")
 
 	newTarget := filepath.Join(targetMovieDir, "Inception (2010) - 2160p.mkv")
 	emitted := map[string]int{}
@@ -149,7 +156,7 @@ func checkTransferBehavior(
 		TargetPath:    newTarget,
 		TargetRoot:    libRoot,
 		Mode:          organizer.Copy,
-		OverwriteMode: "size",
+		OverwriteMode: "latest",
 		EmitEvent: func(eventType string, _ map[string]any) {
 			emitted[eventType]++
 		},
@@ -159,10 +166,55 @@ func checkTransferBehavior(
 		fileExists(filepath.Join(targetMovieDir, "Inception (2010) - 2160p.chs.srt")) &&
 		fileExists(filepath.Join(targetMovieDir, "Inception (2010) - 2160p.mka")) &&
 		!fileExists(old1080p) &&
-		!fileExists(oldNFO) &&
+		fileExists(oldNFO) &&
+		fileExists(oldSub) &&
+		fileExists(oldAud) &&
 		emitted[events.TypeSubtitleTransferComplete] == 1 &&
 		emitted[events.TypeAudioTransferComplete] == 1
 	addResult("behavior_transfer", "companion_migration_and_wash_delete_old_version", companionAndWashOK, fmt.Sprintf("err=%v res=%+v emitted=%v", vErr, vRes, emitted))
+
+	// 4b. overwrite_mode="always" and "size" MUST NOT delete other versions in target dir.
+	nonLatestOK := true
+	var nonLatestDetail []string
+	for _, om := range []string{"always", "size"} {
+		omDir := filepath.Join(libRoot, "NonLatest_"+om, "Inception (2010)")
+		omOld := filepath.Join(omDir, "Inception (2010) - 1080p.mkv")
+		omNew := filepath.Join(omDir, "Inception (2010) - 2160p.mkv")
+		mustMkWrite(omOld, "old-1080p")
+		omRes, omErr := organization.ExecuteLocalTransfer(context.Background(), organization.TransferRequest{
+			EntryPoint:    "parity_probe",
+			SourcePath:    vidSrc,
+			SourceRoot:    dlRoot,
+			TargetPath:    omNew,
+			TargetRoot:    libRoot,
+			Mode:          organizer.Copy,
+			OverwriteMode: om,
+		})
+		if omErr != nil || !fileExists(omOld) || !fileExists(omNew) || len(omRes.ReplacedFiles) != 0 {
+			nonLatestOK = false
+			nonLatestDetail = append(nonLatestDetail, fmt.Sprintf("%s: err=%v oldExists=%v replaced=%v", om, omErr, fileExists(omOld), omRes.ReplacedFiles))
+		}
+	}
+	addResult("behavior_transfer", "wash_always_and_size_preserve_other_versions", nonLatestOK, strings.Join(nonLatestDetail, "; "))
+
+	// 4c. Multi-part files (Part1 / Part2) MUST NOT delete each other under overwrite_mode="latest".
+	partSrc := filepath.Join(vidDir, "Show.S01E01.Part2.1080p.mkv")
+	mustMkWrite(partSrc, "part2-payload")
+	partDir := filepath.Join(libRoot, "Show (2024)", "Season 1")
+	part1Target := filepath.Join(partDir, "Show - S01E01-Part1 - 1080p.mkv")
+	part2Target := filepath.Join(partDir, "Show - S01E01-Part2 - 1080p.mkv")
+	mustMkWrite(part1Target, "part1-payload")
+	partRes, partErr := organization.ExecuteLocalTransfer(context.Background(), organization.TransferRequest{
+		EntryPoint:    "parity_probe",
+		SourcePath:    partSrc,
+		SourceRoot:    dlRoot,
+		TargetPath:    part2Target,
+		TargetRoot:    libRoot,
+		Mode:          organizer.Copy,
+		OverwriteMode: "latest",
+	})
+	multiPartOK := partErr == nil && fileExists(part1Target) && fileExists(part2Target) && len(partRes.ReplacedFiles) == 0
+	addResult("behavior_transfer", "wash_latest_preserves_multi_part", multiPartOK, fmt.Sprintf("err=%v part1=%v part2=%v replaced=%v", partErr, fileExists(part1Target), fileExists(part2Target), partRes.ReplacedFiles))
 
 	// 5. Failed transfer emits transfer.failed event.
 	failedEmitted := 0
@@ -227,7 +279,7 @@ func checkTransferBehavior(
 		"storage":        "local",
 		"target_storage": "local",
 		"transfer_type":  "copy",
-		"overwrite_mode": "size",
+		"overwrite_mode": "latest",
 	})
 	simpleRec := httptest.NewRecorder()
 	manualRouter.ServeHTTP(simpleRec, httptest.NewRequest(http.MethodPost, "/api/v1/transfer/manual?token=manual-parity-token", bytes.NewReader(simplePayload)))

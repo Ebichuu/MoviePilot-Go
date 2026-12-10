@@ -32,13 +32,10 @@ func EventBusEmitter(bus *events.Bus) TransferEventEmitter {
 
 // ShouldDeleteReplacedFiles returns true when overwriteMode triggers best-version
 // wash/replace cleanup of older versions of the same movie or episode.
+// Aligned with V2 transhandler.py: only overwrite_mode == "latest" deletes other
+// versions in the target directory; "always" and "size" only handle same-filename overwrites.
 func ShouldDeleteReplacedFiles(overwriteMode string) bool {
-	switch strings.ToLower(strings.TrimSpace(overwriteMode)) {
-	case "always", "size", "latest":
-		return true
-	default:
-		return false
-	}
+	return strings.EqualFold(strings.TrimSpace(overwriteMode), "latest")
 }
 
 // ParseTransferMode maps V2 transfer mode strings (copy/move/link/hardlink/softlink/symlink)
