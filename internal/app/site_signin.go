@@ -42,6 +42,26 @@ func (s *siteSigninSweep) SetHTTPClient(client *indexer.HTTPClient) {
 	}
 }
 
+// SiteSigninStore 是签到需要的只读站点清单契约。
+type SiteSigninStore = siteSigninStore
+
+// SiteSigninRunner 对外暴露后台站点签到执行器，供集成与差异测试复用真实逻辑。
+type SiteSigninRunner = siteSigninSweep
+
+// NewSiteSigninRunner 构造带可选 HTTP 客户端的后台站点签到执行器。
+func NewSiteSigninRunner(
+	store SiteSigninStore,
+	updater *siteflow.CookieUpdater,
+	httpClient *indexer.HTTPClient,
+	logger *slog.Logger,
+) *SiteSigninRunner {
+	sweep := newSiteSigninSweep(store, updater, logger)
+	if sweep != nil && httpClient != nil {
+		sweep.SetHTTPClient(httpClient)
+	}
+	return sweep
+}
+
 func newSiteSigninSweep(
 	store siteSigninStore,
 	updater *siteflow.CookieUpdater,

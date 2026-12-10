@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -192,5 +193,94 @@ func TestNexusPHPRejectsLoginPage(t *testing.T) {
 	}
 	if err := adapter.TestSite(context.Background()); err == nil || !strings.Contains(err.Error(), "Cookie") {
 		t.Fatalf("TestSite() = %v, want cookie failure", err)
+	}
+}
+
+func TestNexusPHPTestSiteRejectsHTTP500(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`<html><body>500 Internal Server Error</body></html>`))
+	}))
+	defer server.Close()
+
+	httpClient, _ := NewHTTPClient(1, 5*time.Second, 1<<20)
+	httpClient.SetAllowPrivateHosts(true)
+	adapter, err := NewNexusPHPAdapter(httpClient, 1, "Broken", server.URL, map[string]any{"cookie": "ok=1"})
+	if err != nil {
+		t.Fatalf("NewNexusPHPAdapter() error = %v", err)
+	}
+	var statusErr *HTTPStatusError
+	if err := adapter.TestSite(context.Background()); err == nil || !errors.As(err, &statusErr) || statusErr.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("TestSite() = %v, want HTTPStatusError(500)", err)
+	}
+}
+
+func TestNexusPHPUserDataParityFixes(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		switch r.URL.Path {
+		case "/index.php":
+			_, _ = w.Write([]byte(`<html><body>
+<div>全站总上传量: 999.00 TB 全站总下载量: 500.00 TB</div>
+<table id="info_block"><tr><td>
+<a href="userdetails.php?id=20480"><b>BetaUser</b></a>
+服务器时间 (12:30)
+魔力值 [<a href="mybonus.php">使用</a>]: 12,345.6
+上传量: 50.50 GB 下载量: 283.12 GB 分享率: 0.178
+<img class="arrowdown" alt="Torrents leeching" title="当前下载" src="styles/default/pic/trans.gif" /> 2
+<a href="messages.php">信息箱</a> (3)
+</td></tr></table></body></html>`))
+		case "/userdetails.php":
+			_, _ = w.Write([]byte(`<html><body><table>
+<tr><td>等級</td><td>User</td></tr>
+<tr><td>加入日期</td><td>2023-11-01 (2年前)</td></tr>
+<tr><td>做种统计</td><td>总做种数: 4 总做种体积: 25.50 GB</td></tr>
+</table></body></html>`))
+		case "/getusertorrentlistajax.php":
+			_, _ = w.Write([]byte(`<div></div>`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	httpClient, _ := NewHTTPClient(1, 5*time.Second, 1<<20)
+	httpClient.SetAllowPrivateHosts(true)
+	adapter, err := NewNexusPHPAdapter(httpClient, 2, "Beta", server.URL, map[string]any{"cookie": "ok=1"})
+	if err != nil {
+		t.Fatalf("NewNexusPHPAdapter() error = %v", err)
+	}
+
+	got, err := adapter.FetchSiteUserData(context.Background())
+	if err != nil {
+		t.Fatalf("FetchSiteUserData() error = %v", err)
+	}
+	if got.Bonus != 12345.6 {
+		t.Errorf("Bonus = %v, want 12345.6", got.Bonus)
+	}
+	if got.Upload != 54223962112 {
+		t.Errorf("Upload = %d, want 54223962112 (must ignore 全站总上传量)", got.Upload)
+	}
+	if got.Download != 303997785211 {
+		t.Errorf("Download = %d, want 303997785211 (rounded bytes like V2)", got.Download)
+	}
+	if got.UserLevel == nil || *got.UserLevel != "User" {
+		t.Errorf("UserLevel = %v, want User", got.UserLevel)
+	}
+	if got.JoinAt == nil || *got.JoinAt != "2023-11-01 00:00:00" {
+		t.Errorf("JoinAt = %v, want 2023-11-01 00:00:00", got.JoinAt)
+	}
+	if got.Seeding != 4 || got.SeedingSize != 27380416512 {
+		t.Errorf("Seeding/Size = %d/%d, want 4/27380416512", got.Seeding, got.SeedingSize)
+	}
+	if got.Leeching != 2 {
+		t.Errorf("Leeching = %d, want 2", got.Leeching)
+	}
+	if got.MessageUnread != 3 {
+		t.Errorf("MessageUnread = %d, want 3 (must ignore clock (12:30))", got.MessageUnread)
 	}
 }

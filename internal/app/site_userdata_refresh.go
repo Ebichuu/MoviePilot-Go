@@ -19,10 +19,41 @@ type siteUserDataFetcher interface {
 	FetchSiteUserData(context.Context, indexer.Adapter, ...indexer.SiteUserDataOptions) (indexer.SiteUserData, error)
 }
 
+// SiteUserDataRefreshStore 是站点用户数据批量刷新依赖的持久化契约。
+type SiteUserDataRefreshStore interface {
+	ListSites(context.Context) ([]database.Site, error)
+	RuntimeSiteByID(context.Context, int) (database.Site, error)
+	SaveSiteUserData(context.Context, string, string, database.SiteUserData) error
+}
+
+// SiteUserDataRefresher 对外暴露后台站点用户数据刷新器。
+type SiteUserDataRefresher = siteUserDataRefresher
+
+// NewSiteUserDataRefresher 构造后台站点用户数据刷新器。
+func NewSiteUserDataRefresher(
+	store SiteUserDataRefreshStore,
+	search *indexer.Coordinator,
+	buildAdapter func(database.Site) (indexer.Adapter, error),
+	effects *siteflow.Service,
+	bus *events.Bus,
+	fetchMessages bool,
+	logger *slog.Logger,
+) *SiteUserDataRefresher {
+	return &siteUserDataRefresher{
+		store:         store,
+		search:        search,
+		buildAdapter:  buildAdapter,
+		effects:       effects,
+		bus:           bus,
+		fetchMessages: fetchMessages,
+		logger:        logger,
+	}
+}
+
 // siteUserDataRefresher 复刻 V2 `SiteChain.refresh_userdatas` 的单站步骤：
 // 解析适配器 → 抓取用户数据 → 保存日快照 → 执行 V2 副作用。
 type siteUserDataRefresher struct {
-	store         *database.Store
+	store         SiteUserDataRefreshStore
 	search        siteUserDataFetcher
 	buildAdapter  func(database.Site) (indexer.Adapter, error)
 	effects       *siteflow.Service

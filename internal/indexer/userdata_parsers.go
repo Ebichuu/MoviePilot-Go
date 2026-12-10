@@ -236,23 +236,34 @@ var (
 	reUnit3dUser       = regexp.MustCompile(`/users/([^/]+)/settings`)
 	reDiscuzUID        = regexp.MustCompile(`&uid=(\d+)`)
 	reIptUID           = regexp.MustCompile(`/u/(\d+)`)
-	reUploadCN         = regexp.MustCompile(`(?i)上[传傳]量?[:：\s<>/a-zA-Z0-9_="';#-]{0,80}?([\d,.\s]+(?:[KMGTPE]i?B|B))`)
-	reDownloadCN       = regexp.MustCompile(`(?i)下[载載]量?[:：\s<>/a-zA-Z0-9_="';#-]{0,80}?([\d,.\s]+(?:[KMGTPE]i?B|B))`)
-	reRatioCN          = regexp.MustCompile(`(?i)分享率[:：\s<>/a-zA-Z0-9_="';#-]{0,80}?([\d,.]+)`)
+	rePreparePx        = regexp.MustCompile(`\d+px`)
+	rePrepareHashNum   = regexp.MustCompile(`#\d+`)
+	reUploadCN         = regexp.MustCompile(`(?i)(?:^|[^总])上[传傳]量?[:：_<>/a-zA-Z0-9_="';\-\s#]{0,80}?([\d,.\s]+(?:[KMGTPE]i?B|B))`)
+	reDownloadCN       = regexp.MustCompile(`(?i)(?:^|[^总子影力])下[载載]量?[:：_<>/a-zA-Z0-9_="';\-\s#]{0,80}?([\d,.\s]+(?:[KMGTPE]i?B|B))`)
+	reRatioCN          = regexp.MustCompile(`(?i)分享率[:：_<>/a-zA-Z0-9_="';\-\s#]{0,80}?([\d,.]+)`)
 	reBonusNumber      = regexp.MustCompile(`([\d,.]+)`)
-	reLeechingCN       = regexp.MustCompile(`(?:Torrents leeching|下载中)[^\d]{0,40}(\d+)`)
-	reMessageUnread    = regexp.MustCompile(`(?:信息箱\s*|\(|你有\s*)(\d+)`)
+	reNexusMyBonusCtx  = regexp.MustCompile(`mybonus\.[\[\]:：<>/a-zA-Z_\-="'\s#;.(使用魔力值豆]+\s*([\d,.]+)[<()&\s]`)
+	reLeechingCN       = regexp.MustCompile(`(?:Torrents leeching|下载中)[^\d]{0,120}(\d+)`)
+	reMessageUnread    = regexp.MustCompile(`(?:信息箱\s*|\(|你有[\s\x{00a0}]*)(\d+)(\s*[:：])?`)
 	reSizeValue        = regexp.MustCompile(`(?i)([\d,.]+)\s*(Ti?B|Gi?B|Mi?B|Ki?B|TB|GB|MB|KB|B)`)
 	reBitptBonus       = regexp.MustCompile(`累计([\d.]+)`)
 	reBitptSeedSummary = regexp.MustCompile(`当前上传的种子\((\d+)个,\s*共([\d.]+\s*[KMGT]B)\)`)
 	reNexusSeedSummary = regexp.MustCompile(`(?is)(?:<b>\s*)?(\d[\d,]*)(?:\s*</b>)?\s*(?:条记录|个种子|records?)\s*[|｜,，/]\s*(?:总大小|总体积|总容量|共|Total\s*size)\s*[:：]?\s*([\d,.]+\s*(?:[KMGTPE]i?B|B))`)
+	reNexusSeedStatCnt = regexp.MustCompile(`(?i)总做种数[:：\s]+(\d+)`)
+	reNexusSeedStatSz  = regexp.MustCompile(`(?i)总做种体积[:：\s]+([\d,.\s]+(?:[KMGTPE]i?B|B))`)
 	reSeedingPageParam = regexp.MustCompile(`[?&]page=(\d+)\b`)
 )
+
+func prepareNexusHTML(htmlText string) string {
+	cleaned := rePreparePx.ReplaceAllString(htmlText, "")
+	return rePrepareHashNum.ReplaceAllString(cleaned, "")
+}
 
 const maxPaginatedSeedingPages = 50
 
 func parseNexusPhp(data *SiteUserData, pages *ParsedSitePages, indexHTML, detailHTML, seedingHTML string, isProject bool) {
-	if m := reNexusUserID.FindStringSubmatch(indexHTML); len(m) == 2 {
+	preparedIndex := prepareNexusHTML(indexHTML)
+	if m := reNexusUserID.FindStringSubmatch(preparedIndex); len(m) == 2 {
 		data.UserID = m[1]
 		pages.DetailPath = "userdetails.php?id=" + m[1]
 		if isProject {
@@ -261,8 +272,8 @@ func parseNexusPhp(data *SiteUserData, pages *ParsedSitePages, indexHTML, detail
 			pages.SeedingPath = "getusertorrentlistajax.php?userid=" + m[1] + "&type=seeding"
 		}
 	}
-	parseChineseTraffic(data, indexHTML)
-	if m := reLeechingCN.FindStringSubmatch(indexHTML); len(m) == 2 {
+	parseChineseTraffic(data, preparedIndex)
+	if m := reLeechingCN.FindStringSubmatch(preparedIndex); len(m) == 2 {
 		data.Leeching = userDataInt64(m[1])
 	}
 
@@ -291,41 +302,85 @@ func parseNexusPhp(data *SiteUserData, pages *ParsedSitePages, indexHTML, detail
 				data.Bonus = parseFloatComma(m[1])
 			}
 		}
-		if msgParent := doc.Find(`a[href*="messages.php"]`).First().Parent(); msgParent.Length() > 0 {
-			txt := strings.TrimSpace(msgParent.Text())
-			if m := reMessageUnread.FindStringSubmatch(txt); len(m) == 2 {
-				data.MessageUnread = int(userDataInt64(m[1]))
+		if data.Bonus == 0 {
+			if m := reNexusMyBonusCtx.FindStringSubmatch(preparedIndex); len(m) == 2 {
+				data.Bonus = parseFloatComma(m[1])
 			}
 		}
+		if msgParent := doc.Find(`a[href*="messages.php"]`).First().Parent(); msgParent.Length() > 0 {
+			txt := strings.TrimSpace(msgParent.Text())
+			matches := reMessageUnread.FindAllStringSubmatch(txt, -1)
+			for i := len(matches) - 1; i >= 0; i-- {
+				if len(matches[i]) >= 3 && strings.TrimSpace(matches[i][2]) != "" {
+					continue
+				}
+				data.MessageUnread = int(userDataInt64(matches[i][1]))
+				break
+			}
+		}
+	}
+
+	if seedingHTML != "" {
+		parseGenericSeedingTable(data, seedingHTML, 2, 3)
 	}
 
 	if detailHTML != "" {
 		if doc, err := goquery.NewDocumentFromReader(strings.NewReader(detailHTML)); err == nil {
 			doc.Find("tr").Each(func(_ int, tr *goquery.Selection) {
-				label := strings.TrimSpace(tr.Find("td.rowhead").First().Text())
-				valCell := tr.Find("td.rowfollow").First()
+				var label string
+				var valCell *goquery.Selection
+				if head := tr.Find("td.rowhead").First(); head.Length() > 0 {
+					label = strings.TrimSpace(head.Text())
+					valCell = tr.Find("td.rowfollow").First()
+				} else {
+					tds := tr.ChildrenFiltered("td")
+					if tds.Length() < 2 {
+						return
+					}
+					label = strings.TrimSpace(tds.Eq(0).Text())
+					valCell = tds.Eq(1)
+				}
+				if valCell == nil || valCell.Length() == 0 {
+					return
+				}
 				valText := strings.TrimSpace(valCell.Text())
 				switch {
-				case strings.Contains(label, "等级") || strings.EqualFold(label, "Class"):
+				case strings.Contains(label, "等级") || strings.Contains(label, "等級") || strings.EqualFold(label, "Class"):
 					if alt, ok := valCell.Find("img").First().Attr("title"); ok && strings.TrimSpace(alt) != "" {
 						s := strings.TrimSpace(alt)
 						data.UserLevel = &s
 					} else if valText != "" {
 						data.UserLevel = &valText
 					}
-				case strings.Contains(label, "加入日期") || strings.Contains(label, "Join"):
+				case strings.Contains(label, "加入日期") || strings.Contains(label, "注册日期") || strings.Contains(label, "Join"):
 					if parts := strings.Split(valText, "("); len(parts) > 0 {
 						j := strings.TrimSpace(parts[0])
 						if j != "" {
-							data.JoinAt = &j
+							data.JoinAt = userDataDateTime(j)
 						}
+					}
+				case (label == "魔力值" || label == "猫粮") && data.Bonus == 0:
+					if m := reBonusNumber.FindStringSubmatch(valText); len(m) == 2 {
+						data.Bonus = parseFloatComma(m[1])
+					}
+				case label == "做种统计":
+					if data.Seeding == 0 {
+						if m := reNexusSeedStatCnt.FindStringSubmatch(valText); len(m) == 2 {
+							data.Seeding = userDataInt64(m[1])
+						}
+					}
+					if data.SeedingSize == 0 {
+						if m := reNexusSeedStatSz.FindStringSubmatch(valText); len(m) == 2 {
+							data.SeedingSize = parseHumanFileSize(m[1])
+						}
+					}
+				case label == "当前上传" && data.Seeding == 0:
+					if subHTML, herr := valCell.Html(); herr == nil && strings.TrimSpace(subHTML) != "" {
+						parseGenericSeedingTable(data, subHTML, 3, 4)
 					}
 				}
 			})
 		}
-	}
-	if seedingHTML != "" {
-		parseGenericSeedingTable(data, seedingHTML, 2, 3)
 	}
 }
 
@@ -1069,11 +1124,11 @@ func detectSeedingHeaderColumns(cells *goquery.Selection, defaultSizeIdx, defaul
 				hasSeedersImg = true
 			}
 		})
-		if foundSize < 0 && (hasSizeImg || txt == "大小" || txt == "体积" || txt == "容量" || txt == "size") {
+		if foundSize < 0 && (hasSizeImg || txt == "大小" || txt == "尺寸" || txt == "体积" || txt == "容量" || txt == "size") {
 			foundSize = idx
 		}
 		if foundSeeders < 0 && (hasSeedersImg || txt == "种子" || txt == "种子数" || txt == "做种" ||
-			txt == "做种数" || txt == "顺种" || txt == "保种" || txt == "seeders" || txt == "seeding") {
+			txt == "做种数" || txt == "在做种" || txt == "做种者" || txt == "顺种" || txt == "保种" || txt == "seeders" || txt == "seeding") {
 			foundSeeders = idx
 		}
 	})
@@ -1129,17 +1184,17 @@ func parseHumanFileSize(raw string) int64 {
 		unit := strings.ToUpper(strings.TrimSpace(m[2]))
 		switch unit {
 		case "B":
-			return int64(num)
+			return int64(math.Round(num))
 		case "KB", "KIB":
-			return int64(num * 1024)
+			return int64(math.Round(num * 1024))
 		case "MB", "MIB":
-			return int64(num * 1024 * 1024)
+			return int64(math.Round(num * 1024 * 1024))
 		case "GB", "GIB":
-			return int64(num * 1024 * 1024 * 1024)
+			return int64(math.Round(num * 1024 * 1024 * 1024))
 		case "TB", "TIB":
-			return int64(num * 1024 * 1024 * 1024 * 1024)
+			return int64(math.Round(num * 1024 * 1024 * 1024 * 1024))
 		case "PB", "PIB":
-			return int64(num * 1024 * 1024 * 1024 * 1024 * 1024)
+			return int64(math.Round(num * 1024 * 1024 * 1024 * 1024 * 1024))
 		}
 	}
 	return userDataInt64(s)

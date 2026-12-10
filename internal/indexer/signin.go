@@ -183,6 +183,9 @@ func classifySignInHTML(html string) (SiteSignInOutcome, error) {
 
 func isLoginPageHTML(lower string) bool {
 	if strings.Contains(lower, `action="takelogin.php"`) ||
+		strings.Contains(lower, `action='takelogin.php'`) ||
+		strings.Contains(lower, `type="password"`) ||
+		strings.Contains(lower, `type='password'`) ||
 		strings.Contains(lower, `name="password"`) && strings.Contains(lower, `login.php`) ||
 		strings.Contains(lower, "未登录") ||
 		strings.Contains(lower, "请先登录") {

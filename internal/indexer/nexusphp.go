@@ -434,6 +434,9 @@ func (a *NexusPHPAdapter) TestSite(ctx context.Context) error {
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return siteTestFailure("站点返回认证失败")
 	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return &HTTPStatusError{StatusCode: resp.StatusCode}
+	}
 	if nexusPHPLooksUnauthenticated(resp.Body) {
 		return siteTestFailure("站点 Cookie 已失效或需要重新登录")
 	}

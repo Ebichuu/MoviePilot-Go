@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +13,18 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/mediaserver"
 	"github.com/moviepilot-go/moviepilot-go/internal/mediaserver/emby"
 )
+
+// MediaServerSyncRuntime 对外暴露媒体服务器同步运行时，供集成与差异测试复用真实同步逻辑。
+type MediaServerSyncRuntime = mediaServerRuntime
+
+// NewMediaServerSyncRuntime 按媒体服务器快照构造用于后台媒体库同步的运行时。
+func NewMediaServerSyncRuntime(
+	snapshot mediaconfig.Snapshot,
+	timeout time.Duration,
+	logger *slog.Logger,
+) (*MediaServerSyncRuntime, error) {
+	return buildMediaServerRuntime(snapshot, timeout, logger)
+}
 
 const (
 	// mediaServerItemPageSize bounds every user-scoped item page the same way
