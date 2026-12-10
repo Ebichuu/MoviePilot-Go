@@ -362,34 +362,136 @@ func EvaluateWithOptions(repoRoot string, manifest Manifest, opts EvaluateOption
 			}
 		}
 
-		apiStats, apiErr := evaluateAPIDifferential(repoRoot, trimmedV2, opts.V2Python, addResult)
-		if apiErr != nil {
-			liveStats = append(liveStats, LiveDiffDomainStat{
-				Domain:        "api",
-				CheckDomain:   "diff_api",
-				Ran:           false,
-				SkippedReason: apiErr.Error(),
-			})
-			if opts.RequireV2 {
-				rep.Differential = diffSummary
-				rep.Coverage, rep.CoverageSummary = buildDomainCoverage(domainCounts, diffSummary, liveStats...)
-				return rep, fmt.Errorf("api live V2 differential failed: %w", apiErr)
+		apiSuites := []struct {
+			domain      string
+			checkDomain string
+			eval        func(repoRoot, v2Root, v2Python string, addResult func(domain, item string, ok bool, detail string)) (APIDiffStats, error)
+			assign      func(st APIDiffStats)
+		}{
+			{
+				domain:      "api",
+				checkDomain: "diff_api",
+				eval:        evaluateAPIDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.APITotal = st.Total
+					diffSummary.APIPass = st.Passed
+					diffSummary.APIFail = st.Failed
+				},
+			},
+			{
+				domain:      "api_auth",
+				checkDomain: "diff_api_auth",
+				eval:        evaluateAPIAuthDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.APIAuthTotal = st.Total
+					diffSummary.APIAuthPass = st.Passed
+					diffSummary.APIAuthFail = st.Failed
+				},
+			},
+			{
+				domain:      "api_history",
+				checkDomain: "diff_api_history",
+				eval:        evaluateAPIHistoryDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.APIHistoryTotal = st.Total
+					diffSummary.APIHistoryPass = st.Passed
+					diffSummary.APIHistoryFail = st.Failed
+				},
+			},
+			{
+				domain:      "api_storage",
+				checkDomain: "diff_api_storage",
+				eval:        evaluateAPIStorageDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.APIStorageTotal = st.Total
+					diffSummary.APIStoragePass = st.Passed
+					diffSummary.APIStorageFail = st.Failed
+				},
+			},
+			{
+				domain:      "api_transfer",
+				checkDomain: "diff_api_transfer",
+				eval:        evaluateAPITransferDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.APITransferTotal = st.Total
+					diffSummary.APITransferPass = st.Passed
+					diffSummary.APITransferFail = st.Failed
+				},
+			},
+			{
+				domain:      "api_download",
+				checkDomain: "diff_api_download",
+				eval:        evaluateAPIDownloadDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.APIDownloadTotal = st.Total
+					diffSummary.APIDownloadPass = st.Passed
+					diffSummary.APIDownloadFail = st.Failed
+				},
+			},
+			{
+				domain:      "api_system_write",
+				checkDomain: "diff_api_system_write",
+				eval:        evaluateAPISystemWriteDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.APISystemWriteTotal = st.Total
+					diffSummary.APISystemWritePass = st.Passed
+					diffSummary.APISystemWriteFail = st.Failed
+				},
+			},
+			{
+				domain:      "api_site_write",
+				checkDomain: "diff_api_site_write",
+				eval:        evaluateAPISiteWriteDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.APISiteWriteTotal = st.Total
+					diffSummary.APISiteWritePass = st.Passed
+					diffSummary.APISiteWriteFail = st.Failed
+				},
+			},
+			{
+				domain:      "api_users_mfa",
+				checkDomain: "diff_api_users_mfa",
+				eval:        evaluateAPIUsersMFADifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.APIUsersMFATotal = st.Total
+					diffSummary.APIUsersMFAPass = st.Passed
+					diffSummary.APIUsersMFAFail = st.Failed
+				},
+			},
+		}
+
+		for _, suite := range apiSuites {
+			st, suiteErr := suite.eval(repoRoot, trimmedV2, opts.V2Python, addResult)
+			if suiteErr != nil {
+				liveStats = append(liveStats, LiveDiffDomainStat{
+					Domain:        suite.domain,
+					CheckDomain:   suite.checkDomain,
+					Ran:           false,
+					SkippedReason: suiteErr.Error(),
+				})
+				if opts.RequireV2 {
+					rep.Differential = diffSummary
+					rep.Coverage, rep.CoverageSummary = buildDomainCoverage(domainCounts, diffSummary, liveStats...)
+					return rep, fmt.Errorf("%s live V2 differential failed: %w", suite.domain, suiteErr)
+				}
+				continue
 			}
-		} else {
 			diffSummary.Ran = true
-			diffSummary.TotalCases += apiStats.Total
-			diffSummary.PassedCases += apiStats.Passed
-			diffSummary.FailedCases += apiStats.Failed
-			diffSummary.APITotal = apiStats.Total
-			diffSummary.APIPass = apiStats.Passed
-			diffSummary.APIFail = apiStats.Failed
+			diffSummary.TotalCases += st.Total
+			diffSummary.PassedCases += st.Passed
+			diffSummary.FailedCases += st.Failed
+			suite.assign(st)
+			checkDomain := strings.TrimSpace(st.Domain)
+			if checkDomain == "" {
+				checkDomain = suite.checkDomain
+			}
 			liveStats = append(liveStats, LiveDiffDomainStat{
-				Domain:      "api",
-				CheckDomain: apiStats.Domain,
+				Domain:      suite.domain,
+				CheckDomain: checkDomain,
 				Ran:         true,
-				Total:       apiStats.Total,
-				Passed:      apiStats.Passed,
-				Failed:      apiStats.Failed,
+				Total:       st.Total,
+				Passed:      st.Passed,
+				Failed:      st.Failed,
 			})
 		}
 	}

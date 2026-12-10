@@ -37,8 +37,8 @@ func TestV2ParityManifestAgainstGoCodebase(t *testing.T) {
 		if !report.Differential.Ran {
 			t.Fatalf("V2_PARITY_REQUIRE is set, but live V2 differential did not run (reason: %s)", report.Differential.SkippedReason)
 		}
-		if report.CoverageSummary.LiveDomainsTotal == 0 {
-			t.Fatalf("V2_PARITY_REQUIRE is set, but 0 live differential domains were registered")
+		if report.CoverageSummary.LiveDomainsTotal != 13 {
+			t.Fatalf("V2_PARITY_REQUIRE is set, expected 13 registered live differential domains, got %d", report.CoverageSummary.LiveDomainsTotal)
 		}
 		if report.CoverageSummary.LiveDomainsAligned != report.CoverageSummary.LiveDomainsTotal {
 			t.Errorf("expected all %d live differential domains ALIGNED, got %d aligned / %d diverged / %d skipped",
@@ -76,7 +76,7 @@ func TestCoverageGovernanceStrictSeparation(t *testing.T) {
 	}
 
 	// 1. When live V2 differential is skipped, ZERO domains may be marked ALIGNED
-	//    and all 5 registered live domains appear as UNVERIFIED_INVENTORY in order.
+	//    and all 13 registered live domains appear as UNVERIFIED_INVENTORY in order.
 	skippedCov, skippedSum := buildDomainCoverage(staticCounts, DifferentialSummary{
 		Ran:           false,
 		SkippedReason: "v2-root not provided",
@@ -84,10 +84,14 @@ func TestCoverageGovernanceStrictSeparation(t *testing.T) {
 	if skippedSum.LiveDomainsAligned != 0 {
 		t.Fatalf("expected 0 ALIGNED domains when live V2 is skipped, got %d", skippedSum.LiveDomainsAligned)
 	}
-	if skippedSum.LiveDomainsTotal != 5 || skippedSum.LiveDomainsSkipped != 5 {
-		t.Fatalf("expected 5/5 skipped live domains, got total=%d skipped=%d", skippedSum.LiveDomainsTotal, skippedSum.LiveDomainsSkipped)
+	if skippedSum.LiveDomainsTotal != 13 || skippedSum.LiveDomainsSkipped != 13 {
+		t.Fatalf("expected 13/13 skipped live domains, got total=%d skipped=%d", skippedSum.LiveDomainsTotal, skippedSum.LiveDomainsSkipped)
 	}
-	expectedLiveOrder := []string{"transfer", "workflow", "subscription", "search", "api"}
+	expectedLiveOrder := []string{
+		"transfer", "workflow", "subscription", "search", "api",
+		"api_auth", "api_history", "api_storage", "api_transfer",
+		"api_download", "api_system_write", "api_site_write", "api_users_mfa",
+	}
 	var gotSkippedLive []string
 	for _, entry := range skippedCov {
 		if entry.Status == CoverageAligned {
@@ -114,17 +118,18 @@ func TestCoverageGovernanceStrictSeparation(t *testing.T) {
 	if strings.Contains(skippedOut, "passed (0 gaps)") {
 		t.Errorf("stdout must never print misleading 'passed (0 gaps)' summary:\n%s", skippedOut)
 	}
-	if !strings.Contains(skippedOut, "Live V2-vs-Go Aligned Domains: 0/5") {
-		t.Errorf("stdout missing 'Live V2-vs-Go Aligned Domains: 0/5':\n%s", skippedOut)
+	if !strings.Contains(skippedOut, "Live V2-vs-Go Aligned Domains: 0/13") {
+		t.Errorf("stdout missing 'Live V2-vs-Go Aligned Domains: 0/13':\n%s", skippedOut)
 	}
 	if !strings.Contains(skippedOut, "Unverified Inventory-Only Domains:") {
 		t.Errorf("stdout missing 'Unverified Inventory-Only Domains:':\n%s", skippedOut)
 	}
 
 	// 2. Live V2 passing for transfer + subscription + search, diverging for workflow,
-	//    skipped for api: only passing live domains earn ALIGNED; static/behavioral
-	//    domains stay UNVERIFIED_INVENTORY and diff_* check domains never leak.
-	liveCounts := make(map[string]domainCounter, len(staticCounts)+5)
+	//    skipped for api and the 8 newly registered suites: only passing live domains
+	//    earn ALIGNED; static/behavioral domains stay UNVERIFIED_INVENTORY and diff_*
+	//    check domains never leak.
+	liveCounts := make(map[string]domainCounter, len(staticCounts)+13)
 	for k, v := range staticCounts {
 		liveCounts[k] = v
 	}
@@ -133,6 +138,14 @@ func TestCoverageGovernanceStrictSeparation(t *testing.T) {
 	liveCounts["diff_subscription"] = domainCounter{Total: 12, Passed: 12}
 	liveCounts["diff_search"] = domainCounter{Total: 8, Passed: 8}
 	liveCounts["diff_api"] = domainCounter{Total: 26, Passed: 15, Failed: 11}
+	liveCounts["diff_api_auth"] = domainCounter{Total: 312, Passed: 312}
+	liveCounts["diff_api_history"] = domainCounter{Total: 20, Passed: 20}
+	liveCounts["diff_api_storage"] = domainCounter{Total: 30, Passed: 30}
+	liveCounts["diff_api_transfer"] = domainCounter{Total: 32, Passed: 32}
+	liveCounts["diff_api_download"] = domainCounter{Total: 20, Passed: 20}
+	liveCounts["diff_api_system_write"] = domainCounter{Total: 25, Passed: 25}
+	liveCounts["diff_api_site_write"] = domainCounter{Total: 27, Passed: 27}
+	liveCounts["diff_api_users_mfa"] = domainCounter{Total: 79, Passed: 79}
 
 	liveDiff := DifferentialSummary{
 		Ran:               true,
@@ -158,7 +171,7 @@ func TestCoverageGovernanceStrictSeparation(t *testing.T) {
 	}
 
 	liveCov, liveSum := buildDomainCoverage(liveCounts, liveDiff, extra...)
-	if liveSum.LiveDomainsTotal != 5 || liveSum.LiveDomainsAligned != 3 || liveSum.LiveDomainsDiverged != 1 || liveSum.LiveDomainsSkipped != 1 {
+	if liveSum.LiveDomainsTotal != 13 || liveSum.LiveDomainsAligned != 3 || liveSum.LiveDomainsDiverged != 1 || liveSum.LiveDomainsSkipped != 9 {
 		t.Fatalf("unexpected live summary: %+v", liveSum)
 	}
 
@@ -181,7 +194,11 @@ func TestCoverageGovernanceStrictSeparation(t *testing.T) {
 	if statusByDomain["api"] != CoverageUnverifiedInventory {
 		t.Errorf("api (skipped) expected UNVERIFIED_INVENTORY, got %s", statusByDomain["api"])
 	}
-	for _, leaked := range []string{"diff_transfer", "diff_workflow", "diff_subscription", "diff_search", "diff_api"} {
+	for _, leaked := range []string{
+		"diff_transfer", "diff_workflow", "diff_subscription", "diff_search", "diff_api",
+		"diff_api_auth", "diff_api_history", "diff_api_storage", "diff_api_transfer",
+		"diff_api_download", "diff_api_system_write", "diff_api_site_write", "diff_api_users_mfa",
+	} {
 		if _, exists := statusByDomain[leaked]; exists {
 			t.Errorf("live diff check domain %q leaked into coverage table", leaked)
 		}
@@ -200,45 +217,62 @@ func TestCoverageGovernanceStrictSeparation(t *testing.T) {
 		Coverage:        liveCov,
 		CoverageSummary: liveSum,
 	})
-	if !strings.Contains(liveOut, "Live V2-vs-Go Aligned Domains: 3/5 (transfer: 39/39, subscription: 12/12, search: 8/8)") {
+	if !strings.Contains(liveOut, "Live V2-vs-Go Aligned Domains: 3/13 (transfer: 39/39, subscription: 12/12, search: 8/8)") {
 		t.Errorf("unexpected aligned line in live report:\n%s", liveOut)
 	}
-	if !strings.Contains(liveOut, "Live V2-vs-Go Diverged Domains: 1/5 (workflow: 28/29 passed, 1 failed)") {
+	if !strings.Contains(liveOut, "Live V2-vs-Go Diverged Domains: 1/13 (workflow: 28/29 passed, 1 failed)") {
 		t.Errorf("unexpected diverged line in live report:\n%s", liveOut)
 	}
 
-	// 3. All 5 registered domains populated directly via DifferentialSummary without extraLive.
-	allFiveDiff := DifferentialSummary{
-		Ran:               true,
-		V2Version:         "v2.15.6",
-		PythonVersion:     "3.12.15",
-		TotalCases:        172,
-		PassedCases:       150,
-		FailedCases:       22,
-		TransferTotal:     39,
-		TransferPass:      39,
-		WorkflowTotal:     29,
-		WorkflowPass:      29,
-		SubscriptionTotal: 56,
-		SubscriptionPass:  45,
-		SubscriptionFail:  11,
-		SearchTotal:       22,
-		SearchPass:        22,
-		APITotal:          26,
-		APIPass:           15,
-		APIFail:           11,
+	// 3. All 13 registered domains populated directly via DifferentialSummary without extraLive.
+	allThirteenDiff := DifferentialSummary{
+		Ran:                 true,
+		V2Version:           "v2.15.6",
+		PythonVersion:       "3.12.15",
+		TotalCases:          717,
+		PassedCases:         695,
+		FailedCases:         22,
+		TransferTotal:       39,
+		TransferPass:        39,
+		WorkflowTotal:       29,
+		WorkflowPass:        29,
+		SubscriptionTotal:   56,
+		SubscriptionPass:    45,
+		SubscriptionFail:    11,
+		SearchTotal:         22,
+		SearchPass:          22,
+		APITotal:            26,
+		APIPass:             15,
+		APIFail:             11,
+		APIAuthTotal:        312,
+		APIAuthPass:         312,
+		APIHistoryTotal:     20,
+		APIHistoryPass:      20,
+		APIStorageTotal:     30,
+		APIStoragePass:      30,
+		APITransferTotal:    32,
+		APITransferPass:     32,
+		APIDownloadTotal:    20,
+		APIDownloadPass:     20,
+		APISystemWriteTotal: 25,
+		APISystemWritePass:  25,
+		APISiteWriteTotal:   27,
+		APISiteWritePass:    27,
+		APIUsersMFATotal:    79,
+		APIUsersMFAPass:     79,
 	}
-	allFiveCov, allFiveSum := buildDomainCoverage(liveCounts, allFiveDiff)
-	if allFiveSum.LiveDomainsTotal != 5 || allFiveSum.LiveDomainsAligned != 3 || allFiveSum.LiveDomainsDiverged != 2 || allFiveSum.LiveDomainsSkipped != 0 {
-		t.Fatalf("unexpected 5-domain summary: %+v", allFiveSum)
+	allThirteenCov, allThirteenSum := buildDomainCoverage(liveCounts, allThirteenDiff)
+	if allThirteenSum.LiveDomainsTotal != 13 || allThirteenSum.LiveDomainsAligned != 11 || allThirteenSum.LiveDomainsDiverged != 2 || allThirteenSum.LiveDomainsSkipped != 0 {
+		t.Fatalf("unexpected 13-domain summary: %+v", allThirteenSum)
 	}
-	if strings.Join(allFiveSum.AlignedDomains, ",") != "transfer,workflow,search" {
-		t.Errorf("aligned domains = %v, want [transfer workflow search]", allFiveSum.AlignedDomains)
+	wantAligned := "transfer,workflow,search,api_auth,api_history,api_storage,api_transfer,api_download,api_system_write,api_site_write,api_users_mfa"
+	if strings.Join(allThirteenSum.AlignedDomains, ",") != wantAligned {
+		t.Errorf("aligned domains = %v, want [%s]", allThirteenSum.AlignedDomains, wantAligned)
 	}
-	if strings.Join(allFiveSum.DivergedDomains, ",") != "subscription,api" {
-		t.Errorf("diverged domains = %v, want [subscription api]", allFiveSum.DivergedDomains)
+	if strings.Join(allThirteenSum.DivergedDomains, ",") != "subscription,api" {
+		t.Errorf("diverged domains = %v, want [subscription api]", allThirteenSum.DivergedDomains)
 	}
-	if len(allFiveCov) == 0 {
+	if len(allThirteenCov) == 0 {
 		t.Fatalf("expected non-empty coverage table")
 	}
 }
@@ -276,7 +310,7 @@ func TestV2ParityRequireEnvEnforcement(t *testing.T) {
 		t.Fatalf("expected EvaluateWithOptions to fail when V2_PARITY_REQUIRE=1 and V2 root is missing")
 	}
 
-	// Missing V2 root without RequireV2 must report 0/5 aligned and all 5 live domains as UNVERIFIED_INVENTORY.
+	// Missing V2 root without RequireV2 must report 0/13 aligned and all 13 live domains as UNVERIFIED_INVENTORY.
 	t.Setenv("V2_PARITY_REQUIRE", "0")
 	missingRep, err := EvaluateWithOptions(repoRoot, manifest, EvaluateOptions{
 		V2Root:    filepath.Join(t.TempDir(), "missing-v2-root"),
@@ -285,16 +319,20 @@ func TestV2ParityRequireEnvEnforcement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected EvaluateWithOptions without RequireV2 to succeed when V2 root is missing: %v", err)
 	}
-	if missingRep.CoverageSummary.LiveDomainsTotal != 5 ||
+	if missingRep.CoverageSummary.LiveDomainsTotal != 13 ||
 		missingRep.CoverageSummary.LiveDomainsAligned != 0 ||
-		missingRep.CoverageSummary.LiveDomainsSkipped != 5 {
+		missingRep.CoverageSummary.LiveDomainsSkipped != 13 {
 		t.Fatalf("unexpected missing-V2 coverage summary: %+v", missingRep.CoverageSummary)
 	}
 	missingOut := formatParityReport(missingRep)
-	if !strings.Contains(missingOut, "Live V2-vs-Go Aligned Domains: 0/5") {
-		t.Errorf("missing expected 0/5 aligned header:\n%s", missingOut)
+	if !strings.Contains(missingOut, "Live V2-vs-Go Aligned Domains: 0/13") {
+		t.Errorf("missing expected 0/13 aligned header:\n%s", missingOut)
 	}
-	for _, dom := range []string{"transfer", "workflow", "subscription", "search", "api"} {
+	for _, dom := range []string{
+		"transfer", "workflow", "subscription", "search", "api",
+		"api_auth", "api_history", "api_storage", "api_transfer",
+		"api_download", "api_system_write", "api_site_write", "api_users_mfa",
+	} {
 		found := false
 		for _, entry := range missingRep.Coverage {
 			if entry.Domain == dom {

@@ -618,10 +618,13 @@ func authDiffIsRouteMissing(status int, body string) bool {
 }
 
 func authDiffIsAuthRejected(normPath string, status int, body string) bool {
-	// Public login / WebAuthn finish endpoints return 401 when verifying empty credentials
-	// inside the handler itself (NOT an auth-gate rejection).
+	// Public login / ticket exchange / WebAuthn finish endpoints return 401 when verifying
+	// empty credentials/tickets inside the handler itself (NOT an auth-gate rejection).
 	if status == http.StatusUnauthorized {
 		if normPath == "/api/v1/login/access-token" && strings.Contains(body, "用户名或密码错误") {
+			return false
+		}
+		if normPath == "/api/v1/auth/exchange" && strings.Contains(body, "认证票据无效或已过期") {
 			return false
 		}
 		if normPath == "/api/v1/mfa/passkey/authenticate/finish" && strings.Contains(body, "认证失败") {

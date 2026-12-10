@@ -2070,22 +2070,18 @@ func opsDiffCompareSystemWriteResponse(id string, v2Res, goRes APIProbeResponse)
 		"system_write:upgrade_invalid_object":
 		return opsDiffCompareStatusOnly(v2Res, goRes)
 	case "system_write:runscheduler2_wrong_token":
-		// V2 verify_apitoken returns HTTP 401; Go requireAPIToken (middleware.go, owned by auth-audit)
-		// currently returns HTTP 403 (or 401 once aligned). Verify both reject with JSON success=false.
+		// Both V2 verify_apitoken and Go requireAPIToken return HTTP 401 with JSON rejection.
 		if v2Res.StatusCode != http.StatusUnauthorized {
 			return false, fmt.Sprintf("unexpected V2 status=%d (want 401)", v2Res.StatusCode)
 		}
-		if goRes.StatusCode != http.StatusUnauthorized && goRes.StatusCode != http.StatusForbidden {
-			return false, fmt.Sprintf("Go status=%d (want 401 or 403)", goRes.StatusCode)
+		if goRes.StatusCode != http.StatusUnauthorized {
+			return false, fmt.Sprintf("Go status=%d (want 401)", goRes.StatusCode)
 		}
 		goMap, _ := goRes.JSON.(map[string]any)
 		if goMap["success"] != false {
 			return false, fmt.Sprintf("Go success=%v (want false)", goMap["success"])
 		}
-		if goRes.StatusCode == http.StatusUnauthorized {
-			return true, "status=401 envelope matched"
-		}
-		return true, "V2=401 vs Go=403 (middleware.go requireAPIToken tracked for auth-audit); both rejected with success=false"
+		return true, "status=401 envelope matched"
 	case "system_write:runscheduler_unknown_jobid":
 		// V2 Scheduler.start silently no-ops unknown job IDs and returns 200 success=true.
 		// Go (mediaserver_play.go) intentionally rejects unknown job IDs with 200 success=false ("后台服务不存在").

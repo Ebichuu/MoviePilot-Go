@@ -153,6 +153,126 @@ var registeredLiveDiffDomains = []LiveDiffDomainSpec{
 			}
 		},
 	},
+	{
+		Domain:      "api_auth",
+		CheckDomain: "diff_api_auth",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "api_auth",
+				CheckDomain:   "diff_api_auth",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.APIAuthTotal,
+				Passed:        diff.APIAuthPass,
+				Failed:        diff.APIAuthFail,
+			}
+		},
+	},
+	{
+		Domain:      "api_history",
+		CheckDomain: "diff_api_history",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "api_history",
+				CheckDomain:   "diff_api_history",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.APIHistoryTotal,
+				Passed:        diff.APIHistoryPass,
+				Failed:        diff.APIHistoryFail,
+			}
+		},
+	},
+	{
+		Domain:      "api_storage",
+		CheckDomain: "diff_api_storage",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "api_storage",
+				CheckDomain:   "diff_api_storage",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.APIStorageTotal,
+				Passed:        diff.APIStoragePass,
+				Failed:        diff.APIStorageFail,
+			}
+		},
+	},
+	{
+		Domain:      "api_transfer",
+		CheckDomain: "diff_api_transfer",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "api_transfer",
+				CheckDomain:   "diff_api_transfer",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.APITransferTotal,
+				Passed:        diff.APITransferPass,
+				Failed:        diff.APITransferFail,
+			}
+		},
+	},
+	{
+		Domain:      "api_download",
+		CheckDomain: "diff_api_download",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "api_download",
+				CheckDomain:   "diff_api_download",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.APIDownloadTotal,
+				Passed:        diff.APIDownloadPass,
+				Failed:        diff.APIDownloadFail,
+			}
+		},
+	},
+	{
+		Domain:      "api_system_write",
+		CheckDomain: "diff_api_system_write",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "api_system_write",
+				CheckDomain:   "diff_api_system_write",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.APISystemWriteTotal,
+				Passed:        diff.APISystemWritePass,
+				Failed:        diff.APISystemWriteFail,
+			}
+		},
+	},
+	{
+		Domain:      "api_site_write",
+		CheckDomain: "diff_api_site_write",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "api_site_write",
+				CheckDomain:   "diff_api_site_write",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.APISiteWriteTotal,
+				Passed:        diff.APISiteWritePass,
+				Failed:        diff.APISiteWriteFail,
+			}
+		},
+	},
+	{
+		Domain:      "api_users_mfa",
+		CheckDomain: "diff_api_users_mfa",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "api_users_mfa",
+				CheckDomain:   "diff_api_users_mfa",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.APIUsersMFATotal,
+				Passed:        diff.APIUsersMFAPass,
+				Failed:        diff.APIUsersMFAFail,
+			}
+		},
+	},
 }
 
 type domainCounter struct {

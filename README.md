@@ -65,6 +65,33 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
 - **其他第三方通知渠道**（仅保留 Telegram 与 WebPush，不维护微信 / Slack / Bark / SynologyChat / VoceChat 等）
 - **国产 NAS 专属影视墙**（飞牛 / 绿联 / 极空间）
 
+## V2 对齐进度（双边实测覆盖清单）
+
+> **对齐判定规则**：只有经过上游 Python V2（`v2.15.6`）与 Go 后端**双边实测**且 **100% 一致**的模块才标记为 `ALIGNED`（已对齐）；静态清单检查与 Go 单侧行为测试仅作为覆盖清单，统一标记为 `UNVERIFIED_INVENTORY`，**不计入已对齐**。
+
+当前实测汇总（`go run ./tools/v2-parity -v2-root <moviepilot_v2> -require-v2`）：**13/13** 个双边实测域全部 `ALIGNED`（**723/723** 用例一致，0 偏差）；另有 16 个静态/Go 单侧检查域（273/273）保持 `UNVERIFIED_INVENTORY`。
+
+| 域 / 模块 | 分级 | 状态 | 双边实测用例 | 覆盖范围 |
+| --- | --- | --- | --- | --- |
+| `transfer` | 核心引擎 | `ALIGNED` | `39/39` | 媒体路径识别、命名模板渲染、洗版覆盖（`never`/`size`/`always`/`latest`）、蓝光 BDMV、伴生字幕/音轨 |
+| `workflow` | 核心引擎 | `ALIGNED` | `29/29` | 种子过滤规则、条件表达式求值、DAG 分支与汇合调度 |
+| `subscription` | 核心引擎 | `ALIGNED` | `56/56` | 订阅匹配、季集过滤、洗版优先级梯度、订阅状态流转 |
+| `search` | 核心引擎 | `ALIGNED` | `28/28` | 种子标题解析、搜索结果过滤、去重与排序 |
+| `api` | 核心 API | `ALIGNED` | `26/26` | 基础 HTTP API 只读与响应契约 |
+| `api_auth` | 全量鉴权 | `ALIGNED` | `312/312` | 全量在范围内 V2 HTTP 接口（312/312）鉴权分层与防水平越权（含 `/api/v2` 镜像） |
+| `api_history` | Priority-1 | `ALIGNED` | `25/25` | 整理历史与下载历史查询、删除及关联文件/记录副作用 |
+| `api_storage` | Priority-1 | `ALIGNED` | `31/31` | 本地存储浏览、建目录、重命名、删除、上传/下载与路径穿越防护 |
+| `api_transfer` | Priority-1 | `ALIGNED` | `26/26` | 手动整理（`move`/`copy`/`link`/`softlink`）、命名预览与整理队列状态 |
+| `api_download` | Priority-1 | `ALIGNED` | `21/21` | 下载器任务查询、开始/暂停/删除（含 `delete_files` 联动）与状态对账 |
+| `api_system_write` | Priority-1 | `ALIGNED` | `29/29` | `/system/env` 持久化、系统设置写入、定时任务触发与重启/升级接口 |
+| `api_site_write` | Priority-1 | `ALIGNED` | `22/22` | 站点增删改、优先级/开关更新、CookieCloud 同步与索引器配置写入 |
+| `api_users_mfa` | Priority-1 | `ALIGNED` | `79/79` | 登录令牌、票据兑换、用户 CRUD/头像/权限、TOTP MFA 与 Passkey/WebAuthn（25 个接口 + 落库状态） |
+| 订阅/工作流写操作、媒体/探索/刮削、媒体库/仪表板 | Priority-2 | `UNVERIFIED_INVENTORY` | 待双边对比 | `/subscribe/*` 写操作与 Seerr、`/workflow/*` 写操作、`/media/*`、`/discover/*`、`/recommend/*`、`/mediaserver/*`、`/dashboard/*` |
+| 通知/字幕/插件/Webhook/杂项接口 | Priority-3 | `UNVERIFIED_INVENTORY` | 待双边对比 | `/message/*`、`/subtitle/*`、`/plugin/*`、`/webhook/*` 及其他长尾只读接口 |
+| 后台周期任务与异步工作流闭环 | Background | `UNVERIFIED_INVENTORY` | 待双边对比 | RSS 轮询、自动订阅搜索与洗版、目录监控、下载对账、站点签到与媒体库同步等后台任务 |
+
+> **不纳入对比范围（45 个原版接口，共 357 个 V2 接口中的裁剪边界）**：AI / LLM / Agent / MCP（31 个）+ AI 辅助路由（3 个）+ Python 插件市场（6 个）+ 非 Telegram / WebPush 第三方通知渠道（5 个），其余 **312/312** 个在范围内接口均已纳入全量鉴权对比并按优先级推进功能双边实测。
+
 ## 快速开始
 
 ### Docker Compose 部署（推荐）
