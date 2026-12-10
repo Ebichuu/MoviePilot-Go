@@ -14,7 +14,58 @@ import (
 
 // tmdbSeasons 对应 V2 `GET /tmdb/seasons/{tmdbid}`：返回该剧集的季列表。
 func (d Dependencies) tmdbSeasons(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, d.tmdbSeasonList(r, chi.URLParam(r, "tmdbid"), -1))
+	tmdbID := chi.URLParam(r, "tmdbid")
+	if rawSeasons, ok := d.tmdbRawSeasons(r, tmdbID, -1, false); ok {
+		writeJSON(w, http.StatusOK, rawSeasons)
+		return
+	}
+	writeJSON(w, http.StatusOK, d.tmdbSeasonList(r, tmdbID, -1))
+}
+
+// tmdbRawSeasons 直接从 TMDB `/3/tv/{id}` 提取完整季元数据（含 name/overview/poster_path/vote_average），
+// 对齐 V2 `TmdbSeason` / `MediaSeason`。仅当 TMDB 原生客户端可用时返回 ok=true。
+func (d Dependencies) tmdbRawSeasons(r *http.Request, tmdbID string, filterSeason int, hasFilter bool) ([]map[string]any, bool) {
+	cleanID := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(tmdbID), "tv:"), "movie:")
+	if cleanID == "" {
+		return nil, false
+	}
+	client, ok := d.tmdbClient()
+	if !ok {
+		return nil, false
+	}
+	raw, err := client.Raw(r.Context(), "tv/"+cleanID, nil)
+	if err != nil {
+		return nil, false
+	}
+	rawSeasons, ok := raw["seasons"].([]any)
+	if !ok {
+		return nil, false
+	}
+	seasons := make([]map[string]any, 0, len(rawSeasons))
+	for _, entry := range rawSeasons {
+		obj, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		sn, hasSN := anyToInt(obj["season_number"])
+		if !hasSN {
+			continue
+		}
+		if hasFilter && filterSeason >= 0 && sn != filterSeason {
+			continue
+		}
+		epCount, _ := anyToInt(obj["episode_count"])
+		seasons = append(seasons, map[string]any{
+			"air_date":      obj["air_date"],
+			"episode_count": epCount,
+			"name":          obj["name"],
+			"overview":      obj["overview"],
+			"poster_path":   obj["poster_path"],
+			"season_number": sn,
+			"vote_average":  obj["vote_average"],
+		})
+	}
+	return seasons, true
 }
 
 // tmdbSeasonDetail 对应 V2 `GET /tmdb/{tmdbid}/{season}`：返回指定季的剧集列表（List[TmdbEpisode]）。
@@ -185,24 +236,55 @@ func tmdbCacheDelete(w http.ResponseWriter, r *http.Request) {
 	(Dependencies{}).tmdbCacheDelete(w, r)
 }
 
+type v2TMDBCacheItem struct {
+	Key          string `json:"key"`
+	Title        string `json:"title"`
+	Year         string `json:"year"`
+	MediaType    string `json:"media_type"`
+	TMDBID       int    `json:"tmdb_id"`
+	PosterPath   string `json:"poster_path"`
+	BackdropPath string `json:"backdrop_path"`
+}
+
 // tmdbCache 对应 V2 `GET /api/v1/tmdb/cache`：返回 TMDB 识别与详情缓存统计及列表。
 func (d Dependencies) tmdbCache(w http.ResponseWriter, _ *http.Request) {
 	if d.Metadata == nil {
 		writeJSON(w, http.StatusOK, Response{
 			Success: true,
-			Data: metadata.TMDBCacheSnapshot{
-				Data: []metadata.TMDBCacheEntry{},
+			Data: map[string]any{
+				"count":                    0,
+				"recognized":               0,
+				"unrecognized":             0,
+				"shared_recognized":        0,
+				"shared_recognize_enabled": false,
+				"data":                     []v2TMDBCacheItem{},
 			},
 		})
 		return
 	}
 	snap := d.Metadata.ListTMDBCache()
-	if snap.Data == nil {
-		snap.Data = []metadata.TMDBCacheEntry{}
+	items := make([]v2TMDBCacheItem, 0, len(snap.Data))
+	for _, entry := range snap.Data {
+		items = append(items, v2TMDBCacheItem{
+			Key:          entry.Key,
+			Title:        entry.Title,
+			Year:         entry.Year,
+			MediaType:    entry.MediaType,
+			TMDBID:       entry.TMDBID,
+			PosterPath:   entry.PosterPath,
+			BackdropPath: "",
+		})
 	}
 	writeJSON(w, http.StatusOK, Response{
 		Success: true,
-		Data:    snap,
+		Data: map[string]any{
+			"count":                    snap.Count,
+			"recognized":               snap.Recognized,
+			"unrecognized":             snap.Unrecognized,
+			"shared_recognized":        snap.SharedRecognized,
+			"shared_recognize_enabled": snap.SharedRecognizeEnabled,
+			"data":                     items,
+		},
 	})
 }
 
@@ -241,9 +323,17 @@ func (d Dependencies) tmdbCacheDelete(w http.ResponseWriter, r *http.Request) {
 	if err != nil && d.Logger != nil {
 		d.Logger.Warn("删除底层 TMDB 缓存键失败", "request_id", requestID(r.Context()), "key", rawKey, "error", err)
 	}
+	if !deleted {
+		writeJSON(w, http.StatusOK, Response{
+			Success: false,
+			Message: "TheMovieDb 识别缓存不存在",
+			Data:    map[string]any{"deleted": false},
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, Response{
 		Success: true,
-		Message: "删除TMDB缓存成功",
+		Message: "TheMovieDb 识别缓存删除成功",
 		Data:    map[string]any{"deleted": deleted},
 	})
 }

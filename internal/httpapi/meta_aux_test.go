@@ -103,8 +103,9 @@ func TestBangumiPassthroughSuccess(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	deps.bangumiSubject(recorder, chiRequest("GET", "", params, ""))
-	if body := recorder.Body.String(); !strings.Contains(body, `"name":"テスト"`) {
-		t.Fatalf("Bangumi 主体应原样透传: %s", body)
+	subject := decodeBody[map[string]any](t, recorder)
+	if subject["source"] != "bangumi" || subject["bangumi_id"] != float64(7) || subject["title"] != "テスト" {
+		t.Fatalf("Bangumi 主体应返回 V2 MediaInfo: %+v", subject)
 	}
 
 	recorder = httptest.NewRecorder()
@@ -141,17 +142,25 @@ func TestBangumiPassthroughFailure(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	deps.bangumiSubject(recorder, chiRequest("GET", "", map[string]string{"bangumiid": "7"}, ""))
 
-	// 上游失败对前端是 200 + success:false（不是 500），但要落一条可诊断的告警。
+	// 与 V2 `GET /bangumi/{bangumiid}` 对齐：上游失败返回 200 + 空 MediaInfo，同时记录告警日志。
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("状态码 = %d", recorder.Code)
 	}
-	envelope := decodeBody[Response](t, recorder)
-	if envelope.Success || !strings.Contains(envelope.Message, "请检查网络") {
-		t.Fatalf("信封 = %+v", envelope)
+	subject := decodeBody[map[string]any](t, recorder)
+	if subject["bangumi_id"] != nil || subject["title"] != nil {
+		t.Fatalf("失败时应返回空 MediaInfo，实际 = %+v", subject)
 	}
 	logged := buffer.String()
 	if !strings.Contains(logged, "Bangumi 请求失败") || !strings.Contains(logged, "v0/subjects/7") {
 		t.Fatalf("告警日志应带失败路径: %s", logged)
+	}
+
+	// 人物接口失败仍返回 200 + success:false 信封。
+	recorder = httptest.NewRecorder()
+	deps.bangumiPerson(recorder, chiRequest("GET", "", map[string]string{"person_id": "9"}, ""))
+	envelope := decodeBody[Response](t, recorder)
+	if envelope.Success || !strings.Contains(envelope.Message, "请检查网络") {
+		t.Fatalf("人物失败信封 = %+v", envelope)
 	}
 }
 

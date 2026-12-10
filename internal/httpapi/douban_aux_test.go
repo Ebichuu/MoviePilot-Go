@@ -35,7 +35,7 @@ func TestDoubanCreditPersonMapsFields(t *testing.T) {
 		Avatar:    doubanAvatar{Large: "https://img/large.jpg", Normal: "https://img/normal.jpg"},
 	}
 	person := entry.person()
-	if person.ID != "1234" || person.Name != "演员甲" {
+	if person.ID != 1234 || person.Name != "演员甲" {
 		t.Fatalf("基础字段映射错误: %+v", person)
 	}
 	if person.Avatar != "https://img/large.jpg" {

@@ -33,12 +33,35 @@ func (d Dependencies) bangumiPassthrough(w http.ResponseWriter, r *http.Request,
 	writeJSON(w, http.StatusOK, result)
 }
 
-// bangumiSubject 对应 V2 `GET /bangumi/{bangumiid}`。
+// bangumiSubject 对应 V2 `GET /bangumi/{bangumiid}`：返回统一 V2 `schemas.MediaInfo`（58 键）。
 func (d Dependencies) bangumiSubject(w http.ResponseWriter, r *http.Request) {
-	d.bangumiPassthrough(w, r, func(r *http.Request) string { return "v0/subjects/" + chi.URLParam(r, "bangumiid") })
+	if d.Metadata == nil {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "未配置元数据源"})
+		return
+	}
+	provider, ok := d.Metadata.Provider("bangumi")
+	bangumi, assertOK := provider.(*metadata.Bangumi)
+	if !ok || !assertOK || bangumi == nil {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "未配置 Bangumi 数据源"})
+		return
+	}
+	rawID := strings.TrimSpace(chi.URLParam(r, "bangumiid"))
+	if rawID == "" {
+		writeJSON(w, http.StatusOK, emptyMediaInfo())
+		return
+	}
+	item, err := d.Metadata.Detail(r.Context(), "bangumi", rawID)
+	if err != nil {
+		if d.Logger != nil {
+			d.Logger.Warn("Bangumi 请求失败", "path", "v0/subjects/"+rawID, "error", err)
+		}
+		writeJSON(w, http.StatusOK, emptyMediaInfo())
+		return
+	}
+	writeJSON(w, http.StatusOK, v2MediaInfo(item, 0))
 }
 
-// bangumiCredits 对应 V2 `GET /bangumi/credits/{bangumiid}`（人物列表）。
+// bangumiCredits 对应 V2 `GET /bangumi/credits/{bangumiid}`（人物列表，支持 page/count 分页）。
 //
 // 不能原样透传：V2 返回的是 MediaPerson 列表，每条要带 source="bangumi"（前端
 // PersonCard 靠 source 决定头像字段，bangumi 读 images.medium）。透传原始
@@ -83,7 +106,15 @@ func (d Dependencies) bangumiCredits(w http.ResponseWriter, r *http.Request) {
 		}
 		persons = append(persons, person)
 	}
-	writeJSON(w, http.StatusOK, persons)
+	page := creditsPageFromRequest(r)
+	count := parseHistoryInt(r.URL.Query().Get("count"), tmdbMediaListPageSize, 1, 100)
+	start := (page - 1) * count
+	if start >= len(persons) {
+		writeJSON(w, http.StatusOK, []any{})
+		return
+	}
+	end := min(start+count, len(persons))
+	writeJSON(w, http.StatusOK, persons[start:end])
 }
 
 // bangumiPerson 对应 V2 `GET /bangumi/person/{person_id}`。

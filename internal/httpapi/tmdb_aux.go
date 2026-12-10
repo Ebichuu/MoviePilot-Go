@@ -51,11 +51,11 @@ func tmdbMediaType(typeName string) string {
 
 const tmdbMediaListPageSize = 20
 
-// tmdbCollection 对应 V2 `GET /tmdb/collection/{collection_id}`，返回 `List[MediaInfo]`。
+// tmdbCollection 对应 V2 `GET /tmdb/collection/{collection_id}`，返回 `List[MediaInfo]`（支持 page/count 分页）。
 func (d Dependencies) tmdbCollection(w http.ResponseWriter, r *http.Request) {
 	items := []map[string]any{}
 	collectionID := strings.TrimSpace(chi.URLParam(r, "collection_id"))
-	if collectionID == "" || creditsPageFromRequest(r) > 1 {
+	if collectionID == "" {
 		writeJSON(w, http.StatusOK, items)
 		return
 	}
@@ -71,7 +71,10 @@ func (d Dependencies) tmdbCollection(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, items)
 		return
 	}
-	writeJSON(w, http.StatusOK, tmdbRawSliceToMediaInfos(raw["parts"], "movie", false))
+	all := tmdbRawSliceToMediaInfos(raw["parts"], "movie", false)
+	page := creditsPageFromRequest(r)
+	count := parseHistoryInt(r.URL.Query().Get("count"), tmdbMediaListPageSize, 1, 100)
+	writeJSON(w, http.StatusOK, paginateMaps(all, page, count))
 }
 
 // tmdbCreditsPageSize 是演职员分页大小，与 V2 的 count=24 一致。
@@ -80,11 +83,11 @@ const tmdbCreditsPageSize = 24
 // tmdbCredits 对应 V2 `GET /tmdb/credits/{tmdbid}/{type_name}`。
 //
 // 这个接口不能像其它 TMDB 接口那样原样透传：V2 返回的是 `List[MediaPerson]`
-// （只含 cast，每条补 source=themoviedb，profile_path 相对路径）。前端
+// （只含 cast，每条补 source=themoviedb，id 为数值型，profile_path 相对路径）。前端
 // PersonCardListView 是把响应当数组 concat 进列表的，透传 TMDB 的
 // `{id, cast, crew}` 对象会让整张演员卡片渲染成空白。
 func (d Dependencies) tmdbCredits(w http.ResponseWriter, r *http.Request) {
-	persons := []metadata.MediaPerson{}
+	persons := []map[string]any{}
 	tmdbID, err := strconv.Atoi(strings.TrimSpace(chi.URLParam(r, "tmdbid")))
 	if err != nil || tmdbID <= 0 {
 		writeJSON(w, http.StatusOK, persons)
@@ -107,7 +110,24 @@ func (d Dependencies) tmdbCredits(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, persons)
 		return
 	}
-	writeJSON(w, http.StatusOK, append(persons, list...))
+	for _, item := range list {
+		var personID any = item.ID
+		if n, convErr := strconv.Atoi(strings.TrimSpace(item.ID)); convErr == nil {
+			personID = n
+		}
+		entry := map[string]any{
+			"source":    item.Source,
+			"id":        personID,
+			"type":      item.Type,
+			"name":      item.Name,
+			"character": item.Character,
+		}
+		if item.ProfilePath != "" {
+			entry["profile_path"] = item.ProfilePath
+		}
+		persons = append(persons, entry)
+	}
+	writeJSON(w, http.StatusOK, persons)
 }
 
 // tmdbClient 取当前生效的 TMDB 客户端；未配置密钥时 ok 为 false。
@@ -148,11 +168,36 @@ func creditsPageFromRequest(r *http.Request) int {
 	return page
 }
 
-// tmdbPerson 对应 V2 `GET /tmdb/person/{person_id}`。
+// tmdbPerson 对应 V2 `GET /tmdb/person/{person_id}`：在 TMDB 原始人物详情基础上补齐 `source="themoviedb"` 与默认 `type=1`。
 func (d Dependencies) tmdbPerson(w http.ResponseWriter, r *http.Request) {
-	d.tmdbPassthrough(w, r, func(r *http.Request) (string, url.Values) {
-		return "person/" + chi.URLParam(r, "person_id"), nil
-	})
+	if d.Metadata == nil {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "未配置元数据源"})
+		return
+	}
+	provider, ok := d.Metadata.Provider("themoviedb")
+	tmdb, assertOK := provider.(*metadata.TMDB)
+	if !ok || !assertOK || tmdb == nil {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "未配置 TMDB 数据源"})
+		return
+	}
+	path := "person/" + chi.URLParam(r, "person_id")
+	result, err := tmdb.Raw(r.Context(), path, nil)
+	if err != nil {
+		if d.Logger != nil {
+			d.Logger.Warn("TMDB 透传失败", "path", path, "error", err)
+		}
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "TMDB 请求失败，请检查网络与凭据"})
+		return
+	}
+	if result != nil {
+		if _, hasSource := result["source"]; !hasSource {
+			result["source"] = "themoviedb"
+		}
+		if _, hasType := result["type"]; !hasType {
+			result["type"] = 1
+		}
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 // tmdbPersonCredits 对应 V2 `GET /tmdb/person/credits/{person_id}`，返回 `List[MediaInfo]`。

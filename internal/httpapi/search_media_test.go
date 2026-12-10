@@ -134,3 +134,66 @@ func TestSearchMediaStreamEmitsV2SSE(t *testing.T) {
 		t.Fatalf("非法 sites = (%d, %s)", recorder.Code, recorder.Header().Get("Content-Type"))
 	}
 }
+
+func TestSearchMediaRejectsMalformedNumericMediaID(t *testing.T) {
+	deps := searchMediaDeps(t)
+
+	for _, bad := range []string{"tmdb:not-a-number", "themoviedb:abc", "bangumi:xyz"} {
+		recorder := httptest.NewRecorder()
+		deps.searchMedia(recorder, searchMediaRequest("/search/media/"+bad, map[string]string{"mediaid": bad}))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("%s status = %d", bad, recorder.Code)
+		}
+		var env Response
+		if err := json.Unmarshal(recorder.Body.Bytes(), &env); err != nil {
+			t.Fatalf("%s unmarshal: %v", bad, err)
+		}
+		if env.Success || env.Message != "媒体ID格式错误" {
+			t.Fatalf("%s envelope = %+v", bad, env)
+		}
+
+		recorder = httptest.NewRecorder()
+		deps.searchMediaStream(recorder, searchMediaRequest("/search/media/"+bad+"/stream", map[string]string{"mediaid": bad}))
+		events := decodeSSEEvents(t, recorder.Body.String())
+		if len(events) != 1 || events[0]["type"] != "error" || events[0]["message"] != "媒体ID格式错误" {
+			t.Fatalf("%s stream events = %#v", bad, events)
+		}
+	}
+}
+
+func TestSearchLastContextParamsShape(t *testing.T) {
+	deps := searchMediaDeps(t)
+
+	type lastContextEnv struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Results []any          `json:"results"`
+			Params  map[string]any `json:"params"`
+		} `json:"data"`
+	}
+
+	recorder := httptest.NewRecorder()
+	deps.lastSearchContext(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/search/last/context", nil))
+	var emptyResp lastContextEnv
+	if err := json.Unmarshal(recorder.Body.Bytes(), &emptyResp); err != nil {
+		t.Fatalf("unmarshal empty last context: %v", err)
+	}
+	if !emptyResp.Success || len(emptyResp.Data.Results) != 0 || len(emptyResp.Data.Params) != 0 {
+		t.Fatalf("empty last context = %+v", emptyResp)
+	}
+
+	recorder = httptest.NewRecorder()
+	deps.searchMedia(recorder, searchMediaRequest("/search/media/tmdb:603?title=Show&year=2024&season=1&sites=1", map[string]string{"mediaid": "tmdb:603"}))
+
+	recorder = httptest.NewRecorder()
+	deps.lastSearchContext(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/search/last/context", nil))
+	var filledResp lastContextEnv
+	if err := json.Unmarshal(recorder.Body.Bytes(), &filledResp); err != nil {
+		t.Fatalf("unmarshal filled last context: %v", err)
+	}
+	for _, key := range []string{"keyword", "type", "area", "title", "year", "season", "episode", "sites", "result_type"} {
+		if _, ok := filledResp.Data.Params[key]; !ok {
+			t.Fatalf("params 缺少 V2 键 %q: %#v", key, filledResp.Data.Params)
+		}
+	}
+}

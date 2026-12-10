@@ -3,7 +3,9 @@ package httpapi
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
@@ -11,8 +13,7 @@ import (
 )
 
 // mediaSearch 对应 V2 `GET /media/search?title=&type=media|collection|person`。
-// 本实现只有媒体数据源，合集/人物搜索返回空列表（V2 的这些类型来自插件提供的
-// 探索数据源），媒体搜索按页码与数量截断后返回 V2 MediaInfo 数组。
+// 支持媒体、TMDB 合集（collection）与人物（person）搜索，按页码与数量截断返回。
 func (d Dependencies) mediaSearch(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	title := strings.TrimSpace(query.Get("title"))
@@ -20,26 +21,153 @@ func (d Dependencies) mediaSearch(w http.ResponseWriter, r *http.Request) {
 	if searchType == "" {
 		searchType = "media"
 	}
-	if title == "" || searchType != "media" || d.Metadata == nil {
-		writeJSON(w, http.StatusOK, []any{})
-		return
-	}
-	result, err := d.Metadata.Search(r.Context(), metadata.Query{
-		Keyword: title,
-		Source:  strings.TrimSpace(query.Get("source")),
-	})
-	if err != nil {
+	if title == "" || d.Metadata == nil {
 		writeJSON(w, http.StatusOK, []any{})
 		return
 	}
 	page := parseHistoryInt(query.Get("page"), 1, 1, 1000)
 	count := parseHistoryInt(query.Get("count"), 8, 1, 50)
-	start := (page - 1) * count
-	items := make([]map[string]any, 0, count)
-	for index := start; index < len(result.Matches) && len(items) < count; index++ {
-		items = append(items, v2MediaInfo(result.Matches[index].Media, 0))
+	requestedSource := strings.TrimSpace(query.Get("source"))
+
+	switch searchType {
+	case "collection":
+		if requestedSource != "" && !strings.EqualFold(requestedSource, "themoviedb") && !strings.EqualFold(requestedSource, "tmdb") {
+			writeJSON(w, http.StatusOK, []any{})
+			return
+		}
+		client, ok := d.tmdbClient()
+		if !ok {
+			writeJSON(w, http.StatusOK, []any{})
+			return
+		}
+		raw, err := client.Raw(r.Context(), "search/collection", url.Values{"query": {title}, "page": {"1"}})
+		if err != nil {
+			writeJSON(w, http.StatusOK, []any{})
+			return
+		}
+		entries, _ := raw["results"].([]any)
+		all := make([]map[string]any, 0, len(entries))
+		for _, entry := range entries {
+			obj, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			id, ok := anyToInt(obj["id"])
+			if !ok || id <= 0 {
+				continue
+			}
+			name, _ := obj["name"].(string)
+			origName, _ := obj["original_name"].(string)
+			overview, _ := obj["overview"].(string)
+			origLang, _ := obj["original_language"].(string)
+			poster, _ := obj["poster_path"].(string)
+			if poster != "" && !strings.HasPrefix(poster, "http://") && !strings.HasPrefix(poster, "https://") {
+				poster = "https://image.tmdb.org/t/p/w500" + poster
+			}
+			backdrop, _ := obj["backdrop_path"].(string)
+			if backdrop != "" && !strings.HasPrefix(backdrop, "http://") && !strings.HasPrefix(backdrop, "https://") {
+				backdrop = "https://image.tmdb.org/t/p/original" + backdrop
+			}
+			info := v2MediaInfoDefaults()
+			info["source"] = "themoviedb"
+			info["type"] = "系列"
+			info["title"] = name
+			info["title_year"] = name
+			info["original_title"] = origName
+			info["original_name"] = origName
+			info["original_language"] = origLang
+			info["overview"] = overview
+			info["poster_path"] = optionalText(poster)
+			info["backdrop_path"] = optionalText(backdrop)
+			info["tmdb_id"] = id
+			info["collection_id"] = id
+			info["mediaid_prefix"] = "themoviedb"
+			info["media_id"] = strconv.Itoa(id)
+			all = append(all, info)
+		}
+		writeJSON(w, http.StatusOK, paginateMaps(all, page, count))
+		return
+
+	case "person":
+		if requestedSource != "" && !strings.EqualFold(requestedSource, "themoviedb") && !strings.EqualFold(requestedSource, "tmdb") {
+			writeJSON(w, http.StatusOK, []any{})
+			return
+		}
+		client, ok := d.tmdbClient()
+		if !ok {
+			writeJSON(w, http.StatusOK, []any{})
+			return
+		}
+		raw, err := client.Raw(r.Context(), "search/person", url.Values{"query": {title}, "page": {"1"}})
+		if err != nil {
+			writeJSON(w, http.StatusOK, []any{})
+			return
+		}
+		entries, _ := raw["results"].([]any)
+		all := make([]map[string]any, 0, len(entries))
+		for _, entry := range entries {
+			obj, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			id, ok := anyToInt(obj["id"])
+			if !ok || id <= 0 {
+				continue
+			}
+			person := map[string]any{
+				"source":               "themoviedb",
+				"id":                   id,
+				"type":                 1,
+				"name":                 obj["name"],
+				"original_name":        obj["original_name"],
+				"profile_path":         obj["profile_path"],
+				"gender":               obj["gender"],
+				"known_for_department": obj["known_for_department"],
+				"popularity":           obj["popularity"],
+				"images":               map[string]any{},
+				"also_known_as":        []string{},
+			}
+			all = append(all, person)
+		}
+		writeJSON(w, http.StatusOK, paginateMaps(all, page, count))
+		return
+
+	case "media":
+		result, err := d.Metadata.Search(r.Context(), metadata.Query{
+			Keyword: title,
+			Source:  requestedSource,
+		})
+		if err != nil {
+			writeJSON(w, http.StatusOK, []any{})
+			return
+		}
+		start := (page - 1) * count
+		items := make([]map[string]any, 0, count)
+		for index := start; index < len(result.Matches) && len(items) < count; index++ {
+			items = append(items, v2MediaInfo(result.Matches[index].Media, 0))
+		}
+		writeJSON(w, http.StatusOK, items)
+		return
+
+	default:
+		writeJSON(w, http.StatusOK, []any{})
+		return
 	}
-	writeJSON(w, http.StatusOK, items)
+}
+
+func paginateMaps(items []map[string]any, page, count int) []map[string]any {
+	if page < 1 {
+		page = 1
+	}
+	if count < 1 {
+		count = 20
+	}
+	start := (page - 1) * count
+	if start >= len(items) {
+		return []map[string]any{}
+	}
+	end := min(start+count, len(items))
+	return items[start:end]
 }
 
 // mediaDetail 对应 V2 `GET /media/{mediaid}?type_name=电影|电视剧&title=&year=`：
@@ -165,14 +293,25 @@ func (d Dependencies) mediaRecognizeFile(w http.ResponseWriter, r *http.Request)
 }
 
 // mediaSeasons 对应 V2 `GET /media/seasons?mediaid=&title=&year=&season=`：
-// 返回 V2 `MediaSeason[]`。本项目的数据源只提供季号/集数/首播日期，
-// 名称按「第 N 季」生成，其余描述字段留空。
+// 返回 V2 `MediaSeason[]`。TMDB 来源优先保留上游季名称、简介、海报与评分；
+// 其他来源或无原生季表时回退到统一 SeasonInfo 投影，支持 season=0（特别篇）精确筛选。
 func (d Dependencies) mediaSeasons(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	title := strings.TrimSpace(query.Get("title"))
 	year := strings.TrimSpace(query.Get("year"))
 	mediaKey := strings.TrimSpace(query.Get("mediaid"))
-	season := parseHistoryInt(query.Get("season"), 0, 0, maxMetadataSeason)
+	rawSeason := strings.TrimSpace(query.Get("season"))
+	hasSeason := rawSeason != ""
+	season := parseHistoryInt(rawSeason, -1, 0, maxMetadataSeason)
+
+	if mediaKey != "" {
+		if source, id, ok := splitMediaKey(mediaKey); ok && (strings.EqualFold(source, "themoviedb") || strings.EqualFold(source, "tmdb")) {
+			if rawSeasons, okRaw := d.tmdbRawSeasons(r, id, season, hasSeason); okRaw {
+				writeJSON(w, http.StatusOK, rawSeasons)
+				return
+			}
+		}
+	}
 
 	var item metadata.Media
 	found := false
@@ -221,6 +360,13 @@ func (d Dependencies) mediaSeasons(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if found && strings.EqualFold(item.Source, "themoviedb") && item.ID != "" {
+		if rawSeasons, okRaw := d.tmdbRawSeasons(r, item.ID, season, hasSeason); okRaw {
+			writeJSON(w, http.StatusOK, rawSeasons)
+			return
+		}
+	}
+
 	// 搜索结果只有基础信息，季列表要再取一次详情。
 	if found && len(item.SeasonInfo) == 0 && item.ID != "" && d.Metadata != nil {
 		if detail, detailErr := d.Metadata.Detail(r.Context(), item.Source, typedMetadataID(item.Source, item.ID, media.TypeTV)); detailErr == nil {
@@ -230,7 +376,7 @@ func (d Dependencies) mediaSeasons(w http.ResponseWriter, r *http.Request) {
 	seasons := make([]map[string]any, 0, len(item.SeasonInfo))
 	if found {
 		for _, info := range item.SeasonInfo {
-			if season > 0 && info.SeasonNumber != season {
+			if hasSeason && season >= 0 && info.SeasonNumber != season {
 				continue
 			}
 			seasons = append(seasons, map[string]any{

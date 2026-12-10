@@ -31,12 +31,27 @@ func (d Dependencies) lastSearchContext(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := source.LastSearchQuery()
+	rawResults := source.LastSearchResults()
+	if query.Keyword == "" && len(rawResults) == 0 {
+		writeJSON(w, http.StatusOK, Response{Success: true, Data: map[string]any{
+			"params": map[string]any{}, "results": []any{},
+		}})
+		return
+	}
 	writeJSON(w, http.StatusOK, Response{Success: true, Data: map[string]any{
 		"params": map[string]any{
-			"keyword": query.Keyword,
-			"page":    query.Page,
-			"limit":   query.Limit,
+			"keyword":     query.Keyword,
+			"type":        "",
+			"area":        "title",
+			"title":       "",
+			"year":        "",
+			"season":      "",
+			"episode":     "",
+			"sites":       "",
+			"result_type": "torrent",
+			"page":        query.Page,
+			"limit":       query.Limit,
 		},
-		"results": searchContexts(source.LastSearchResults(), d.Config.Location),
+		"results": searchContexts(rawResults, d.Config.Location),
 	}})
 }

@@ -25,7 +25,7 @@ func doubanSlug(typeName string) string {
 // 角色名放 `character`：V2 的 MediaPerson 里 `biography` 是人物简介，
 // 前端 PersonCard 读 `character` 展示角色；以前塞进 biography，卡片上就只剩名字。
 type doubanMediaPerson struct {
-	ID          string   `json:"id"`
+	ID          any      `json:"id"`
 	Type        int      `json:"type"`
 	Name        string   `json:"name"`
 	Character   string   `json:"character"`
@@ -36,6 +36,14 @@ type doubanMediaPerson struct {
 	Source      string   `json:"source"`
 }
 
+func doubanPersonIDValue(raw string) any {
+	trimmed := strings.TrimSpace(raw)
+	if n, err := strconv.Atoi(trimmed); err == nil {
+		return n
+	}
+	return trimmed
+}
+
 type doubanAvatar struct {
 	Large  string `json:"large"`
 	Normal string `json:"normal"`
@@ -43,11 +51,21 @@ type doubanAvatar struct {
 
 type doubanCreditEntry struct {
 	ID        string       `json:"id"`
+	URI       string       `json:"uri"`
 	Name      string       `json:"name"`
 	Title     string       `json:"title"`
 	LatinName string       `json:"latin_name"`
 	Character string       `json:"character"`
 	Avatar    doubanAvatar `json:"avatar"`
+}
+
+func (entry doubanCreditEntry) resolvedID() string {
+	if idx := strings.Index(entry.URI, "?subject_id="); idx >= 0 {
+		if sub := strings.TrimSpace(entry.URI[idx+len("?subject_id="):]); sub != "" {
+			return sub
+		}
+	}
+	return strings.TrimSpace(entry.ID)
 }
 
 func (entry doubanCreditEntry) person() doubanMediaPerson {
@@ -59,12 +77,16 @@ func (entry doubanCreditEntry) person() doubanMediaPerson {
 	if entry.LatinName != "" {
 		alsoKnownAs = append(alsoKnownAs, entry.LatinName)
 	}
+	avatar := entry.Avatar.Large
+	if avatar == "" {
+		avatar = entry.Avatar.Normal
+	}
 	return doubanMediaPerson{
-		ID:          entry.ID,
+		ID:          doubanPersonIDValue(entry.resolvedID()),
 		Type:        1,
 		Name:        name,
 		Character:   entry.Character,
-		Avatar:      entry.Avatar.Large,
+		Avatar:      avatar,
 		LatinName:   entry.LatinName,
 		AlsoKnownAs: alsoKnownAs,
 		Source:      "douban",
@@ -179,13 +201,15 @@ func (d Dependencies) doubanCredits(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "豆瓣返回数据无法解析"})
 		return
 	}
-	people := make([]doubanMediaPerson, 0, len(credits.Directors)+len(credits.Actors))
-	seen := make(map[string]bool, len(credits.Directors)+len(credits.Actors))
-	for _, entry := range append(credits.Directors, credits.Actors...) {
-		if entry.ID == "" || seen[entry.ID] {
+	people := make([]doubanMediaPerson, 0, len(credits.Actors))
+	seen := make(map[string]bool, len(credits.Actors))
+	// 对齐 V2 `DoubanModule._process_celebrity_data`：演职员表仅返回 actors（导演已在详情页头部渲染）。
+	for _, entry := range credits.Actors {
+		rid := entry.resolvedID()
+		if rid == "" || seen[rid] {
 			continue
 		}
-		seen[entry.ID] = true
+		seen[rid] = true
 		people = append(people, entry.person())
 	}
 	writeJSON(w, http.StatusOK, people)
@@ -219,10 +243,12 @@ func (d Dependencies) doubanPerson(w http.ResponseWriter, r *http.Request) {
 			alsoKnownAs = append(alsoKnownAs, info[0]+"："+info[1])
 		}
 	}
+	avatarURL := strings.ReplaceAll(celebrity.CoverImg.URL, "/l/public/", "/s/public/")
 	writeJSON(w, http.StatusOK, doubanMediaPerson{
-		ID:          celebrity.ID,
+		ID:          doubanPersonIDValue(celebrity.ID),
+		Type:        1,
 		Name:        celebrity.Title,
-		Avatar:      celebrity.CoverImg.URL,
+		Avatar:      avatarURL,
 		Biography:   celebrity.Extra.ShortInfo,
 		AlsoKnownAs: alsoKnownAs,
 		Source:      "douban",

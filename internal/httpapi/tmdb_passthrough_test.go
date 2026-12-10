@@ -260,7 +260,7 @@ func TestTMDBCreditsReturnsV2MediaPersonList(t *testing.T) {
 	// V2 的演职员接口返回裸数组：前端 PersonCardListView 直接 concat 响应。
 	var parsed []struct {
 		Source      string `json:"source"`
-		ID          string `json:"id"`
+		ID          int    `json:"id"`
 		Name        string `json:"name"`
 		Character   string `json:"character"`
 		ProfilePath string `json:"profile_path"`
@@ -273,7 +273,7 @@ func TestTMDBCreditsReturnsV2MediaPersonList(t *testing.T) {
 	}
 	first := parsed[0]
 	if first.Source != "themoviedb" || first.Name != "基努·里维斯" ||
-		first.Character != "Neo" || first.ID != "6384" {
+		first.Character != "Neo" || first.ID != 6384 {
 		t.Fatalf("首条演职员 = %+v", first)
 	}
 	// 相对路径：前端用 TMDB_IMAGE_DOMAIN 拼完整 URL，服务端不能擅自改写。
@@ -324,5 +324,57 @@ func TestTMDBCreditsPaginationAndGuards(t *testing.T) {
 	}, ""))
 	if !strings.Contains(recorder.Body.String(), `[]`) {
 		t.Fatalf("非法 ID 响应 = %s", recorder.Body.String())
+	}
+}
+
+func TestTMDBCollectionPaginationAndPersonDefaults(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/3/collection/10":
+			_, _ = w.Write([]byte(`{
+				"id": 10,
+				"name": "测试系列",
+				"parts": [
+					{"id": 101, "title": "第一部", "release_date": "2020-01-01"},
+					{"id": 102, "title": "第二部", "release_date": "2022-01-01"}
+				]
+			}`))
+		case "/3/person/6384":
+			_, _ = w.Write([]byte(`{"id": 6384, "name": "基努·里维斯"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	deps, _ := tmdbDeps(t, server.URL)
+
+	recorder := httptest.NewRecorder()
+	deps.tmdbCollection(recorder, chiRequest(http.MethodGet, "", map[string]string{"collection_id": "10"}, "page=2&count=1"))
+	var items []map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &items); err != nil {
+		t.Fatalf("collection unmarshal: %v", err)
+	}
+	if len(items) != 1 || items[0]["tmdb_id"] != float64(102) {
+		t.Fatalf("collection page=2&count=1 = %#v", items)
+	}
+
+	recorder = httptest.NewRecorder()
+	deps.tmdbPerson(recorder, chiRequest(http.MethodGet, "", map[string]string{"person_id": "6384"}, ""))
+	var person map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &person); err != nil {
+		t.Fatalf("person unmarshal: %v", err)
+	}
+	if person["source"] != "themoviedb" || person["type"] != float64(1) {
+		t.Fatalf("person defaults = %#v", person)
+	}
+
+	recorder = httptest.NewRecorder()
+	deps.tmdbCacheDelete(recorder, chiRequest(http.MethodDelete, "", map[string]string{"cache_key": "nonexistent"}, ""))
+	var env Response
+	if err := json.Unmarshal(recorder.Body.Bytes(), &env); err != nil {
+		t.Fatalf("cache delete unmarshal: %v", err)
+	}
+	if env.Success || env.Message != "TheMovieDb 识别缓存不存在" {
+		t.Fatalf("missing cache delete = %+v", env)
 	}
 }

@@ -25,7 +25,37 @@ func (d Dependencies) searchTitleStream(w http.ResponseWriter, r *http.Request) 
 	d.streamSearch(w, r, strings.TrimSpace(r.URL.Query().Get("keyword")))
 }
 
+func validateSearchMediaKey(mediaKey string) string {
+	source, id, ok := splitMediaKey(strings.TrimSpace(mediaKey))
+	if !ok {
+		return ""
+	}
+	switch strings.ToLower(source) {
+	case "themoviedb", "tmdb", "bangumi", "anilist":
+		clean := strings.TrimPrefix(strings.TrimPrefix(id, "movie:"), "tv:")
+		if clean == "" {
+			return "媒体ID格式错误"
+		}
+		for _, ch := range clean {
+			if ch < '0' || ch > '9' {
+				return "媒体ID格式错误"
+			}
+		}
+	}
+	return ""
+}
+
 func (d Dependencies) searchMediaStream(w http.ResponseWriter, r *http.Request) {
+	if msg := validateSearchMediaKey(mediaKeyParam(r, "mediaid")); msg != "" {
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache, no-transform")
+		w.Header().Set("X-Accel-Buffering", "no")
+		_ = writeSSEEvent(w, map[string]any{"type": "error", "success": false, "message": msg})
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		return
+	}
 	keyword, target := d.resolveSearchMediaTarget(r)
 	d.streamSearchWithTarget(w, r, keyword, target)
 }
@@ -35,6 +65,10 @@ func (d Dependencies) searchTitle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d Dependencies) searchMedia(w http.ResponseWriter, r *http.Request) {
+	if msg := validateSearchMediaKey(mediaKeyParam(r, "mediaid")); msg != "" {
+		writeError(w, http.StatusOK, msg)
+		return
+	}
 	keyword, target := d.resolveSearchMediaTarget(r)
 	d.searchJSONWithTarget(w, r, keyword, target)
 }

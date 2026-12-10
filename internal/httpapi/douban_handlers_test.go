@@ -23,8 +23,9 @@ func doubanFake(t *testing.T) *httptest.Server {
 			_, _ = w.Write([]byte(`{
 				"directors":[{"id":"d1","title":"导演甲","latin_name":"Dir A"}],
 				"actors":[
-					{"id":"a1","name":"演员乙","avatar":{"large":"https://img/a1.jpg"},"character":"角色乙"},
-					{"id":"d1","name":"重复的导演","avatar":{"large":"https://img/dup.jpg"}},
+					{"id":"1001","name":"演员乙","avatar":{"large":"https://img/l/public/a1.jpg"},"character":"角色乙","latin_name":"Actor B"},
+					{"id":"1001","name":"重复的演员","avatar":{"large":"https://img/dup.jpg"}},
+					{"id":"","uri":"douban://douban.com/celebrity/1002?subject_id=1002","name":"URI演员","avatar":{"normal":"https://img/a2.jpg"}},
 					{"id":"","name":"没有ID"}
 				]
 			}`))
@@ -79,22 +80,22 @@ func TestDoubanCreditsMergesAndDedupes(t *testing.T) {
 	}, ""))
 
 	people := decodeBody[[]doubanMediaPerson](t, recorder)
-	// 空的 ID 被跳过，重复 ID 只保留第一次（导演优先）。
+	// 与 V2 DoubanModule._process_celebrity_data 对齐：仅保留 actors，跳过空 ID，重复 ID 去重，支持 uri 回退提取 numeric ID。
 	if len(people) != 2 {
 		t.Fatalf("演职员 = %+v", people)
 	}
-	if people[0].ID != "d1" || people[0].Name != "导演甲" {
-		t.Fatalf("导演 = %+v", people[0])
+	if people[0].ID != float64(1001) || people[0].Name != "演员乙" || people[0].Avatar != "https://img/l/public/a1.jpg" {
+		t.Fatalf("演员1 = %+v", people[0])
 	}
-	if len(people[0].AlsoKnownAs) != 1 || people[0].AlsoKnownAs[0] != "Dir A" {
-		t.Fatalf("导演别名 = %+v", people[0].AlsoKnownAs)
-	}
-	if people[1].ID != "a1" || people[1].Name != "演员乙" || people[1].Avatar != "https://img/a1.jpg" {
-		t.Fatalf("演员 = %+v", people[1])
+	if len(people[0].AlsoKnownAs) != 1 || people[0].AlsoKnownAs[0] != "Actor B" {
+		t.Fatalf("演员1别名 = %+v", people[0].AlsoKnownAs)
 	}
 	// 演职员接口把角色名放 character，与 V2 schema 一致（biography 是人物简介）。
-	if people[1].Character != "角色乙" {
-		t.Fatalf("角色 = %q", people[1].Character)
+	if people[0].Character != "角色乙" {
+		t.Fatalf("角色 = %q", people[0].Character)
+	}
+	if people[1].ID != float64(1002) || people[1].Name != "URI演员" || people[1].Avatar != "https://img/a2.jpg" {
+		t.Fatalf("演员2 = %+v", people[1])
 	}
 }
 
@@ -107,7 +108,7 @@ func TestDoubanPersonDetail(t *testing.T) {
 	deps.doubanPerson(recorder, chiRequest(http.MethodGet, "", map[string]string{"person_id": "1054"}, ""))
 
 	person := decodeBody[doubanMediaPerson](t, recorder)
-	if person.ID != "1054" || person.Name != "人物甲" {
+	if person.ID != float64(1054) || person.Name != "人物甲" || person.Type != 1 {
 		t.Fatalf("人物 = %+v", person)
 	}
 	if person.Avatar != "https://img/p.jpg" || person.Biography != "简介文字" {
