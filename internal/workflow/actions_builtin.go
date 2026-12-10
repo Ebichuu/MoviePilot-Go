@@ -681,36 +681,128 @@ func lookupNested(item any, key string) (any, bool) {
 	return nil, false
 }
 
+func readStringSliceField(item any, keys ...string) []string {
+	for _, k := range keys {
+		v, ok := lookupNested(item, k)
+		if !ok || v == nil {
+			continue
+		}
+		switch typed := v.(type) {
+		case []string:
+			out := make([]string, 0, len(typed))
+			for _, s := range typed {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					out = append(out, trimmed)
+				}
+			}
+			if len(out) > 0 {
+				return out
+			}
+		case []any:
+			out := make([]string, 0, len(typed))
+			for _, elem := range typed {
+				if trimmed := strings.TrimSpace(stringValue(elem)); trimmed != "" {
+					out = append(out, trimmed)
+				}
+			}
+			if len(out) > 0 {
+				return out
+			}
+		default:
+			if items := toStringSlice(v); len(items) > 0 {
+				return items
+			}
+		}
+	}
+	return nil
+}
+
+func readVolumeFactorField(item any) string {
+	if vf := firstStringField(item, "volume_factor"); vf != "" {
+		return vf
+	}
+	up, upOK := readFloatField(item, "uploadvolumefactor")
+	down, downOK := readFloatField(item, "downloadvolumefactor")
+	if !upOK || !downOK {
+		return ""
+	}
+	// 对齐 V2 TorrentInfo.get_free_string
+	switch fmt.Sprintf("%.2f %.2f", up, down) {
+	case "1.00 1.00":
+		return "普通"
+	case "1.00 0.00":
+		return "免费"
+	case "2.00 1.00":
+		return "2X"
+	case "4.00 1.00":
+		return "4X"
+	case "2.00 0.00":
+		return "2X免费"
+	case "4.00 0.00":
+		return "4X免费"
+	case "1.00 0.50":
+		return "50%"
+	case "2.00 0.50":
+		return "2X 50%"
+	case "1.00 0.70":
+		return "70%"
+	case "1.00 0.30":
+		return "30%"
+	case "1.00 0.75":
+		return "75%"
+	case "1.00 0.25":
+		return "25%"
+	default:
+		return "未知"
+	}
+}
+
 func matchTorrentFilters(item any, quality, resolution, effect, include, exclude, sizeSpec string) bool {
 	title := firstStringField(item, "title")
 	desc := firstStringField(item, "description")
-	haystack := strings.TrimSpace(title + " " + desc)
+	// 对齐 V2 TorrentHelper.filter_torrent:
+	// include/exclude 匹配 title + description + labels + volume_factor；
+	// quality/resolution/effect 仅匹配显式字段或 title（不搜索 description）。
+	contentParts := make([]string, 0, 4)
+	if title != "" {
+		contentParts = append(contentParts, title)
+	}
+	if desc != "" {
+		contentParts = append(contentParts, desc)
+	}
+	if labels := strings.Join(readStringSliceField(item, "labels"), " "); labels != "" {
+		contentParts = append(contentParts, labels)
+	}
+	if volumeFactor := readVolumeFactorField(item); volumeFactor != "" {
+		contentParts = append(contentParts, volumeFactor)
+	}
+	content := strings.Join(contentParts, " ")
 
 	if quality != "" {
 		itemQuality := firstStringField(item, "resource_type", "quality")
-		if !matchRegexOrFold(quality, itemQuality, haystack) {
+		if !matchRegexOrFold(quality, itemQuality, title) {
 			return false
 		}
 	}
 	if resolution != "" {
 		itemRes := firstStringField(item, "resource_pix", "resolution")
-		if !matchRegexOrFold(resolution, itemRes, haystack) {
+		if !matchRegexOrFold(resolution, itemRes, title) {
 			return false
 		}
 	}
 	if effect != "" {
 		itemEffect := firstStringField(item, "resource_effect", "effect")
-		if !matchRegexOrFold(effect, itemEffect, haystack) {
+		if !matchRegexOrFold(effect, itemEffect, title) {
 			return false
 		}
 	}
 	if include != "" {
-		if !matchRegexOrSubstring(include, haystack) {
+		if !matchRegexOrSubstring(include, content) {
 			return false
 		}
 	}
 	if exclude != "" {
-		if matchRegexOrSubstring(exclude, haystack) {
+		if matchRegexOrSubstring(exclude, content) {
 			return false
 		}
 	}
@@ -722,11 +814,11 @@ func matchTorrentFilters(item any, quality, resolution, effect, include, exclude
 	return true
 }
 
-func matchRegexOrFold(pattern, fieldVal, haystack string) bool {
+func matchRegexOrFold(pattern, fieldVal, title string) bool {
 	if fieldVal != "" && strings.EqualFold(fieldVal, pattern) {
 		return true
 	}
-	return matchRegexOrSubstring(pattern, haystack)
+	return matchRegexOrSubstring(pattern, title)
 }
 
 func matchRegexOrSubstring(pattern, text string) bool {
