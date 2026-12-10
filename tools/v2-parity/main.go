@@ -538,6 +538,96 @@ func EvaluateWithOptions(repoRoot string, manifest Manifest, opts EvaluateOption
 					diffSummary.APISiteReadFail = st.Failed
 				},
 			},
+			{
+				domain:      "api_recommend_discover",
+				checkDomain: "diff_api_recommend_discover",
+				eval:        evaluateAPIRecommendDiscoverDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.APIRecommendDiscoverTotal = st.Total
+					diffSummary.APIRecommendDiscoverPass = st.Passed
+					diffSummary.APIRecommendDiscoverFail = st.Failed
+				},
+			},
+			{
+				domain:      "api_torrent_cache",
+				checkDomain: "diff_api_torrent_cache",
+				eval:        evaluateAPITorrentCacheDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.APITorrentCacheTotal = st.Total
+					diffSummary.APITorrentCachePass = st.Passed
+					diffSummary.APITorrentCacheFail = st.Failed
+				},
+			},
+			{
+				domain:      "api_plugin",
+				checkDomain: "diff_api_plugin",
+				eval:        evaluateAPIPluginDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.APIPluginTotal = st.Total
+					diffSummary.APIPluginPass = st.Passed
+					diffSummary.APIPluginFail = st.Failed
+				},
+			},
+			{
+				domain:      "api_system_read",
+				checkDomain: "diff_api_system_read",
+				eval:        evaluateAPISystemReadDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.APISystemReadTotal = st.Total
+					diffSummary.APISystemReadPass = st.Passed
+					diffSummary.APISystemReadFail = st.Failed
+				},
+			},
+			{
+				domain:      "bg_download_transfer",
+				checkDomain: "diff_bg_download_transfer",
+				eval:        evaluateBGDownloadTransferDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.BGDownloadTransferTotal = st.Total
+					diffSummary.BGDownloadTransferPass = st.Passed
+					diffSummary.BGDownloadTransferFail = st.Failed
+				},
+			},
+			{
+				domain:      "bg_subscribe_refresh_rss",
+				checkDomain: "diff_bg_subscribe_refresh_rss",
+				eval:        evaluateBGSubscribeRefreshRSSDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.BGSubscribeRefreshRSSTotal = st.Total
+					diffSummary.BGSubscribeRefreshRSSPass = st.Passed
+					diffSummary.BGSubscribeRefreshRSSFail = st.Failed
+				},
+			},
+			{
+				domain:      "bg_delete_linkage",
+				checkDomain: "diff_bg_delete_linkage",
+				eval:        evaluateBGDeleteLinkageDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.BGDeleteLinkageTotal = st.Total
+					diffSummary.BGDeleteLinkagePass = st.Passed
+					diffSummary.BGDeleteLinkageFail = st.Failed
+				},
+			},
+			{
+				domain:      "bg_site_sync",
+				checkDomain: "diff_bg_site_sync",
+				eval:        evaluateBGSiteSyncDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.BGSiteSyncTotal = st.Total
+					diffSummary.BGSiteSyncPass = st.Passed
+					diffSummary.BGSiteSyncFail = st.Failed
+				},
+			},
+			{
+				domain:      "bg_mediaserver_sync",
+				checkDomain: "diff_bg_mediaserver_sync",
+				eval:        evaluateBGMediaServerSyncDifferential,
+				assign: func(st APIDiffStats) {
+					diffSummary.BGMediaServerSyncTotal = st.Total
+					diffSummary.BGMediaServerSyncPass = st.Passed
+					diffSummary.BGMediaServerSyncFail = st.Failed
+				},
+			},
 		}
 
 		for _, suite := range apiSuites {

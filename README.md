@@ -69,7 +69,7 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
 
 > **对齐判定规则**：只有经过上游 Python V2（`v2.15.6`）与 Go 后端**双边实测**且 **100% 一致**的模块才标记为 `ALIGNED`（已对齐）；静态清单检查与 Go 单侧行为测试仅作为覆盖清单，统一标记为 `UNVERIFIED_INVENTORY`，**不计入已对齐**。
 
-当前实测汇总（`go run ./tools/v2-parity -v2-root <moviepilot_v2> -require-v2`）：**21/21** 个双边实测域全部 `ALIGNED`（**1,018/1,018** 用例一致，0 偏差）；另有 16 个静态/Go 单侧检查域（273/273）保持 `UNVERIFIED_INVENTORY`。
+当前实测汇总（`go run ./tools/v2-parity -v2-root <moviepilot_v2> -require-v2`）：**30/30** 个双边实测域全部 `ALIGNED`（**1,263/1,263** 用例一致，0 偏差）；另有 16 个静态/Go 单侧检查域（`273/273`）保持 `UNVERIFIED_INVENTORY`。
 
 | 域 / 模块 | 分级 | 状态 | 双边实测用例 | 覆盖范围 |
 | --- | --- | --- | --- | --- |
@@ -94,10 +94,19 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
 | `api_mediaserver` | Priority-2 | `ALIGNED` | `28/28` | 媒体服务器列表/媒体库、最近入库、继续观看、入库确认、播放链接与条目同步接口 |
 | `api_dashboard` | Priority-2 | `ALIGNED` | `24/24` | 仪表板统计、资源占用（CPU/内存/网络/存储）、下载器概况、日程进度与整理趋势（含 `2` 令牌接口） |
 | `api_site_read` | Priority-2 | `ALIGNED` | `31/31` | 站点列表/详情/图标/统计/用户数据、站点分类/资源浏览、认证与支持列表只读接口 |
-| 推荐/探索/AniList、种子、Go 原生插件与剩余系统只读接口 | Priority-3 | `UNVERIFIED_INVENTORY` | 待双边对比 | `/recommend/*`、`/discover/*`、`/anilist/*`、`/torrent/*`、Go 原生 `/plugin/*` 及剩余 `/system/*` 只读接口 |
-| 后台周期任务与异步工作流闭环 | Background | `UNVERIFIED_INVENTORY` | 待双边对比 | 5 类后台流：RSS 轮询与自动订阅搜索/洗版、目录监控、下载对账、站点签到、媒体库同步 |
+| `api_recommend_discover` | Priority-3 | `ALIGNED` | `40/40` | `/recommend/*`、`/discover/*`、`/anilist/*`（28 个推荐/探索/AniList 展示接口，基于本地伪造 TMDB/豆瓣/Bangumi/AniList 服务双边实测） |
+| `api_torrent_cache` | Priority-3 | `ALIGNED` | `12/12` | `/torrent/*` 种子缓存查询、重识别、刷新与清理接口 |
+| `api_plugin` | Priority-3 | `ALIGNED` | `38/38` | Go 原生 `/plugin/*`（22 个在范围内插件列表/配置/数据/表单/页面/远程组件/图标/状态接口） |
+| `api_system_read` | Priority-3 | `ALIGNED` | `70/70` | 剩余 `/system/*` 只读、诊断、网络测试、图片代理（含 ETag/SSRF 防护）、日志下载与实时日志/进度 SSE 接口 |
+| `bg_download_transfer` | Background | `ALIGNED` | `14/14` | 后台下载完成扫描与自动整理闭环（qBittorrent 状态对账、标签流转、入库文件树与整理历史落库） |
+| `bg_subscribe_refresh_rss` | Background | `ALIGNED` | `11/11` | 后台订阅 RSS 轮询、自动匹配、洗版梯度升级、下载提交与状态收敛闭环 |
+| `bg_delete_linkage` | Background | `ALIGNED` | `9/9` | 整理历史删除 → 源文件/下载任务联动清理（含 `move` 模式删种判定与下载中删除联动） |
+| `bg_site_sync` | Background | `ALIGNED` | `13/13` | 后台站点连通性/签到检测与 NexusPHP 用户数据解析落库、统计更新及低分享率/未读消息通知副作用 |
+| `bg_mediaserver_sync` | Background | `ALIGNED` | `38/38` | 后台 Emby / Jellyfin 媒体库全量同步、增量入库更新与下架条目清理闭环 |
 
-> **不纳入对比范围（45 个原版接口，共 357 个 V2 接口中的裁剪边界）**：AI / LLM / Agent / MCP（31 个）+ AI 辅助路由（3 个）+ Python 插件市场（6 个）+ 非 Telegram / WebPush 第三方通知渠道（5 个），其余 **312/312** 个在范围内接口均已纳入全量鉴权对比并按优先级推进功能双边实测。
+> **不纳入对比范围（45 个原版接口，共 357 个 V2 接口中的裁剪边界）**：AI / LLM / Agent / MCP（31 个）+ AI 辅助路由（3 个）+ Python 插件市场（6 个）+ 非 Telegram / WebPush 第三方通知渠道（5 个），其余 **312/312** 个在范围内接口与 5 类后台核心业务流均已完成双边实测对齐。
+>
+> **关于静态清单域与 V2 闭源组件说明**：16 个静态/Go 单侧检查域（`273/273`，含 `behavior_*`、事件/动作/设置清单及 20 种站点 Schema 清单）仍严格标记为 `UNVERIFIED_INVENTORY` 以区分双边实测证据；上游开源 `moviepilot_v2` 仓库不包含闭源 `app.helper.sites`（`SitesHelper`），相关探针仅对该闭源索引表注入确定性夹具桩，实际解析与执行均直接运行上游开源的 `SiteChain`、`IndexerModule`、`NexusPhpSiteUserInfo` 及各业务 Chain/FastAPI 路由。
 
 ## 快速开始
 

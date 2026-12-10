@@ -256,7 +256,8 @@ def _bootstrap_v2(v2_root: Path, payload: Dict[str, Any]) -> tuple[str, str]:
 
     tmp_cfg = tempfile.mkdtemp(prefix="mp-v2-bg-probe-")
     os.environ["CONFIG_DIR"] = tmp_cfg
-    os.environ["TZ"] = "Asia/Shanghai"
+    tz_name = os.environ.get("MOVIEPILOT_TIMEZONE") or os.environ.get("TZ") or "Asia/Shanghai"
+    os.environ["TZ"] = tz_name
     if hasattr(time, "tzset"):
         time.tzset()
     os.environ["API_TOKEN"] = "bg-parity-token"
@@ -278,7 +279,7 @@ def _bootstrap_v2(v2_root: Path, payload: Dict[str, Any]) -> tuple[str, str]:
     from app.utils.system import SystemUtils
 
     SystemUtils.is_docker = staticmethod(lambda: False)
-    settings.TZ = "Asia/Shanghai"
+    settings.TZ = tz_name
     settings.TORRENT_TAG = str(payload.get("torrent_tag") or "MOVIEPILOT")
     settings.SUBSCRIBE_MODE = "rss"
     settings.RECOGNIZE_SOURCE = "themoviedb"

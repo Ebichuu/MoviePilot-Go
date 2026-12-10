@@ -672,7 +672,7 @@ func bgSyncDiffLocation() *time.Location {
 	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil {
 		return loc
 	}
-	return time.Local
+	return time.FixedZone("Asia/Shanghai", 8*3600)
 }
 
 func (s *bgSyncDiffSiteSQLiteStore) SaveSiteUserData(

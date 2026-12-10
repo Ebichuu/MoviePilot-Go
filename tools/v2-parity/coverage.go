@@ -393,6 +393,141 @@ var registeredLiveDiffDomains = []LiveDiffDomainSpec{
 			}
 		},
 	},
+	{
+		Domain:      "api_recommend_discover",
+		CheckDomain: "diff_api_recommend_discover",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "api_recommend_discover",
+				CheckDomain:   "diff_api_recommend_discover",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.APIRecommendDiscoverTotal,
+				Passed:        diff.APIRecommendDiscoverPass,
+				Failed:        diff.APIRecommendDiscoverFail,
+			}
+		},
+	},
+	{
+		Domain:      "api_torrent_cache",
+		CheckDomain: "diff_api_torrent_cache",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "api_torrent_cache",
+				CheckDomain:   "diff_api_torrent_cache",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.APITorrentCacheTotal,
+				Passed:        diff.APITorrentCachePass,
+				Failed:        diff.APITorrentCacheFail,
+			}
+		},
+	},
+	{
+		Domain:      "api_plugin",
+		CheckDomain: "diff_api_plugin",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "api_plugin",
+				CheckDomain:   "diff_api_plugin",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.APIPluginTotal,
+				Passed:        diff.APIPluginPass,
+				Failed:        diff.APIPluginFail,
+			}
+		},
+	},
+	{
+		Domain:      "api_system_read",
+		CheckDomain: "diff_api_system_read",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "api_system_read",
+				CheckDomain:   "diff_api_system_read",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.APISystemReadTotal,
+				Passed:        diff.APISystemReadPass,
+				Failed:        diff.APISystemReadFail,
+			}
+		},
+	},
+	{
+		Domain:      "bg_download_transfer",
+		CheckDomain: "diff_bg_download_transfer",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "bg_download_transfer",
+				CheckDomain:   "diff_bg_download_transfer",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.BGDownloadTransferTotal,
+				Passed:        diff.BGDownloadTransferPass,
+				Failed:        diff.BGDownloadTransferFail,
+			}
+		},
+	},
+	{
+		Domain:      "bg_subscribe_refresh_rss",
+		CheckDomain: "diff_bg_subscribe_refresh_rss",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "bg_subscribe_refresh_rss",
+				CheckDomain:   "diff_bg_subscribe_refresh_rss",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.BGSubscribeRefreshRSSTotal,
+				Passed:        diff.BGSubscribeRefreshRSSPass,
+				Failed:        diff.BGSubscribeRefreshRSSFail,
+			}
+		},
+	},
+	{
+		Domain:      "bg_delete_linkage",
+		CheckDomain: "diff_bg_delete_linkage",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "bg_delete_linkage",
+				CheckDomain:   "diff_bg_delete_linkage",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.BGDeleteLinkageTotal,
+				Passed:        diff.BGDeleteLinkagePass,
+				Failed:        diff.BGDeleteLinkageFail,
+			}
+		},
+	},
+	{
+		Domain:      "bg_site_sync",
+		CheckDomain: "diff_bg_site_sync",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "bg_site_sync",
+				CheckDomain:   "diff_bg_site_sync",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.BGSiteSyncTotal,
+				Passed:        diff.BGSiteSyncPass,
+				Failed:        diff.BGSiteSyncFail,
+			}
+		},
+	},
+	{
+		Domain:      "bg_mediaserver_sync",
+		CheckDomain: "diff_bg_mediaserver_sync",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "bg_mediaserver_sync",
+				CheckDomain:   "diff_bg_mediaserver_sync",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.BGMediaServerSyncTotal,
+				Passed:        diff.BGMediaServerSyncPass,
+				Failed:        diff.BGMediaServerSyncFail,
+			}
+		},
+	},
 }
 
 type domainCounter struct {
