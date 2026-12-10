@@ -41,6 +41,36 @@ func TestParsePathInheritsParentDirectoryContext(t *testing.T) {
 			t.Fatalf("S%dE%d, want S0E2", got.BeginSeason, got.BeginEpisode)
 		}
 	})
+
+	t.Run("bdmv stream m2ts is not misclassified as tv episode", func(t *testing.T) {
+		got := ParsePath(`/downloads/Dune.2021.2160p.UHD.BluRay/BDMV/STREAM/00001.m2ts`, Options{DisableGlobalDefaults: true})
+		if got.Type != TypeUnknown {
+			t.Fatalf("Type = %q, want %q", got.Type, TypeUnknown)
+		}
+		if got.Name() != "Stream" {
+			t.Fatalf("Name() = %q, want Stream", got.Name())
+		}
+		if got.Year != "" || got.Resolution != "" {
+			t.Fatalf("Year/Resolution = (%q, %q), want empty", got.Year, got.Resolution)
+		}
+		if got.BeginEpisode != 0 || got.Season() != "" || got.Episode() != "" {
+			t.Fatalf("BeginEpisode/Season/Episode = (%d, %q, %q), want (0, '', '')", got.BeginEpisode, got.Season(), got.Episode())
+		}
+	})
+
+	t.Run("bdmv certificate short numeric file is not misclassified as tv episode", func(t *testing.T) {
+		got := ParsePath(`/downloads/Dune.2021.2160p.UHD.BluRay/CERTIFICATE/0001.bdmv`, Options{DisableGlobalDefaults: true})
+		if got.Type != TypeUnknown || got.BeginEpisode != 0 || got.Season() != "" || got.Episode() != "" {
+			t.Fatalf("unexpected TV classification for CERTIFICATE file: %+v", got)
+		}
+	})
+
+	t.Run("bilingual movie path matches V2", func(t *testing.T) {
+		got := ParsePath(`/downloads/流浪地球2.The.Wandering.Earth.II.2023.2160p.WEB-DL.mkv`, Options{DisableGlobalDefaults: true})
+		if got.ChineseName != "流浪地球2" || got.EnglishName != "The Wandering Earth Ii" || got.Name() != "The Wandering Earth Ii" {
+			t.Fatalf("got (cn=%q en=%q name=%q), want (流浪地球2, The Wandering Earth Ii, The Wandering Earth Ii)", got.ChineseName, got.EnglishName, got.Name())
+		}
+	})
 }
 
 func TestSetVideoExtensionsRuntimeConfig(t *testing.T) {

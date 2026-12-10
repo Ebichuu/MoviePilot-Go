@@ -205,7 +205,7 @@ var (
 	codecRE              = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(H\.?26[45]|X26[45]|HEVC|AVC|AV1|VC-?1|XVID|DIVX)(?:[^A-Za-z0-9]|$)`)
 	bitRE                = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(8|10|12|16)\s*BIT(?:S)?(?:[^A-Za-z0-9]|$)`)
 	audioRE              = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])((?:DTS(?:-?HD(?:\s+MA)?)?|TRUEHD|ATMOS|EAC3|DDP?|AC3|AAC|FLAC|LPCM|OPUS|VORBIS)(?:\s*[+.]?\s*\d(?:\.\d)?)*(?:\s*MA)?)(?:[^A-Za-z0-9]|$)`)
-	partRE               = regexp.MustCompile(`(?i)(?:^|[ ._-])(PART|CD|DVD|DISC|DISK)\s*([0-9A-Z]+)`)
+	partRE               = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(PART|CD|DVD|DISC|DISK)[ ._-]?((?:0?[0-9]|[1-9][0-9]?|[ABC]|I{1,3}))(?:[^A-Za-z0-9]|$)`)
 	subtitlePromoRE      = regexp.MustCompile(`^(?:\s*(?:\(新\)|（新）|\[(?:热门|置顶|推荐|免费|2X免费|50%|30%|官方|禁转|驻站|限转|首发)\]|剩余时间\s*[:：]\s*(?:\d+\s*天)?\s*(?:\d+\s*时|\d+\s*小时)?\s*(?:\d+\s*分(?:钟)?)?))+`)
 	subtitleBadgeRE      = regexp.MustCompile(`^(?:\s*(?:驻站|禁转|限转|官方|首发|国语|粤语|台配|中字|双语|简繁|HDR|分集|完结|短剧|合集))+`)
 	subtitleShowTag      = regexp.MustCompile(`^(?:\s*(?:泰剧|韩剧|日剧|美剧|英剧|港剧|台剧|国产剧|日漫|国漫|\d{4}年\d{1,2}月新番)\s*[:：|]\s*)+`)
@@ -485,7 +485,7 @@ func extractNames(input string, result ParseResult, customGroups []string) (stri
 		if isReleaseOrCustomTag(candidate) {
 			continue
 		}
-		for _, partCandidate := range splitBilingualSlashCandidate(candidate) {
+		for _, partCandidate := range splitBilingualCandidate(candidate) {
 			if isNameCandidate(partCandidate) && !isReleaseOrCustomTag(partCandidate) {
 				candidates = append(candidates, partCandidate)
 			}
@@ -499,7 +499,7 @@ func extractNames(input string, result ParseResult, customGroups []string) (stri
 	stop := firstTechnicalIndex(clean)
 	if stop > 0 {
 		rawPrefix := strings.TrimSpace(clean[:stop])
-		prefixes := splitBilingualSlashCandidate(rawPrefix)
+		prefixes := splitBilingualCandidate(rawPrefix)
 		prepend := make([]string, 0, len(prefixes))
 		for _, p := range prefixes {
 			cleanedPrefix := cleanDisplay(p)
@@ -528,7 +528,7 @@ func extractNames(input string, result ParseResult, customGroups []string) (stri
 	}
 	if chinese == "" && english == "" {
 		fallback := strings.TrimSpace(cleanDisplay(clean[:max(0, stop)]))
-		if !isReleaseOrCustomTag(fallback) {
+		if !isReleaseOrCustomTag(fallback) && !(isAllDigits(fallback) && stop == len(clean)) {
 			if containsCJK(fallback) {
 				chinese = fallback
 			} else {
@@ -580,6 +580,71 @@ func isPlausibleAnimeEpisode(episode int) bool {
 		!(episode >= 1900 && episode <= 2155) &&
 		episode != 480 && episode != 576 && episode != 720 &&
 		episode != 1080 && episode != 1440 && episode != 2160
+}
+
+func splitBilingualCandidate(value string) []string {
+	slashParts := splitBilingualSlashCandidate(value)
+	out := make([]string, 0, len(slashParts))
+	for _, p := range slashParts {
+		out = append(out, splitBilingualSpaceCandidate(p)...)
+	}
+	return out
+}
+
+func splitBilingualSpaceCandidate(value string) []string {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" || !containsCJK(trimmed) {
+		return []string{trimmed}
+	}
+	fields := strings.Fields(trimmed)
+	if len(fields) < 2 {
+		return []string{trimmed}
+	}
+	hasCJKToken := false
+	hasLatinToken := false
+	for _, f := range fields {
+		if containsCJK(f) {
+			hasCJKToken = true
+		} else if containsLatinLetter(f) {
+			hasLatinToken = true
+		}
+	}
+	if !hasCJKToken || !hasLatinToken {
+		return []string{trimmed}
+	}
+	var cnParts, enParts []string
+	lastLang := ""
+	for _, f := range fields {
+		if containsCJK(f) {
+			cnParts = append(cnParts, f)
+			lastLang = "cn"
+			continue
+		}
+		if containsLatinLetter(f) {
+			enParts = append(enParts, f)
+			lastLang = "en"
+			continue
+		}
+		switch lastLang {
+		case "en":
+			enParts = append(enParts, f)
+		case "cn":
+			if containsDigit(f) {
+				cnParts = append(cnParts, f)
+			}
+		}
+	}
+	out := make([]string, 0, 2)
+	if cn := strings.TrimSpace(strings.Join(cnParts, " ")); cn != "" {
+		out = append(out, cn)
+	}
+	if en := strings.TrimSpace(strings.Join(enParts, " ")); en != "" {
+		out = append(out, en)
+	}
+	if len(out) == 0 {
+		return []string{trimmed}
+	}
+	return out
 }
 
 func splitBilingualSlashCandidate(value string) []string {
@@ -950,7 +1015,7 @@ func part(value string) string {
 	if match == nil {
 		return ""
 	}
-	return strings.Title(strings.ToLower(match[1])) + match[2]
+	return match[1] + match[2]
 }
 
 func normalizeSeparators(value string) string {
@@ -1037,16 +1102,46 @@ func containsCJK(value string) bool {
 	return false
 }
 
+func containsLatinLetter(value string) bool {
+	for _, r := range value {
+		if unicode.Is(unicode.Latin, r) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsDigit(value string) bool {
+	for _, r := range value {
+		if unicode.IsDigit(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAllDigits(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, r := range value {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func isAllChinese(value string) bool {
 	seen := false
 	for _, r := range value {
-		if unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsDigit(r) {
+		if r == ' ' {
 			continue
 		}
-		seen = true
-		if !unicode.Is(unicode.Han, r) {
+		if r < '\u4e00' || r > '\u9fff' {
 			return false
 		}
+		seen = true
 	}
 	return seen
 }

@@ -10,12 +10,12 @@ import (
 var (
 	seasonDirPattern   = regexp.MustCompile(`(?i)^(?:season|s|第)\s*0*(\d{1,3})\s*季?$`)
 	specialDirPattern  = regexp.MustCompile(`(?i)^(?:specials?|sp|ova|oad|extra|extras|season\s*0+|s0+)$`)
-	bareEpisodePattern = regexp.MustCompile(`(?i)^(?:(?:ep?|episode|第)\s*0*(\d{1,4})(?:\s*[集话話])?|0*(\d{1,4})(?:v\d)?)$`)
+	bareEpisodePattern = regexp.MustCompile(`(?i)^(?:(?:ep?|episode|第)\s*0*(\d{1,4})(?:\s*[集话話])?|(\d{1,4})(?:v\d)?)$`)
 	genericParentDirs  = map[string]struct{}{
 		"downloads": {}, "download": {}, "media": {}, "video": {}, "videos": {},
 		"movies": {}, "movie": {}, "tv": {}, "tvshows": {}, "series": {},
 		"anime": {}, "动漫": {}, "电影": {}, "电视剧": {}, "剧集": {}, "综艺": {},
-		"bdmv": {}, "stream": {}, "certificate": {}, "complete": {}, "completed": {},
+		"complete": {}, "completed": {},
 		"incomplete": {}, "incoming": {}, "library": {}, "share": {}, "data": {},
 		"mnt": {}, "vol": {}, "volume1": {}, "tmp": {}, "temp": {},
 	}
@@ -32,8 +32,24 @@ func ParsePath(fullPath string, opts Options) ParseResult {
 	base := path.Base(normalized)
 	result := Parse(base, opts)
 
-	// 若文件名是纯集号（如 E01.mkv、EP02.mp4、01.mkv、第03集.mkv），补齐 BeginEpisode 与 TypeTV。
-	if result.BeginEpisode <= 0 {
+	// 收集最多 2 级有效上级目录（从近到远），对齐 V2 `MetaInfoPath` 的 parent + parent.parent。
+	dir := path.Dir(normalized)
+	var parents []string
+	for depth := 0; depth < 2 && dir != "" && dir != "." && dir != "/"; depth++ {
+		seg := strings.TrimSpace(path.Base(dir))
+		if seg != "" && seg != "." && seg != "/" && !strings.HasSuffix(seg, ":") {
+			parents = append(parents, seg)
+		}
+		next := path.Dir(dir)
+		if next == dir {
+			break
+		}
+		dir = next
+	}
+
+	// 若文件名是纯集号（如 E01.mkv、EP02.mp4、01.mkv、第03集.mkv），补齐 BeginEpisode 与 TypeTV；
+	// BDMV/CERTIFICATE 内部文件（如 BDMV/STREAM/00001.m2ts）不按剧集纯数字集号解析。
+	if result.BeginEpisode <= 0 && !isBluRayInternalPath(parents) {
 		stem := strings.TrimSpace(strings.TrimSuffix(base, path.Ext(base)))
 		if m := bareEpisodePattern.FindStringSubmatch(stem); len(m) == 3 {
 			rawNum := m[1]
@@ -47,20 +63,6 @@ func ParsePath(fullPath string, opts Options) ParseResult {
 		}
 	}
 
-	// 收集最多 3 级有效上级目录（从近到远）。
-	dir := path.Dir(normalized)
-	var parents []string
-	for depth := 0; depth < 3 && dir != "" && dir != "." && dir != "/"; depth++ {
-		seg := strings.TrimSpace(path.Base(dir))
-		if seg != "" && seg != "." && seg != "/" && !strings.HasSuffix(seg, ":") {
-			parents = append(parents, seg)
-		}
-		next := path.Dir(dir)
-		if next == dir {
-			break
-		}
-		dir = next
-	}
 	if len(parents) == 0 {
 		return result
 	}
@@ -143,18 +145,28 @@ func ParsePath(fullPath string, opts Options) ParseResult {
 
 var pureEpisodeBaseRe = regexp.MustCompile(`(?i)^(?:s\d{1,2})?[ex_-]*\d{1,4}(?:v\d)?$`)
 
+func isBluRayInternalPath(parents []string) bool {
+	for _, seg := range parents {
+		switch strings.ToUpper(strings.TrimSpace(seg)) {
+		case "BDMV", "CERTIFICATE":
+			return true
+		}
+	}
+	return false
+}
+
 func needsParentTitle(parsed ParseResult, base string) bool {
 	name := strings.TrimSpace(parsed.Name())
 	if name == "" {
 		return true
 	}
-	stem := strings.TrimSuffix(base, path.Ext(base))
-	if pureEpisodeBaseRe.MatchString(strings.TrimSpace(stem)) || pureEpisodeBaseRe.MatchString(name) {
+	stem := strings.TrimSpace(strings.TrimSuffix(base, path.Ext(base)))
+	if pureEpisodeBaseRe.MatchString(stem) || pureEpisodeBaseRe.MatchString(name) || isAllDigits(stem) {
 		return true
 	}
 	lowerName := strings.ToLower(name)
 	switch lowerName {
-	case "movie", "film", "video", "main", "disc", "index", "bdmv", "00000", "00001":
+	case "movie", "film", "video", "main", "disc", "index", "bdmv":
 		return true
 	}
 	return false

@@ -140,3 +140,68 @@ func TestMatchTransferExcludeSupportsPCREAndCRLF(t *testing.T) {
 		t.Fatal("expected main episode not to be excluded")
 	}
 }
+
+func TestParseBilingualCNENMovieAndNamePreference(t *testing.T) {
+	t.Parallel()
+
+	t.Run("cn with digit prefers en_name like V2", func(t *testing.T) {
+		got := Parse("流浪地球2.The.Wandering.Earth.II.2023.2160p.WEB-DL.mkv", Options{DisableGlobalDefaults: true})
+		if got.ChineseName != "流浪地球2" {
+			t.Fatalf("ChineseName = %q, want 流浪地球2", got.ChineseName)
+		}
+		if got.EnglishName != "The Wandering Earth Ii" {
+			t.Fatalf("EnglishName = %q, want The Wandering Earth Ii", got.EnglishName)
+		}
+		if got.Name() != "The Wandering Earth Ii" {
+			t.Fatalf("Name() = %q, want The Wandering Earth Ii", got.Name())
+		}
+		if got.Year != "2023" || got.Resolution != "2160p" || got.ResourceType != "WEB-DL" {
+			t.Fatalf("Year/Resolution/ResourceType = (%q,%q,%q), want (2023,2160p,WEB-DL)", got.Year, got.Resolution, got.ResourceType)
+		}
+	})
+
+	t.Run("pure cn bilingual prefers cn_name like V2", func(t *testing.T) {
+		got := Parse("流浪地球.The.Wandering.Earth.2019.2160p.WEB-DL.mkv", Options{DisableGlobalDefaults: true})
+		if got.ChineseName != "流浪地球" {
+			t.Fatalf("ChineseName = %q, want 流浪地球", got.ChineseName)
+		}
+		if got.EnglishName != "The Wandering Earth" {
+			t.Fatalf("EnglishName = %q, want The Wandering Earth", got.EnglishName)
+		}
+		if got.Name() != "流浪地球" {
+			t.Fatalf("Name() = %q, want 流浪地球", got.Name())
+		}
+	})
+
+	t.Run("cn with digit and no en_name keeps cn_name", func(t *testing.T) {
+		got := Parse("流浪地球2.2023.2160p.WEB-DL.mkv", Options{DisableGlobalDefaults: true})
+		if got.ChineseName != "流浪地球2" || got.EnglishName != "" || got.Name() != "流浪地球2" {
+			t.Fatalf("got (cn=%q en=%q name=%q), want (流浪地球2, '', 流浪地球2)", got.ChineseName, got.EnglishName, got.Name())
+		}
+	})
+}
+
+func TestParsePartPreservesV2Casing(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		input string
+		want  string
+	}{
+		{"Titanic.1997.CD1.1080p.BluRay.mkv", "CD1"},
+		{"Titanic.1997.CD2.1080p.BluRay.mkv", "CD2"},
+		{"Titanic.1997.DVD1.1080p.mkv", "DVD1"},
+		{"Show.S01E01.Part1.1080p.mkv", "Part1"},
+		{"Show.S01E01.Part2.1080p.mkv", "Part2"},
+		{"Movie.2020.Disc1.1080p.mkv", "Disc1"},
+		{"Movie.2020.CD.1.1080p.mkv", "CD1"},
+		{"Dune.Part.Two.2024.2160p.WEB-DL.mkv", ""},
+		{"Dune Part Two (2024)", ""},
+	}
+	for _, tc := range cases {
+		got := Parse(tc.input, Options{DisableGlobalDefaults: true})
+		if got.Part != tc.want {
+			t.Errorf("Parse(%q).Part = %q, want %q", tc.input, got.Part, tc.want)
+		}
+	}
+}
