@@ -173,13 +173,29 @@ func (d Dependencies) dashboardNetwork(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, []int64{upload, download})
 }
 
+// TransferHistoryDailyCounter 按指定时区统计最近 days 天每天的整理数量；
+// 生产态由 `*database.Store` 实现，也可通过 `Dependencies.TransferHistory` 注入测试替身。
+type TransferHistoryDailyCounter interface {
+	CountTransferHistoryByDayInLocation(ctx context.Context, days int, loc *time.Location) ([]int, error)
+}
+
+func (d Dependencies) transferHistoryDailyCounter() TransferHistoryDailyCounter {
+	if counter, ok := d.TransferHistory.(TransferHistoryDailyCounter); ok && counter != nil {
+		return counter
+	}
+	if d.Store != nil {
+		return d.Store
+	}
+	return nil
+}
+
 // dashboardTransfer 对应 V2 `GET /dashboard/transfer`（List[int]：最近 days 天每天的
 // 整理数量），数据来自整理成功快照。
 func (d Dependencies) dashboardTransfer(w http.ResponseWriter, r *http.Request) {
 	days := parseHistoryInt(r.URL.Query().Get("days"), 7, 1, 31)
 	counts := make([]int, days)
-	if d.Store != nil {
-		values, err := d.Store.CountTransferHistoryByDay(r.Context(), days)
+	if counter := d.transferHistoryDailyCounter(); counter != nil {
+		values, err := counter.CountTransferHistoryByDayInLocation(r.Context(), days, d.Config.Location)
 		if err != nil {
 			d.dashboardFailure("仪表盘整理统计失败", err)
 		} else {

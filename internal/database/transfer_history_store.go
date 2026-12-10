@@ -275,54 +275,128 @@ func (s *Store) DeleteFailedTransferHistory(ctx context.Context, fileID int64) (
 	return tag.RowsAffected() > 0, nil
 }
 
-// CountTransferHistoryByDay 返回最近 days 天每天的整理数量，下标 0 是最早的一天，
-// 与 V2 `GET /dashboard/transfer?days=N` 的 `List[int]` 顺序一致。
-func (s *Store) CountTransferHistoryByDay(ctx context.Context, days int) ([]int, error) {
+func normalizeTransferHistoryDays(days int) int {
 	if days <= 0 || days > 31 {
-		days = 7
+		return 7
+	}
+	return days
+}
+
+func transferHistoryDayWindow(now time.Time, days int, loc *time.Location) (todayStart, windowStart, windowEnd time.Time) {
+	if loc == nil {
+		loc = time.Local
+	}
+	days = normalizeTransferHistoryDays(days)
+	localNow := now.In(loc)
+	todayStart = time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, loc)
+	windowStart = todayStart.AddDate(0, 0, -(days - 1))
+	windowEnd = todayStart.AddDate(0, 0, 1)
+	return todayStart, windowStart, windowEnd
+}
+
+func bucketTransferHistoryByDay(timestamps []time.Time, now time.Time, days int, loc *time.Location) []int {
+	days = normalizeTransferHistoryDays(days)
+	if loc == nil {
+		loc = time.Local
+	}
+	todayStart, _, _ := transferHistoryDayWindow(now, days, loc)
+	dayIndex := make(map[string]int, days)
+	for offset := 0; offset < days; offset++ {
+		key := todayStart.AddDate(0, 0, -(days - 1 - offset)).Format("2006-01-02")
+		dayIndex[key] = offset
 	}
 	counts := make([]int, days)
+	for _, ts := range timestamps {
+		if idx, ok := dayIndex[ts.In(loc).Format("2006-01-02")]; ok {
+			counts[idx]++
+		}
+	}
+	return counts
+}
+
+func transferHistoryMonthWindow(now time.Time, loc *time.Location) (monthStart, nextMonthStart time.Time) {
+	if loc == nil {
+		loc = time.Local
+	}
+	localNow := now.In(loc)
+	monthStart = time.Date(localNow.Year(), localNow.Month(), 1, 0, 0, 0, 0, loc)
+	nextMonthStart = monthStart.AddDate(0, 1, 0)
+	return monthStart, nextMonthStart
+}
+
+// CountTransferHistoryByDay 返回最近 days 天每天的整理数量，下标 0 是最早的一天，
+// 与 V2 `GET /dashboard/transfer?days=N` 的 `List[int]` 顺序一致。
+// 未显式指定时区时优先使用 Store 配置的本地时区，否则回落到 `time.Local`。
+func (s *Store) CountTransferHistoryByDay(ctx context.Context, days int) ([]int, error) {
+	return s.CountTransferHistoryByDayInLocation(ctx, days, nil)
+}
+
+// CountTransferHistoryByDayInLocation 按指定时区返回最近 days 天每天的整理数量，
+// 下标 0 是最早的一天，下标 days-1 是当天；查询边界与分桶均不依赖 PostgreSQL 会话时区。
+func (s *Store) CountTransferHistoryByDayInLocation(ctx context.Context, days int, loc *time.Location) ([]int, error) {
+	return s.countTransferHistoryByDayAt(ctx, days, time.Now(), loc)
+}
+
+func (s *Store) countTransferHistoryByDayAt(ctx context.Context, days int, now time.Time, loc *time.Location) ([]int, error) {
+	days = normalizeTransferHistoryDays(days)
+	if s == nil || s.db == nil || s.db.Pool == nil {
+		return make([]int, days), nil
+	}
+	effectiveLoc := s.effectiveLocation(loc)
+	_, windowStart, windowEnd := transferHistoryDayWindow(now, days, effectiveLoc)
+
 	rows, err := s.db.Pool.Query(ctx, `
-		SELECT (date_trunc('day', created_at AT TIME ZONE 'UTC'))::date AS day, count(*)
+		SELECT created_at
 		FROM organization_success_snapshots
-		WHERE created_at >= (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') - ($1::int - 1) * interval '1 day'
-		GROUP BY day`, days)
+		WHERE created_at >= $1 AND created_at < $2`,
+		windowStart.UTC(), windowEnd.UTC())
 	if err != nil {
 		return nil, fmt.Errorf("统计整理历史: %w", err)
 	}
 	defer rows.Close()
 
-	byDay := make(map[string]int, days)
+	var timestamps []time.Time
 	for rows.Next() {
-		var day time.Time
-		var count int
-		if err := rows.Scan(&day, &count); err != nil {
+		var createdAt time.Time
+		if err := rows.Scan(&createdAt); err != nil {
 			return nil, fmt.Errorf("读取整理历史统计: %w", err)
 		}
-		byDay[day.Format("2006-01-02")] = count
+		timestamps = append(timestamps, createdAt)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("读取整理历史统计: %w", err)
 	}
 
-	now := time.Now().UTC()
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	for offset := 0; offset < days; offset++ {
-		day := today.AddDate(0, 0, -(days - 1 - offset)).Format("2006-01-02")
-		counts[offset] = byDay[day]
-	}
-	return counts, nil
+	return bucketTransferHistoryByDay(timestamps, now, days, effectiveLoc), nil
 }
 
 // CountTransferHistoryMonth 返回本月整理入库的电影与电视剧数量，对应仪表盘
 // `movie_count_month` / `tv_count_month`。
+// 未显式指定时区时优先使用 Store 配置的本地时区，否则回落到 `time.Local`。
 func (s *Store) CountTransferHistoryMonth(ctx context.Context) (int, int, error) {
+	return s.CountTransferHistoryMonthInLocation(ctx, nil)
+}
+
+// CountTransferHistoryMonthInLocation 按指定时区的自然月统计整理入库的电影与电视剧数量，
+// 不依赖 PostgreSQL 会话时区。
+func (s *Store) CountTransferHistoryMonthInLocation(ctx context.Context, loc *time.Location) (int, int, error) {
+	return s.countTransferHistoryMonthAt(ctx, time.Now(), loc)
+}
+
+func (s *Store) countTransferHistoryMonthAt(ctx context.Context, now time.Time, loc *time.Location) (int, int, error) {
+	if s == nil || s.db == nil || s.db.Pool == nil {
+		return 0, 0, nil
+	}
+	effectiveLoc := s.effectiveLocation(loc)
+	monthStart, nextMonthStart := transferHistoryMonthWindow(now, effectiveLoc)
+
 	var movies, shows int
 	err := s.db.Pool.QueryRow(ctx, `
 		SELECT count(*) FILTER (WHERE media_type IN ('电影', 'movie')),
 		       count(*) FILTER (WHERE media_type IN ('电视剧', 'tv'))
 		FROM organization_success_snapshots
-		WHERE created_at >= date_trunc('month', now())`).Scan(&movies, &shows)
+		WHERE created_at >= $1 AND created_at < $2`,
+		monthStart.UTC(), nextMonthStart.UTC()).Scan(&movies, &shows)
 	if err != nil {
 		return 0, 0, fmt.Errorf("统计本月新增: %w", err)
 	}

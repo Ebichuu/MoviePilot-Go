@@ -51,11 +51,13 @@ func (s *Store) DashboardMediaCounts(ctx context.Context) (DashboardMediaCounts,
 		return DashboardMediaCounts{}, err
 	}
 	// 本月新增来自整理成功快照；没有任何整理记录时自然为 0。
+	monthStart, nextMonthStart := transferHistoryMonthWindow(time.Now(), s.effectiveLocation(nil))
 	err = s.db.Pool.QueryRow(ctx, `
 		SELECT count(*) FILTER (WHERE media_type IN ('电影', 'movie')),
 		       count(*) FILTER (WHERE media_type IN ('电视剧', 'tv'))
 		FROM organization_success_snapshots
-		WHERE created_at >= date_trunc('month', now())`).Scan(&counts.MovieCountMonth, &counts.TVCountMonth)
+		WHERE created_at >= $1 AND created_at < $2`,
+		monthStart.UTC(), nextMonthStart.UTC()).Scan(&counts.MovieCountMonth, &counts.TVCountMonth)
 	if err != nil {
 		return DashboardMediaCounts{}, err
 	}
@@ -83,6 +85,6 @@ func (s *Store) DashboardMonthlySnapshotCounts(ctx context.Context, monthStart t
 				WHERE elem->>'role' = 'video'
 			) ELSE 0 END), 0)
 		FROM organization_success_snapshots
-		WHERE created_at >= $1`, monthStart).Scan(&movieMonth, &tvSeriesMonth, &episodeMonth)
+		WHERE created_at >= $1`, monthStart.UTC()).Scan(&movieMonth, &tvSeriesMonth, &episodeMonth)
 	return movieMonth, tvSeriesMonth, episodeMonth, err
 }

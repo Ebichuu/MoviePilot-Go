@@ -6,7 +6,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
+	"time"
+
+	"github.com/moviepilot-go/moviepilot-go/internal/config"
+	"github.com/moviepilot-go/moviepilot-go/internal/database"
 )
 
 type fakeDashboardSource struct {
@@ -152,5 +157,95 @@ func TestDashboardHandlersFallBackToZeroValues(t *testing.T) {
 			}
 			tt.check(t, response.Body.String())
 		})
+	}
+}
+
+type fakeTransferHistoryDailyStore struct {
+	counts  []int
+	err     error
+	gotDays int
+	gotLoc  *time.Location
+}
+
+func (f *fakeTransferHistoryDailyStore) ListTransferHistoryFiltered(context.Context, database.TransferHistoryFilter) ([]database.TransferHistoryEntry, error) {
+	return nil, nil
+}
+
+func (f *fakeTransferHistoryDailyStore) CountTransferHistoryFiltered(context.Context, database.TransferHistoryFilter) (int, error) {
+	return 0, nil
+}
+
+func (f *fakeTransferHistoryDailyStore) DeleteFailedTransferHistory(context.Context, int64) (bool, error) {
+	return false, nil
+}
+
+func (f *fakeTransferHistoryDailyStore) CountTransferHistoryByDayInLocation(_ context.Context, days int, loc *time.Location) ([]int, error) {
+	f.gotDays = days
+	f.gotLoc = loc
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.counts, nil
+}
+
+func TestDashboardTransferPassesConfiguredLocation(t *testing.T) {
+	shanghai, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatalf("LoadLocation(Asia/Shanghai): %v", err)
+	}
+
+	fake := &fakeTransferHistoryDailyStore{counts: []int{0, 1, 0, 2, 3}}
+	deps := Dependencies{
+		Config:          config.Config{Location: shanghai},
+		TransferHistory: fake,
+	}
+	rec := httptest.NewRecorder()
+	deps.dashboardTransfer(rec, httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/transfer?days=5", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if fake.gotDays != 5 {
+		t.Fatalf("days = %d, want 5", fake.gotDays)
+	}
+	if fake.gotLoc != shanghai {
+		t.Fatalf("location = %v, want Asia/Shanghai", fake.gotLoc)
+	}
+	var got []int
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if !slices.Equal(got, []int{0, 1, 0, 2, 3}) {
+		t.Fatalf("counts = %v, want [0 1 0 2 3]", got)
+	}
+
+	// Verify UTC location is passed through untouched.
+	fakeUTC := &fakeTransferHistoryDailyStore{counts: []int{1, 0, 0}}
+	depsUTC := Dependencies{
+		Config:          config.Config{Location: time.UTC},
+		TransferHistory: fakeUTC,
+	}
+	recUTC := httptest.NewRecorder()
+	depsUTC.dashboardTransfer(recUTC, httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/transfer?days=3", nil))
+	if recUTC.Code != http.StatusOK || fakeUTC.gotLoc != time.UTC || fakeUTC.gotDays != 3 {
+		t.Fatalf("UTC pass-through failed: status=%d days=%d loc=%v", recUTC.Code, fakeUTC.gotDays, fakeUTC.gotLoc)
+	}
+
+	// Error falls back to a zero-filled slice of length days.
+	fakeErr := &fakeTransferHistoryDailyStore{err: errors.New("db down")}
+	depsErr := Dependencies{
+		Config:          config.Config{Location: shanghai},
+		TransferHistory: fakeErr,
+	}
+	recErr := httptest.NewRecorder()
+	depsErr.dashboardTransfer(recErr, httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/transfer?days=4", nil))
+	if recErr.Code != http.StatusOK {
+		t.Fatalf("error fallback status = %d, want 200", recErr.Code)
+	}
+	var gotErr []int
+	if err := json.Unmarshal(recErr.Body.Bytes(), &gotErr); err != nil {
+		t.Fatalf("unmarshal error fallback: %v", err)
+	}
+	if !slices.Equal(gotErr, []int{0, 0, 0, 0}) {
+		t.Fatalf("error fallback counts = %v, want [0 0 0 0]", gotErr)
 	}
 }

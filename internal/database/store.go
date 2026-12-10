@@ -36,6 +36,25 @@ const (
 type Store struct {
 	db        *DB
 	secretBox *auth.SecretBox
+	location  *time.Location
+}
+
+// SetLocation 配置统计查询默认使用的本地时区（如 MOVIEPILOT_TIMEZONE / TZ）。
+func (s *Store) SetLocation(loc *time.Location) {
+	if s == nil {
+		return
+	}
+	s.location = loc
+}
+
+func (s *Store) effectiveLocation(loc *time.Location) *time.Location {
+	if loc != nil {
+		return loc
+	}
+	if s != nil && s.location != nil {
+		return s.location
+	}
+	return time.Local
 }
 
 // NewSubscription 是创建订阅所需的最小输入，不暴露数据库 JSON 细节给 HTTP 层。

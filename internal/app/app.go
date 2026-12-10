@@ -77,6 +77,7 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		return fmt.Errorf("初始化敏感配置加密: %w", err)
 	}
 	store := database.NewStore(db, secretBox)
+	store.SetLocation(cfg.Location)
 	if err := store.UpgradeLegacySiteSecrets(ctx); err != nil {
 		return fmt.Errorf("升级历史站点凭据: %w", err)
 	}
