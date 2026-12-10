@@ -146,7 +146,7 @@ func TestMFAOTPStoreIntegration(t *testing.T) {
 		t.Fatalf("状态未登录 status = %d, want 401", recorder.Code)
 	}
 
-	// 已登录但状态路径用户名为空时拒绝；跨用户操作他人 MFA 必须返回 403。
+	// 已登录但状态路径用户名为空时拒绝；跨用户操作他人 MFA 必须返回 400（用户权限不足）。
 	recorder = httptest.NewRecorder()
 	deps.mfaStatus(recorder, httpapiClaimsRequest(http.MethodGet, "/mfa/status/", nil, aliceClaims))
 	if body := decodeResponseBody(t, recorder.Body.Bytes()); body.Success || body.Message != "用户名不能为空" {
@@ -154,13 +154,13 @@ func TestMFAOTPStoreIntegration(t *testing.T) {
 	}
 	recorder = httptest.NewRecorder()
 	deps.mfaOTPGenerate(recorder, httpapiJSONRequest(http.MethodPost, "/mfa/otp/generate", nil, bobClaims, `{"username":"alice"}`))
-	if recorder.Code != http.StatusForbidden {
-		t.Fatalf("跨用户生成 MFA status = %d, want 403", recorder.Code)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("跨用户生成 MFA status = %d, want 400", recorder.Code)
 	}
 	recorder = httptest.NewRecorder()
 	deps.mfaStatus(recorder, httpapiClaimsRequest(http.MethodGet, "/mfa/status/alice", map[string]string{"username": "alice"}, bobClaims))
-	if recorder.Code != http.StatusForbidden {
-		t.Fatalf("跨用户查询 MFA 状态 status = %d, want 403", recorder.Code)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("跨用户查询 MFA 状态 status = %d, want 400", recorder.Code)
 	}
 
 	// 未生成密钥时校验/关闭都要提示先配置。

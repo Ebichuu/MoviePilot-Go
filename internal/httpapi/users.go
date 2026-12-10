@@ -201,7 +201,7 @@ func (d Dependencies) uploadUserAvatar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if current.ID != userID && !claims.SuperUser {
-		writeError(w, http.StatusForbidden, "用户权限不足")
+		writeError(w, http.StatusBadRequest, "用户权限不足")
 		return
 	}
 	if _, err := d.Store.UserByID(r.Context(), userID); err != nil {

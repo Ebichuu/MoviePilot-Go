@@ -399,7 +399,11 @@ func (d Dependencies) requireFrontendOrBearerToken(next http.Handler) http.Handl
 		}
 		header := strings.TrimSpace(r.Header.Get("Authorization"))
 		parts := strings.Fields(header)
-		if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") && d.Auth != nil {
+		if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
+			if d.Auth == nil {
+				writeError(w, http.StatusForbidden, "token校验不通过")
+				return
+			}
 			claims, err := d.Auth.VerifyAccessToken(parts[1])
 			if err != nil {
 				writeError(w, http.StatusForbidden, "token校验不通过")
@@ -410,13 +414,16 @@ func (d Dependencies) requireFrontendOrBearerToken(next http.Handler) http.Handl
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
-		provided := strings.TrimSpace(r.URL.Query().Get("token"))
-		if provided == "moviepilot" {
-			next.ServeHTTP(w, r)
+		if r.URL != nil && r.URL.Query().Has("token") {
+			provided := strings.TrimSpace(r.URL.Query().Get("token"))
+			if provided == "moviepilot" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			writeError(w, http.StatusForbidden, "Forbidden")
 			return
 		}
-		w.Header().Set("WWW-Authenticate", "Bearer")
-		writeError(w, http.StatusUnauthorized, "Not authenticated")
+		writeError(w, http.StatusUnprocessableEntity, "Field required")
 	})
 }
 

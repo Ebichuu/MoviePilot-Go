@@ -22,8 +22,8 @@ func TestRequireAdminUsesCurrentDatabaseRole(t *testing.T) {
 	}))
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusForbidden {
-		t.Fatalf("downgraded admin retained token authority: status=%d", response.Code)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("downgraded admin retained token authority: status=%d, want 400", response.Code)
 	}
 }
 
@@ -56,7 +56,7 @@ func TestRequireManageRejectsStaleSuperuserClaim(t *testing.T) {
 	}))
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusForbidden {
-		t.Fatalf("stale superuser claim retained manage authority: status=%d", response.Code)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("stale superuser claim retained manage authority: status=%d, want 400", response.Code)
 	}
 }

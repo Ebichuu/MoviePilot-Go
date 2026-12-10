@@ -21,18 +21,28 @@ func TestAPIAuthHarnessSelfConsistent(t *testing.T) {
 		ep           authDiffEndpoint
 		id           authDiffIdentity
 		expectReject bool
+		wantStatus   int
 	}{
 		{
 			name:         "v1 ping anonymous rejected",
 			ep:           authDiffEndpoint{Method: "GET", Path: "/api/v1/system/ping", NormalizedPath: "/api/v1/system/ping", AuthTier: "get_current_active_user"},
 			id:           authDiffIDAnonymous,
 			expectReject: true,
+			wantStatus:   401,
+		},
+		{
+			name:         "v1 ping invalid token rejected",
+			ep:           authDiffEndpoint{Method: "GET", Path: "/api/v1/system/ping", NormalizedPath: "/api/v1/system/ping", AuthTier: "get_current_active_user"},
+			id:           authDiffIDInvalidToken,
+			expectReject: true,
+			wantStatus:   403,
 		},
 		{
 			name:         "v1 ping inactive user rejected",
 			ep:           authDiffEndpoint{Method: "GET", Path: "/api/v1/system/ping", NormalizedPath: "/api/v1/system/ping", AuthTier: "get_current_active_user"},
 			id:           authDiffIDInactiveUser,
 			expectReject: true,
+			wantStatus:   403,
 		},
 		{
 			name:         "v1 ping regular user allowed",
@@ -41,10 +51,32 @@ func TestAPIAuthHarnessSelfConsistent(t *testing.T) {
 			expectReject: false,
 		},
 		{
-			name:         "v1 transfer manual regular user rejected",
+			name:         "v1 system global missing token 422",
+			ep:           authDiffEndpoint{Method: "GET", Path: "/api/v1/system/global", NormalizedPath: "/api/v1/system/global", AuthTier: "public_static_token"},
+			id:           authDiffIDAnonymous,
+			expectReject: true,
+			wantStatus:   422,
+		},
+		{
+			name:         "v1 system global wrong token 403",
+			ep:           authDiffEndpoint{Method: "GET", Path: "/api/v1/system/global", NormalizedPath: "/api/v1/system/global", AuthTier: "public_static_token"},
+			id:           authDiffIDInvalidToken,
+			expectReject: true,
+			wantStatus:   403,
+		},
+		{
+			name:         "v1 plugin remotes wrong token 403",
+			ep:           authDiffEndpoint{Method: "GET", Path: "/api/v1/plugin/remotes", NormalizedPath: "/api/v1/plugin/remotes", AuthTier: "public_static_token"},
+			id:           authDiffIDInvalidToken,
+			expectReject: true,
+			wantStatus:   403,
+		},
+		{
+			name:         "v1 transfer manual regular user rejected 400",
 			ep:           authDiffEndpoint{Method: "POST", Path: "/api/v1/transfer/manual", NormalizedPath: "/api/v1/transfer/manual", AuthTier: "get_current_active_manage_user"},
 			id:           authDiffIDRegularUser,
 			expectReject: true,
+			wantStatus:   400,
 		},
 		{
 			name:         "v1 transfer manual manage user allowed",
@@ -59,10 +91,11 @@ func TestAPIAuthHarnessSelfConsistent(t *testing.T) {
 			expectReject: false,
 		},
 		{
-			name:         "v1 plugin list manage user rejected",
+			name:         "v1 plugin list manage user rejected 400",
 			ep:           authDiffEndpoint{Method: "GET", Path: "/api/v1/plugin/", NormalizedPath: "/api/v1/plugin", AuthTier: "get_current_active_superuser"},
 			id:           authDiffIDManageUser,
 			expectReject: true,
+			wantStatus:   400,
 		},
 		{
 			name:         "v1 plugin list superuser allowed",
@@ -71,10 +104,11 @@ func TestAPIAuthHarnessSelfConsistent(t *testing.T) {
 			expectReject: false,
 		},
 		{
-			name:         "v1 webhook regular user rejected",
+			name:         "v1 webhook regular user rejected 401",
 			ep:           authDiffEndpoint{Method: "POST", Path: "/api/v1/webhook/", NormalizedPath: "/api/v1/webhook", AuthTier: "verify_apitoken"},
 			id:           authDiffIDRegularUser,
 			expectReject: true,
+			wantStatus:   401,
 		},
 		{
 			name:         "v1 webhook api token allowed",
@@ -83,10 +117,11 @@ func TestAPIAuthHarnessSelfConsistent(t *testing.T) {
 			expectReject: false,
 		},
 		{
-			name:         "v1 seerr regular user rejected",
+			name:         "v1 seerr regular user rejected 400",
 			ep:           authDiffEndpoint{Method: "POST", Path: "/api/v1/subscribe/seerr", NormalizedPath: "/api/v1/subscribe/seerr", AuthTier: "seerr_apitoken"},
 			id:           authDiffIDRegularUser,
 			expectReject: true,
+			wantStatus:   400,
 		},
 		{
 			name:         "v1 seerr api token allowed",
@@ -95,10 +130,11 @@ func TestAPIAuthHarnessSelfConsistent(t *testing.T) {
 			expectReject: false,
 		},
 		{
-			name:         "v2 system env manage user rejected",
+			name:         "v2 system env manage user rejected 400",
 			ep:           authDiffEndpoint{Method: "GET", Path: "/api/v2/system/env", NormalizedPath: "/api/v2/system/env", AuthTier: "get_current_active_superuser"},
 			id:           authDiffIDManageUser,
 			expectReject: true,
+			wantStatus:   400,
 		},
 		{
 			name:         "v2 system env superuser allowed",
@@ -107,10 +143,11 @@ func TestAPIAuthHarnessSelfConsistent(t *testing.T) {
 			expectReject: false,
 		},
 		{
-			name:         "v2 transfer manual regular user rejected",
+			name:         "v2 transfer manual regular user rejected 400",
 			ep:           authDiffEndpoint{Method: "POST", Path: "/api/v2/transfer/manual", NormalizedPath: "/api/v2/transfer/manual", AuthTier: "get_current_active_manage_user"},
 			id:           authDiffIDRegularUser,
 			expectReject: true,
+			wantStatus:   400,
 		},
 	}
 
@@ -126,6 +163,9 @@ func TestAPIAuthHarnessSelfConsistent(t *testing.T) {
 			}
 			if out.AuthRejected != tc.expectReject {
 				t.Errorf("AuthRejected=%v want=%v (status=%d body=%s)", out.AuthRejected, tc.expectReject, out.StatusCode, authDiffTrunc(out.Body))
+			}
+			if tc.wantStatus > 0 && out.StatusCode != tc.wantStatus {
+				t.Errorf("StatusCode=%d want=%d (body=%s)", out.StatusCode, tc.wantStatus, authDiffTrunc(out.Body))
 			}
 		})
 	}
@@ -219,6 +259,9 @@ func TestAPIAuthDifferentialAgainstLiveV2(t *testing.T) {
 			if out.AuthRejected != exp.ExpectReject {
 				t.Errorf("/api/v2 mirror %s %s (%s): AuthRejected=%v want=%v (status=%d body=%s)",
 					ep.Method, ep.Path, exp.Identity, out.AuthRejected, exp.ExpectReject, out.StatusCode, authDiffTrunc(out.Body))
+			} else if exp.ExpectReject && exp.ExpectedStatus > 0 && out.StatusCode != exp.ExpectedStatus {
+				t.Errorf("/api/v2 mirror %s %s (%s): status=%d want=%d (body=%s)",
+					ep.Method, ep.Path, exp.Identity, out.StatusCode, exp.ExpectedStatus, authDiffTrunc(out.Body))
 			}
 		}
 	}

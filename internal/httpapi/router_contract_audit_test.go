@@ -132,11 +132,16 @@ func TestRouterContractTrailingSlashesAndSystemGlobalToken(t *testing.T) {
 		t.Fatalf("pre-login system/global = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 既无 Bearer 也无 token=moviepilot 时拒绝访问
+	// 既无 Bearer 也无 token 查询参数时按 V2 返回 422；错误 token 返回 403
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/system/global", nil))
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthed system/global without token = %d, want 401", rec.Code)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("unauthed system/global without token = %d, want 422", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/system/global?token=wrong", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("unauthed system/global with wrong token = %d, want 403", rec.Code)
 	}
 
 	// 2. Webhook 带尾斜杠与不带尾斜杠都可达
@@ -218,6 +223,12 @@ func TestProjectUserV2AlwaysIncludesSettingsAndActiveDefault(t *testing.T) {
 	view := deps.projectUserV2(req, auth.User{ID: 9, Username: "alice", SuperUser: false})
 	if active, ok := view["is_active"].(bool); !ok || !active {
 		t.Fatalf("is_active = %#v, want true by default", view["is_active"])
+	}
+	if view["email"] != nil {
+		t.Fatalf("empty email = %#v, want nil (JSON null matching V2 schemas.User)", view["email"])
+	}
+	if _, hasTopNickname := view["nickname"]; hasTopNickname {
+		t.Fatalf("unexpected top-level nickname key in V2 User projection: %#v", view)
 	}
 	settings, ok := view["settings"].(map[string]any)
 	if !ok || settings == nil {

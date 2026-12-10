@@ -80,8 +80,8 @@ func TestRouterAdminGuardIntegration(t *testing.T) {
 	request.Header.Set("Authorization", "Bearer "+token)
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
-	if recorder.Code != http.StatusForbidden {
-		t.Fatalf("普通用户访问管理接口 = %d（%s）", recorder.Code, recorder.Body.String())
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("普通用户访问管理接口 = %d（%s）, want 400", recorder.Code, recorder.Body.String())
 	}
 
 	// 没有令牌：401。

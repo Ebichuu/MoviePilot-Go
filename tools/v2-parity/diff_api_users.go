@@ -1699,6 +1699,8 @@ func usersDiffCompareResponse(id string, v2Res, goRes usersDiffResponse) (bool, 
 	// Auth / error envelopes with exact status & message parity
 	case "login:wrong_password",
 		"login:nonexistent_user",
+		"login:inactive_user",
+		"login:otp_required_wrong_code",
 		"user:login_bob_old_password_fails",
 		"user:get_missing",
 		"auth:exchange_empty_ticket",
@@ -1709,21 +1711,15 @@ func usersDiffCompareResponse(id string, v2Res, goRes usersDiffResponse) (bool, 
 		"mfa:passkey_auth_finish_invalid_cred":
 		return usersDiffCompareErrorEnvelope(v2Res, goRes, true)
 
-	// Router-level login 401 message deltas (router.go:423 inactive_user="用户未激活" vs V2="用户名或密码错误",
-	// router.go:454 wrong OTP="用户名、密码或验证码错误" vs V2="用户名或密码错误") — status & envelope match identically;
-	// exact wording reported for Wave 2 router.go alignment.
-	case "login:inactive_user",
-		"login:otp_required_wrong_code":
-		return usersDiffCompareErrorEnvelope(v2Res, goRes, false)
-
-	// Insufficient-privilege rejections (note: V2 uses 400 vs Go's 403 on middleware/router)
+	// Insufficient-privilege rejections: V2 and Go must both return exact HTTP 400 ("用户权限不足")
+	// so MoviePilot-Frontend v2.15.6 shows a permission toast instead of logging out on 403.
 	case "user:list_non_superuser",
 		"user:get_non_superuser_other",
 		"user:create_non_superuser",
 		"user:update_non_superuser_other",
 		"user:delete_by_id_non_superuser",
 		"user:avatar_upload_non_superuser_other":
-		return usersDiffCompareForbiddenOrBadRequest(v2Res, goRes)
+		return usersDiffCompareInsufficientPermission400(v2Res, goRes)
 
 	// Wallpapers
 	case "login:wallpapers_disabled",
@@ -1906,16 +1902,13 @@ func usersDiffCompareErrorEnvelope(v2Res, goRes usersDiffResponse, checkMessage 
 	return false, fmt.Sprintf("%s | V2=(%d %s) vs Go=(%d %s)", strings.Join(diffs, "; "), v2Res.StatusCode, truncBody(v2Res.BodyText), goRes.StatusCode, truncBody(goRes.BodyText))
 }
 
-func usersDiffCompareForbiddenOrBadRequest(v2Res, goRes usersDiffResponse) (bool, string) {
+func usersDiffCompareInsufficientPermission400(v2Res, goRes usersDiffResponse) (bool, string) {
 	var diffs []string
-	// V2's get_current_active_superuser / upload_avatar / read_user_by_name raise HTTP 400 ("用户权限不足"),
-	// whereas Go's middleware.requireAdmin / router.go / users.go consistently return HTTP 403 ("用户权限不足").
-	// Verify both reject with their expected 4xx code and identical error envelope + message.
-	if v2Res.StatusCode != http.StatusBadRequest && v2Res.StatusCode != http.StatusForbidden {
-		diffs = append(diffs, fmt.Sprintf("v2_status: unexpected=%d (want 400 or 403)", v2Res.StatusCode))
+	if v2Res.StatusCode != http.StatusBadRequest {
+		diffs = append(diffs, fmt.Sprintf("v2_status: got=%d want=400", v2Res.StatusCode))
 	}
-	if goRes.StatusCode != http.StatusForbidden && goRes.StatusCode != http.StatusBadRequest {
-		diffs = append(diffs, fmt.Sprintf("go_status: unexpected=%d (want 403 or 400)", goRes.StatusCode))
+	if goRes.StatusCode != http.StatusBadRequest {
+		diffs = append(diffs, fmt.Sprintf("go_status: got=%d want=400", goRes.StatusCode))
 	}
 	v2Map, v2OK := v2Res.JSON.(map[string]any)
 	goMap, goOK := goRes.JSON.(map[string]any)
@@ -1930,10 +1923,7 @@ func usersDiffCompareForbiddenOrBadRequest(v2Res, goRes usersDiffResponse) (bool
 		}
 	}
 	if len(diffs) == 0 {
-		if v2Res.StatusCode != goRes.StatusCode {
-			return true, fmt.Sprintf("rejection matched (V2=%d vs Go=%d, message=%q)", v2Res.StatusCode, goRes.StatusCode, goMap["message"])
-		}
-		return true, fmt.Sprintf("status=%d rejection matched", goRes.StatusCode)
+		return true, fmt.Sprintf("status=400 insufficient-permission rejection matched (message=%q)", goMap["message"])
 	}
 	return false, fmt.Sprintf("%s | V2=(%d %s) vs Go=(%d %s)", strings.Join(diffs, "; "), v2Res.StatusCode, truncBody(v2Res.BodyText), goRes.StatusCode, truncBody(goRes.BodyText))
 }
@@ -2004,15 +1994,14 @@ func usersDiffCompareResponseDataExact(v2Res, goRes usersDiffResponse, wantSucce
 
 func usersDiffCompareUserMap(prefix string, v2Map, goMap map[string]any) []string {
 	var diffs []string
+	v2Keys := sortedMapKeys(v2Map)
+	goKeys := sortedMapKeys(goMap)
+	if !reflect.DeepEqual(v2Keys, goKeys) {
+		diffs = append(diffs, fmt.Sprintf("%s keys: V2=%v vs Go=%v", prefix, v2Keys, goKeys))
+	}
 	for _, field := range []string{"name", "email", "is_active", "is_superuser", "is_otp", "permissions"} {
 		if !reflect.DeepEqual(v2Map[field], goMap[field]) {
 			diffs = append(diffs, fmt.Sprintf("%s.%s: V2=%#v vs Go=%#v", prefix, field, v2Map[field], goMap[field]))
-		}
-	}
-	// Check key presence for all V2 User schema fields
-	for _, reqKey := range []string{"id", "name", "email", "is_active", "is_superuser", "avatar", "is_otp", "permissions", "settings"} {
-		if _, ok := goMap[reqKey]; !ok {
-			diffs = append(diffs, fmt.Sprintf("%s missing key %q in Go", prefix, reqKey))
 		}
 	}
 	return diffs

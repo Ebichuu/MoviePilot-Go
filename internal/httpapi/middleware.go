@@ -397,7 +397,7 @@ func (d Dependencies) authenticateResource(next http.Handler) http.Handler {
 func (d Dependencies) authenticateLoggingSuperuser(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if d.Auth == nil {
-			writeError(w, http.StatusUnauthorized, "Not authenticated")
+			writeError(w, http.StatusForbidden, "resource token not found")
 			return
 		}
 		var (
@@ -416,7 +416,7 @@ func (d Dependencies) authenticateLoggingSuperuser(next http.Handler) http.Handl
 				claims, err = d.Auth.VerifyAccessToken(queryToken)
 			}
 		} else {
-			writeError(w, http.StatusUnauthorized, "Not authenticated")
+			writeError(w, http.StatusForbidden, "resource token not found")
 			return
 		}
 		if err != nil {
@@ -499,12 +499,12 @@ func (d Dependencies) requireAdmin(next http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			writeError(w, http.StatusForbidden, "用户权限不足")
+			writeError(w, http.StatusBadRequest, "用户权限不足")
 			return
 		}
 		user, ok := d.authorizedUser(r)
 		if !ok || !user.SuperUser {
-			writeError(w, http.StatusForbidden, "用户权限不足")
+			writeError(w, http.StatusBadRequest, "用户权限不足")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -518,12 +518,12 @@ func (d Dependencies) requireManage(next http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			writeError(w, http.StatusForbidden, "用户权限不足")
+			writeError(w, http.StatusBadRequest, "用户权限不足")
 			return
 		}
 		user, ok := d.authorizedUser(r)
 		if !ok {
-			writeError(w, http.StatusForbidden, "用户权限不足")
+			writeError(w, http.StatusBadRequest, "用户权限不足")
 			return
 		}
 		if user.SuperUser {
@@ -532,7 +532,7 @@ func (d Dependencies) requireManage(next http.Handler) http.Handler {
 		}
 		manage, _ := user.Permissions["manage"].(bool)
 		if !manage {
-			writeError(w, http.StatusForbidden, "用户权限不足")
+			writeError(w, http.StatusBadRequest, "用户权限不足")
 			return
 		}
 		next.ServeHTTP(w, r)

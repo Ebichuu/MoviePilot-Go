@@ -313,7 +313,7 @@ func TestUsersStoreIntegration(t *testing.T) {
 	recorder = httptest.NewRecorder()
 	deps.uploadUserAvatar(recorder, httpapiClaimsRequest(http.MethodPost, "/user/avatar/"+strconv.FormatInt(admin.ID, 10),
 		map[string]string{"user_id": strconv.FormatInt(admin.ID, 10)}, auth.Claims{Username: "alice2"}))
-	if recorder.Code != http.StatusForbidden || !strings.Contains(recorder.Body.String(), "用户权限不足") {
+	if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "用户权限不足") {
 		t.Fatalf("越权上传 = (%d, %s)", recorder.Code, recorder.Body.String())
 	}
 

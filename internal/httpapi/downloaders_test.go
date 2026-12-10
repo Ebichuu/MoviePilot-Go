@@ -35,8 +35,8 @@ func TestDownloadersSettingRequiresAdministrator(t *testing.T) {
 		useToken  bool
 		want      int
 	}{
-		{name: "普通用户不能读取", method: http.MethodGet, useToken: true, want: http.StatusForbidden},
-		{name: "普通用户不能写入", method: http.MethodPost, body: `[]`, useToken: true, want: http.StatusForbidden},
+		{name: "普通用户不能读取", method: http.MethodGet, useToken: true, want: http.StatusBadRequest},
+		{name: "普通用户不能写入", method: http.MethodPost, body: `[]`, useToken: true, want: http.StatusBadRequest},
 		{name: "未认证用户不能读取", method: http.MethodGet, want: http.StatusUnauthorized},
 	}
 

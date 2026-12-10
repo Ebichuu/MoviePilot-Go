@@ -46,7 +46,7 @@ func (d Dependencies) authorizeMFASelf(w http.ResponseWriter, r *http.Request, r
 		return auth.User{}, false
 	}
 	if reqUser := strings.TrimSpace(requestedUsername); reqUser != "" && !strings.EqualFold(reqUser, caller.Username) {
-		writeError(w, http.StatusForbidden, "用户权限不足")
+		writeError(w, http.StatusBadRequest, "用户权限不足")
 		return auth.User{}, false
 	}
 	return caller, true
@@ -204,7 +204,7 @@ func (d Dependencies) mfaStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !caller.SuperUser && !strings.EqualFold(caller.Username, username) {
-		writeError(w, http.StatusForbidden, "用户权限不足")
+		writeError(w, http.StatusBadRequest, "用户权限不足")
 		return
 	}
 	record, found, err := d.getMFARecord(r, username)

@@ -322,7 +322,7 @@ func TestPluginDashboardMetaRequiresCurrentAdminAndReturnsRawArray(t *testing.T)
 		wantStatus  int
 		wantBody    string
 	}{
-		{name: "current non-admin is forbidden", currentUser: auth.User{ID: 7, Username: "alice"}, wantStatus: http.StatusForbidden},
+		{name: "current non-admin is rejected with 400", currentUser: auth.User{ID: 7, Username: "alice"}, wantStatus: http.StatusBadRequest},
 		{name: "current admin receives raw array", currentUser: auth.User{ID: 7, Username: "alice", SuperUser: true}, wantStatus: http.StatusOK, wantBody: "[]"},
 	}
 	for _, tt := range tests {

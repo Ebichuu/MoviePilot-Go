@@ -635,6 +635,11 @@ func authDiffIsAuthRejected(normPath string, status int, body string) bool {
 	if status == http.StatusForbidden {
 		return true
 	}
+	if status == http.StatusUnprocessableEntity {
+		if normPath == "/api/v1/system/global" || normPath == "/api/v1/plugin/remotes" {
+			return true
+		}
+	}
 	if status == http.StatusBadRequest {
 		lower := strings.ToLower(body)
 		for _, marker := range []string{
@@ -655,11 +660,14 @@ func authDiffIsAuthRejected(normPath string, status int, body string) bool {
 }
 
 type authDiffExpectation struct {
-	Identity     authDiffIdentity
-	ExpectReject bool
+	Identity       authDiffIdentity
+	ExpectReject   bool
+	ExpectedStatus int // Exact V2 HTTP status code required when ExpectReject is true.
 }
 
-// authDiffExpectationsForTier defines the exact identity matrix required by V2 for each auth tier.
+// authDiffExpectationsForTier defines the exact identity matrix and exact V2 HTTP status codes
+// required for each auth tier (verified directly against V2 app/core/security.py, app/db/user_oper.py,
+// app/api/endpoints/{system,plugin,subscribe}.py, and app/api/servcookie.py).
 func authDiffExpectationsForTier(tier string) ([]authDiffExpectation, error) {
 	switch tier {
 	case "public":
@@ -669,75 +677,75 @@ func authDiffExpectationsForTier(tier string) ([]authDiffExpectation, error) {
 
 	case "public_static_token":
 		return []authDiffExpectation{
-			{Identity: authDiffIDAnonymous, ExpectReject: true},
-			{Identity: authDiffIDInvalidToken, ExpectReject: true},
+			{Identity: authDiffIDAnonymous, ExpectReject: true, ExpectedStatus: http.StatusUnprocessableEntity},
+			{Identity: authDiffIDInvalidToken, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
 			{Identity: authDiffIDStaticToken, ExpectReject: false},
 		}, nil
 
 	case "cookiecloud_update_auth":
 		return []authDiffExpectation{
-			{Identity: authDiffIDAnonymous, ExpectReject: true},
-			{Identity: authDiffIDInvalidToken, ExpectReject: true},
+			{Identity: authDiffIDAnonymous, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
+			{Identity: authDiffIDInvalidToken, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
 			{Identity: authDiffIDCookieCloudSecret, ExpectReject: false},
 		}, nil
 
 	case "seerr_apitoken":
 		return []authDiffExpectation{
-			{Identity: authDiffIDAnonymous, ExpectReject: true},
-			{Identity: authDiffIDInvalidToken, ExpectReject: true},
-			{Identity: authDiffIDRegularUser, ExpectReject: true},
-			{Identity: authDiffIDManageUser, ExpectReject: true},
+			{Identity: authDiffIDAnonymous, ExpectReject: true, ExpectedStatus: http.StatusBadRequest},
+			{Identity: authDiffIDInvalidToken, ExpectReject: true, ExpectedStatus: http.StatusBadRequest},
+			{Identity: authDiffIDRegularUser, ExpectReject: true, ExpectedStatus: http.StatusBadRequest},
+			{Identity: authDiffIDManageUser, ExpectReject: true, ExpectedStatus: http.StatusBadRequest},
 			{Identity: authDiffIDSeerrHeader, ExpectReject: false},
 		}, nil
 
 	case "verify_apitoken":
 		return []authDiffExpectation{
-			{Identity: authDiffIDAnonymous, ExpectReject: true},
-			{Identity: authDiffIDInvalidToken, ExpectReject: true},
-			{Identity: authDiffIDRegularUser, ExpectReject: true},
-			{Identity: authDiffIDManageUser, ExpectReject: true},
+			{Identity: authDiffIDAnonymous, ExpectReject: true, ExpectedStatus: http.StatusUnauthorized},
+			{Identity: authDiffIDInvalidToken, ExpectReject: true, ExpectedStatus: http.StatusUnauthorized},
+			{Identity: authDiffIDRegularUser, ExpectReject: true, ExpectedStatus: http.StatusUnauthorized},
+			{Identity: authDiffIDManageUser, ExpectReject: true, ExpectedStatus: http.StatusUnauthorized},
 			{Identity: authDiffIDAPITokenQuery, ExpectReject: false},
 		}, nil
 
 	case "verify_apikey":
 		return []authDiffExpectation{
-			{Identity: authDiffIDAnonymous, ExpectReject: true},
-			{Identity: authDiffIDInvalidToken, ExpectReject: true},
-			{Identity: authDiffIDRegularUser, ExpectReject: true},
-			{Identity: authDiffIDManageUser, ExpectReject: true},
+			{Identity: authDiffIDAnonymous, ExpectReject: true, ExpectedStatus: http.StatusUnauthorized},
+			{Identity: authDiffIDInvalidToken, ExpectReject: true, ExpectedStatus: http.StatusUnauthorized},
+			{Identity: authDiffIDRegularUser, ExpectReject: true, ExpectedStatus: http.StatusUnauthorized},
+			{Identity: authDiffIDManageUser, ExpectReject: true, ExpectedStatus: http.StatusUnauthorized},
 			{Identity: authDiffIDAPIKey, ExpectReject: false},
 		}, nil
 
 	case "verify_resource_token":
 		return []authDiffExpectation{
-			{Identity: authDiffIDAnonymous, ExpectReject: true},
-			{Identity: authDiffIDInvalidToken, ExpectReject: true},
+			{Identity: authDiffIDAnonymous, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
+			{Identity: authDiffIDInvalidToken, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
 			{Identity: authDiffIDResourceRegular, ExpectReject: false},
 			{Identity: authDiffIDResourceSuperuser, ExpectReject: false},
 		}, nil
 
 	case "verify_plugin_static_file":
 		return []authDiffExpectation{
-			{Identity: authDiffIDAnonymous, ExpectReject: true},
-			{Identity: authDiffIDInvalidToken, ExpectReject: true},
+			{Identity: authDiffIDAnonymous, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
+			{Identity: authDiffIDInvalidToken, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
 			{Identity: authDiffIDResourceRegular, ExpectReject: false},
 		}, nil
 
 	case "verify_resource_superuser":
 		return []authDiffExpectation{
-			{Identity: authDiffIDAnonymous, ExpectReject: true},
-			{Identity: authDiffIDInvalidToken, ExpectReject: true},
-			{Identity: authDiffIDResourceRegular, ExpectReject: true},
-			{Identity: authDiffIDRegularUser, ExpectReject: true},
-			{Identity: authDiffIDManageUser, ExpectReject: true},
+			{Identity: authDiffIDAnonymous, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
+			{Identity: authDiffIDInvalidToken, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
+			{Identity: authDiffIDResourceRegular, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
+			{Identity: authDiffIDRegularUser, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
+			{Identity: authDiffIDManageUser, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
 			{Identity: authDiffIDResourceSuperuser, ExpectReject: false},
 			{Identity: authDiffIDSuperuser, ExpectReject: false},
 		}, nil
 
 	case "verify_token":
 		return []authDiffExpectation{
-			{Identity: authDiffIDAnonymous, ExpectReject: true},
-			{Identity: authDiffIDInvalidToken, ExpectReject: true},
+			{Identity: authDiffIDAnonymous, ExpectReject: true, ExpectedStatus: http.StatusUnauthorized},
+			{Identity: authDiffIDInvalidToken, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
 			{Identity: authDiffIDRegularUser, ExpectReject: false},
 			{Identity: authDiffIDManageUser, ExpectReject: false},
 			{Identity: authDiffIDSuperuser, ExpectReject: false},
@@ -746,9 +754,9 @@ func authDiffExpectationsForTier(tier string) ([]authDiffExpectation, error) {
 
 	case "get_current_active_user":
 		return []authDiffExpectation{
-			{Identity: authDiffIDAnonymous, ExpectReject: true},
-			{Identity: authDiffIDInvalidToken, ExpectReject: true},
-			{Identity: authDiffIDInactiveUser, ExpectReject: true},
+			{Identity: authDiffIDAnonymous, ExpectReject: true, ExpectedStatus: http.StatusUnauthorized},
+			{Identity: authDiffIDInvalidToken, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
+			{Identity: authDiffIDInactiveUser, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
 			{Identity: authDiffIDRegularUser, ExpectReject: false},
 			{Identity: authDiffIDManageUser, ExpectReject: false},
 			{Identity: authDiffIDSuperuser, ExpectReject: false},
@@ -757,10 +765,10 @@ func authDiffExpectationsForTier(tier string) ([]authDiffExpectation, error) {
 
 	case "get_current_active_manage_user":
 		return []authDiffExpectation{
-			{Identity: authDiffIDAnonymous, ExpectReject: true},
-			{Identity: authDiffIDInvalidToken, ExpectReject: true},
-			{Identity: authDiffIDInactiveUser, ExpectReject: true},
-			{Identity: authDiffIDRegularUser, ExpectReject: true},
+			{Identity: authDiffIDAnonymous, ExpectReject: true, ExpectedStatus: http.StatusUnauthorized},
+			{Identity: authDiffIDInvalidToken, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
+			{Identity: authDiffIDInactiveUser, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
+			{Identity: authDiffIDRegularUser, ExpectReject: true, ExpectedStatus: http.StatusBadRequest},
 			{Identity: authDiffIDManageUser, ExpectReject: false},
 			{Identity: authDiffIDSuperuser, ExpectReject: false},
 			{Identity: authDiffIDAPIKey, ExpectReject: false},
@@ -768,11 +776,11 @@ func authDiffExpectationsForTier(tier string) ([]authDiffExpectation, error) {
 
 	case "get_current_active_superuser":
 		return []authDiffExpectation{
-			{Identity: authDiffIDAnonymous, ExpectReject: true},
-			{Identity: authDiffIDInvalidToken, ExpectReject: true},
-			{Identity: authDiffIDInactiveUser, ExpectReject: true},
-			{Identity: authDiffIDRegularUser, ExpectReject: true},
-			{Identity: authDiffIDManageUser, ExpectReject: true},
+			{Identity: authDiffIDAnonymous, ExpectReject: true, ExpectedStatus: http.StatusUnauthorized},
+			{Identity: authDiffIDInvalidToken, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
+			{Identity: authDiffIDInactiveUser, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
+			{Identity: authDiffIDRegularUser, ExpectReject: true, ExpectedStatus: http.StatusBadRequest},
+			{Identity: authDiffIDManageUser, ExpectReject: true, ExpectedStatus: http.StatusBadRequest},
 			{Identity: authDiffIDSuperuser, ExpectReject: false},
 			{Identity: authDiffIDAPIKey, ExpectReject: false},
 		}, nil
@@ -892,15 +900,19 @@ func evaluateAPIAuthDifferential(
 		// (verified in internal/httpapi/webpush_mfa_integration_test.go).
 		if ep.Method == http.MethodGet && ep.NormalizedPath == "/api/v1/mfa/status/{param}" {
 			anonOut := harness.probeWithTarget(ep, authDiffIDAnonymous, "alice", "")
+			invalidOut := harness.probeWithTarget(ep, authDiffIDInvalidToken, "alice", "")
 			crossOut := harness.probeWithTarget(ep, authDiffIDRegularUser, "manager", "")
 			selfOut := harness.probeWithTarget(ep, authDiffIDRegularUser, "alice", "")
 			adminOut := harness.probeWithTarget(ep, authDiffIDSuperuser, "alice", "")
 			var diffs []string
-			if !anonOut.AuthRejected {
-				diffs = append(diffs, fmt.Sprintf("anonymous not rejected (status=%d)", anonOut.StatusCode))
+			if !anonOut.AuthRejected || anonOut.StatusCode != http.StatusUnauthorized {
+				diffs = append(diffs, fmt.Sprintf("anonymous status=%d want=401", anonOut.StatusCode))
 			}
-			if !crossOut.AuthRejected {
-				diffs = append(diffs, fmt.Sprintf("cross-user not rejected (status=%d)", crossOut.StatusCode))
+			if !invalidOut.AuthRejected || invalidOut.StatusCode != http.StatusForbidden {
+				diffs = append(diffs, fmt.Sprintf("invalid_token status=%d want=403", invalidOut.StatusCode))
+			}
+			if !crossOut.AuthRejected || crossOut.StatusCode != http.StatusBadRequest {
+				diffs = append(diffs, fmt.Sprintf("cross-user status=%d want=400", crossOut.StatusCode))
 			}
 			if selfOut.AuthRejected || selfOut.RouteMissing {
 				diffs = append(diffs, fmt.Sprintf("self rejected (status=%d)", selfOut.StatusCode))
@@ -909,7 +921,7 @@ func evaluateAPIAuthDifferential(
 				diffs = append(diffs, fmt.Sprintf("superuser rejected (status=%d)", adminOut.StatusCode))
 			}
 			if len(diffs) == 0 {
-				record(item, true, "intentional Go security hardening (stricter than V2 public): requires authenticated self or superuser")
+				record(item, true, "intentional Go security hardening (stricter than V2 public): requires authenticated self or superuser (401/403/400)")
 			} else {
 				record(item, false, strings.Join(diffs, " | "))
 			}
@@ -935,6 +947,8 @@ func evaluateAPIAuthDifferential(
 			}
 			if exp.ExpectReject && !out.AuthRejected {
 				diffs = append(diffs, fmt.Sprintf("PRIV_ESCALATION %s allowed (status=%d body=%s)", exp.Identity, out.StatusCode, authDiffTrunc(out.Body)))
+			} else if exp.ExpectReject && exp.ExpectedStatus > 0 && out.StatusCode != exp.ExpectedStatus {
+				diffs = append(diffs, fmt.Sprintf("STATUS_MISMATCH %s: got=%d want=%d (body=%s)", exp.Identity, out.StatusCode, exp.ExpectedStatus, authDiffTrunc(out.Body)))
 			} else if !exp.ExpectReject && out.AuthRejected {
 				diffs = append(diffs, fmt.Sprintf("OVER_RESTRICTED %s rejected (status=%d body=%s)", exp.Identity, out.StatusCode, authDiffTrunc(out.Body)))
 			}
@@ -945,8 +959,8 @@ func evaluateAPIAuthDifferential(
 		case "/api/v1/user/{param}":
 			if ep.Method == http.MethodGet {
 				cross := harness.probeWithTarget(ep, authDiffIDRegularUser, "manager", "2")
-				if !cross.AuthRejected {
-					diffs = append(diffs, fmt.Sprintf("PRIV_ESCALATION cross-user access allowed (status=%d body=%s)", cross.StatusCode, authDiffTrunc(cross.Body)))
+				if !cross.AuthRejected || cross.StatusCode != http.StatusBadRequest {
+					diffs = append(diffs, fmt.Sprintf("PRIV_ESCALATION cross-user access status=%d want=400 (body=%s)", cross.StatusCode, authDiffTrunc(cross.Body)))
 				}
 			}
 		case "/api/v1/subscribe/user/{param}":

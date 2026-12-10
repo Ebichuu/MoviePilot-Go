@@ -132,8 +132,8 @@ func TestAuthTierAuditEnforcement(t *testing.T) {
 		}
 		for _, ep := range manageEndpoints {
 			regRec := doReq(ep.method, ep.path, ep.body, "Bearer "+regularJWT, "")
-			if regRec.Code != http.StatusForbidden {
-				t.Errorf("%s %s regular user status=%d body=%s, want 403", ep.method, ep.path, regRec.Code, regRec.Body.String())
+			if regRec.Code != http.StatusBadRequest {
+				t.Errorf("%s %s regular user status=%d body=%s, want 400", ep.method, ep.path, regRec.Code, regRec.Body.String())
 			}
 			mgrRec := doReq(ep.method, ep.path, ep.body, "Bearer "+manageJWT, "")
 			if mgrRec.Code == http.StatusUnauthorized || mgrRec.Code == http.StatusForbidden {
@@ -158,8 +158,8 @@ func TestAuthTierAuditEnforcement(t *testing.T) {
 		for _, ep := range superEndpoints {
 			for role, jwtTok := range map[string]string{"regular": regularJWT, "manage": manageJWT} {
 				rec := doReq(ep.method, ep.path, ep.body, "Bearer "+jwtTok, "")
-				if rec.Code != http.StatusForbidden {
-					t.Errorf("%s %s %s status=%d body=%s, want 403", ep.method, ep.path, role, rec.Code, rec.Body.String())
+				if rec.Code != http.StatusBadRequest {
+					t.Errorf("%s %s %s status=%d body=%s, want 400", ep.method, ep.path, role, rec.Code, rec.Body.String())
 				}
 			}
 			adminRec := doReq(ep.method, ep.path, ep.body, "Bearer "+adminJWT, "")
@@ -215,8 +215,12 @@ func TestAuthTierAuditEnforcement(t *testing.T) {
 		}
 
 		anonRemotes := doReq(http.MethodGet, "/api/v1/plugin/remotes", "", "", "")
-		if anonRemotes.Code != http.StatusUnauthorized {
-			t.Fatalf("anonymous /plugin/remotes without token status=%d, want 401", anonRemotes.Code)
+		if anonRemotes.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("anonymous /plugin/remotes without token status=%d, want 422", anonRemotes.Code)
+		}
+		wrongRemotes := doReq(http.MethodGet, "/api/v1/plugin/remotes?token=wrong", "", "", "")
+		if wrongRemotes.Code != http.StatusForbidden {
+			t.Fatalf("/plugin/remotes?token=wrong status=%d, want 403", wrongRemotes.Code)
 		}
 		okRemotes := doReq(http.MethodGet, "/api/v1/plugin/remotes?token=moviepilot", "", "", "")
 		if okRemotes.Code != http.StatusOK {

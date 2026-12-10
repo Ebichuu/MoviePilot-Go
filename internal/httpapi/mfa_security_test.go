@@ -104,12 +104,12 @@ func TestTwoFactorAuthLoginEnforcementAndCrossUserIsolation(t *testing.T) {
 		return rec
 	}
 
-	// 1. Alice 绑定前可仅凭密码登录；Bob 越权调用 generate 指定 alice 必须 403。
+	// 1. Alice 绑定前可仅凭密码登录；Bob 越权调用 generate 指定 alice 必须返回 400（用户权限不足）。
 	if rec := loginForm("/api/v1", "alice", "AlicePass123!", ""); rec.Code != http.StatusOK {
 		t.Fatalf("pre-MFA login failed: code=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if rec := postJSON("/api/v1/mfa/otp/generate", bobToken, map[string]any{"username": "alice"}); rec.Code != http.StatusForbidden {
-		t.Fatalf("bob cross-user generate expected 403, got %d (%s)", rec.Code, rec.Body.String())
+	if rec := postJSON("/api/v1/mfa/otp/generate", bobToken, map[string]any{"username": "alice"}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bob cross-user generate expected 400, got %d (%s)", rec.Code, rec.Body.String())
 	}
 
 	// 2. Alice 正常生成 OTP（无 username 参数，前端默认请求格式），返回 uri 与 secret。
@@ -192,9 +192,9 @@ func TestTwoFactorAuthLoginEnforcementAndCrossUserIsolation(t *testing.T) {
 		t.Fatalf("replaying same 30s TOTP code must be rejected, got %d (%s)", replayLogin.Code, replayLogin.Body.String())
 	}
 
-	// 6. Bob 越权 disable Alice 必须 403；Alice 错误密码 disable 失败；正确密码 disable 后恢复纯密码登录。
-	if bobDis := postJSON("/api/v1/mfa/otp/disable", bobToken, map[string]any{"username": "alice", "password": "AlicePass123!"}); bobDis.Code != http.StatusForbidden {
-		t.Fatalf("bob cross-user disable expected 403, got %d", bobDis.Code)
+	// 6. Bob 越权 disable Alice 必须返回 400（用户权限不足）；Alice 错误密码 disable 失败；正确密码 disable 后恢复纯密码登录。
+	if bobDis := postJSON("/api/v1/mfa/otp/disable", bobToken, map[string]any{"username": "alice", "password": "AlicePass123!"}); bobDis.Code != http.StatusBadRequest {
+		t.Fatalf("bob cross-user disable expected 400, got %d", bobDis.Code)
 	}
 	badDis := postJSON("/api/v1/mfa/otp/disable", aliceToken, map[string]any{"password": "WrongPass!"})
 	var badDisBody Response

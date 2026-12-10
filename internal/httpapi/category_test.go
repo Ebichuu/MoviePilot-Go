@@ -34,7 +34,7 @@ func TestCategoryRoutesAuthorizationAndContract(t *testing.T) {
 		{name: "未认证读取", method: http.MethodGet, path: "/api/v1/media/category/config", wantStatus: http.StatusUnauthorized},
 		{name: "普通用户读取配置", method: http.MethodGet, path: "/api/v1/media/category/config", authorized: true, wantStatus: http.StatusOK, wantText: []string{`"success":true`, `"首项"`, `"次项"`}},
 		{name: "普通用户读取列表", method: http.MethodGet, path: "/api/v1/media/category", authorized: true, wantStatus: http.StatusOK, wantText: []string{`"电影":["首项","次项"]`}},
-		{name: "普通用户不能保存", method: http.MethodPost, path: "/api/v1/media/category/config", body: `{}`, authorized: true, wantStatus: http.StatusForbidden},
+		{name: "普通用户不能保存", method: http.MethodPost, path: "/api/v1/media/category/config", body: `{}`, authorized: true, wantStatus: http.StatusBadRequest},
 		{name: "管理员保存", method: http.MethodPost, path: "/api/v1/media/category/config", body: `{"movie":{"自定义":null},"tv":null}`, authorized: true, admin: true, wantStatus: http.StatusOK, wantText: []string{`"success":true`, `"message":"保存成功"`}},
 		{name: "管理员提交非法结构", method: http.MethodPost, path: "/api/v1/media/category/config", body: `{"movie":[]}`, authorized: true, admin: true, wantStatus: http.StatusUnprocessableEntity},
 	}

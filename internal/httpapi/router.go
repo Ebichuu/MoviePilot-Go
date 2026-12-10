@@ -420,7 +420,7 @@ func (d Dependencies) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if meta := d.loadUserProfileMeta(r.Context(), user.ID); meta.IsActive != nil && !*meta.IsActive {
-		writeError(w, http.StatusUnauthorized, "用户未激活")
+		writeError(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
 	}
 	mfaRec, mfaFound, mfaErr := d.getMFARecord(r, user.Username)
@@ -451,7 +451,7 @@ func (d Dependencies) login(w http.ResponseWriter, r *http.Request) {
 				d.Logger.Warn("二次验证失败次数过多，已临时锁定",
 					"username", username, "ip", clientIP, "lock", lockFor.String())
 			}
-			writeError(w, http.StatusUnauthorized, "用户名、密码或验证码错误")
+			writeError(w, http.StatusUnauthorized, "用户名或密码错误")
 			return
 		}
 		mfaRec.LastUsedCounter = matchedCounter
@@ -577,11 +577,14 @@ func (d Dependencies) projectUserV2(r *http.Request, user auth.User) map[string]
 	if record, found, err := d.getMFARecord(r, user.Username); err == nil && found && record.Enabled {
 		isOTP = true
 	}
+	var email any
+	if trimmedEmail := strings.TrimSpace(meta.Email); trimmedEmail != "" {
+		email = trimmedEmail
+	}
 	return map[string]any{
 		"id":           user.ID,
 		"name":         user.Username,
-		"email":        meta.Email,
-		"nickname":     nickname,
+		"email":        email,
 		"is_active":    isActive,
 		"is_superuser": user.SuperUser,
 		"avatar":       user.Avatar,
@@ -608,7 +611,7 @@ func (d Dependencies) getUserV2(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(chi.URLParam(r, "username"))
 	caller, ok := d.authorizedUser(r)
 	if !ok || (!caller.SuperUser && !strings.EqualFold(caller.Username, name)) {
-		writeError(w, http.StatusForbidden, "用户权限不足")
+		writeError(w, http.StatusBadRequest, "用户权限不足")
 		return
 	}
 	user, err := d.Store.UserByName(r.Context(), name)
@@ -832,7 +835,7 @@ func (d Dependencies) updateUserV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !hasCaller || (!caller.SuperUser && caller.ID != targetID) {
-		writeError(w, http.StatusForbidden, "用户权限不足")
+		writeError(w, http.StatusBadRequest, "用户权限不足")
 		return
 	}
 	if d.Store == nil {
