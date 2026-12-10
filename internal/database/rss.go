@@ -10,20 +10,20 @@ import (
 )
 
 const (
-	maxRSSCursorEndpoint         = 2048
-	maxRSSItemsLimit             = 200
-	maxRSSItemKey                = 256
-	maxRSSGUID                   = 512
-	maxRSSLocator                = 2048
-	maxRSSTitle                  = 1024
-	maxRSSLastError              = 512
-	maxRSSResourceBytes          = 1 << 20
-	maxRSSAttempts               = 8
-	maxRSSCacheItems             = 100
-	DefaultRSSCacheItemsPerSite  = 100
+	maxRSSCursorEndpoint          = 2048
+	maxRSSItemsLimit              = 200
+	maxRSSItemKey                 = 256
+	maxRSSGUID                    = 512
+	maxRSSLocator                 = 2048
+	maxRSSTitle                   = 1024
+	maxRSSLastError               = 512
+	maxRSSResourceBytes           = 1 << 20
+	maxRSSAttempts                = 8
+	maxRSSCacheItems              = 100
+	DefaultRSSCacheItemsPerSite   = 100
 	BigMemoryRSSCacheItemsPerSite = 200
-	maxRSSRoundSites             = 128
-	maxRSSMediaRecognizeFailures = 3
+	maxRSSRoundSites              = 128
+	maxRSSMediaRecognizeFailures  = 3
 )
 
 var rssCacheItemsPerSite atomic.Int32

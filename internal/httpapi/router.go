@@ -44,14 +44,14 @@ const (
 
 // Dependencies 汇总 HTTP 边界所需的显式依赖。
 type Dependencies struct {
-	Config config.Config
-	DB     *database.DB
-	Cache  *cache.Redis
-	Store  *database.Store
-	Doctor *doctor.Runner
-	Users  UserLookup
-	Auth   *auth.Service
-	Logger *slog.Logger
+	Config         config.Config
+	DB             *database.DB
+	Cache          *cache.Redis
+	Store          *database.Store
+	Doctor         *doctor.Runner
+	Users          UserLookup
+	Auth           *auth.Service
+	Logger         *slog.Logger
 	Search         *indexer.Coordinator
 	SearchAdapters []indexer.Adapter
 	SearchRegistry *indexer.Registry

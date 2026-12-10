@@ -93,8 +93,8 @@ type Config struct {
 	RequestTimeout    time.Duration
 	DownloaderTimeout time.Duration
 	ShutdownTimeout   time.Duration
-	MaxRequestBody  int64
-	MaxResponseBody int64
+	MaxRequestBody    int64
+	MaxResponseBody   int64
 
 	SearchWorkers         int
 	OrganizeWorkers       int
@@ -237,8 +237,8 @@ func Load() (Config, error) {
 		RequestTimeout:    defaultRequestTimeout,
 		DownloaderTimeout: defaultDownloaderTimeout,
 		ShutdownTimeout:   defaultShutdownTimeout,
-		MaxRequestBody:  defaultMaxRequestBody,
-		MaxResponseBody: defaultMaxResponseBody,
+		MaxRequestBody:    defaultMaxRequestBody,
+		MaxResponseBody:   defaultMaxResponseBody,
 
 		SearchWorkers:         defaultSearchWorkers,
 		OrganizeWorkers:       defaultOrganizeWorkers,
