@@ -244,12 +244,12 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		return fmt.Errorf("初始化站点刷新副作用: %w", err)
 	}
 
-	downloadRuntime, err := loadDownloadRuntime(ctx, store, cfg.RequestTimeout, logger)
+	downloadRuntime, err := loadDownloadRuntime(ctx, store, cfg.DownloaderTimeout, logger)
 	if err != nil {
 		return err
 	}
 	defer downloadRuntime.CloseIdleConnections()
-	mediaServerRuntime, err := loadMediaServerRuntime(ctx, store, cfg.RequestTimeout, logger)
+	mediaServerRuntime, err := loadMediaServerRuntime(ctx, store, 0, logger)
 	if err != nil {
 		return err
 	}
@@ -384,6 +384,8 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		RSSPollHandler:             rssBinder,
 		RSSMatchHandler:            rssBinder,
 		RSSSweepInterval:           cfg.SubscribeRSSInterval,
+		SubscribeMode:              jobs.SubscribeModeSpider,
+		ScheduleLocation:           cfg.Location,
 		OrganizationMaxWorkers:     cfg.OrganizeWorkers,
 		ScrapeMaxWorkers:           workerCountIfEnabled(scraperService != nil, cfg.ScrapeWorkers),
 	})
@@ -578,21 +580,38 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 			if err := jobManager.SetRSSSweepInterval(interval); err != nil {
 				return err
 			}
+			if currentEnv := currentEnvironmentSettings.Load(); currentEnv != nil &&
+				jobs.NormalizeSubscribeMode(currentEnv.GetString("SUBSCRIBE_MODE", jobs.SubscribeModeSpider)) == jobs.SubscribeModeSpider {
+				return rssHandler.SetPollInterval(5 * time.Minute)
+			}
 			return rssHandler.SetPollInterval(interval)
 		},
 	)
 	currentEnvironmentSettings.Store(environmentSettings)
+	applySubscribeRefreshMode := func(env *config.EnvironmentSettings) {
+		if env == nil {
+			return
+		}
+		mode := jobs.NormalizeSubscribeMode(env.GetString("SUBSCRIBE_MODE", jobs.SubscribeModeSpider))
+		rssInterval := cfg.SubscribeRSSInterval
+		if rssMin := env.GetInt("SUBSCRIBE_RSS_INTERVAL", 0); rssMin > 0 {
+			rssInterval = time.Duration(rssMin) * time.Minute
+		}
+		if rssInterval < 5*time.Minute {
+			rssInterval = 5 * time.Minute
+		}
+		if err := jobManager.SetSubscribeRefreshSchedule(mode, rssInterval, cfg.Location); err != nil {
+			logger.Warn("更新订阅刷新调度策略失败", "mode", mode, "error", err)
+		}
+		if mode == jobs.SubscribeModeSpider {
+			// 爬虫模式触发间隔为 20–40 分钟随机时刻；将游标最小间隔设为 5 分钟，确保每次随机触发均可正常拉取站点。
+			_ = rssHandler.SetPollInterval(5 * time.Minute)
+		} else {
+			_ = rssHandler.SetPollInterval(rssInterval)
+		}
+	}
 	envSnap := environmentSettings.Snapshot()
-	initialRSSInterval := cfg.SubscribeRSSInterval
-	if rssMin := envAnyInt64(envSnap["SUBSCRIBE_RSS_INTERVAL"], 0); rssMin > 0 {
-		initialRSSInterval = time.Duration(rssMin) * time.Minute
-	}
-	// River 周期任务在进程重启后可能丢失；启动期按系统配置显式补注册一次，
-	// 保证 RSS 增量扫描与站点数据刷新均有真实周期节拍。
-	if err := jobManager.EnsureRSSSweepSchedule(initialRSSInterval); err != nil {
-		logger.Warn("注册 RSS 增量扫描周期任务失败", "error", err)
-	}
-	_ = rssHandler.SetPollInterval(initialRSSInterval)
+	applySubscribeRefreshMode(environmentSettings)
 	initialSiteRefreshHours := envAnyInt64(envSnap["SITEDATA_REFRESH_INTERVAL"], int64(jobs.DefaultSiteUserDataRefreshHours))
 	if initialSiteRefreshHours <= 0 {
 		initialSiteRefreshHours = int64(jobs.DefaultSiteUserDataRefreshHours)
@@ -665,6 +684,7 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	syncAllRuntimeEnvSettings(ctx, environmentSettings, dirMonitor, cookieCloud, logger)
 	environmentSettings.SetOnChange(func(changeCtx context.Context, _ map[string]any) {
 		syncAllRuntimeEnvSettings(changeCtx, environmentSettings, dirMonitor, cookieCloud, logger)
+		applySubscribeRefreshMode(environmentSettings)
 		if proxyHost := environmentSettings.GetString("PROXY_HOST", cfg.ProxyHost); notificationRuntime != nil {
 			_ = notificationRuntime.SetProxy(proxyHost)
 		}
@@ -749,7 +769,7 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		SiteCatalog:       newCookieCloudSiteDirectory(store), SiteIcons: newSiteIconService(store, searchHTTP),
 		SiteProxyAvailable: searchHTTP.HasProxy,
 		ReloadDownloaders: func(ctx context.Context) error {
-			return downloadRuntime.Reload(ctx, store, cfg.RequestTimeout, logger)
+			return downloadRuntime.Reload(ctx, store, cfg.DownloaderTimeout, logger)
 		},
 		MediaServerSettings:  store,
 		MediaServerClients:   mediaServerRuntime,
@@ -758,7 +778,7 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		LocalMediaIndex:      mediaServerRuntime,
 		MediaServerRemote:    mediaServerRuntime,
 		ReloadMediaServers: func(ctx context.Context) error {
-			if err := mediaServerRuntime.Reload(ctx, store, cfg.RequestTimeout, logger); err != nil {
+			if err := mediaServerRuntime.Reload(ctx, store, 0, logger); err != nil {
 				return err
 			}
 			// V2 rebuilds the per-server schedules when the media server

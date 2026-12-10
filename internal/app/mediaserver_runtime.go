@@ -106,6 +106,18 @@ func buildMediaServerRuntime(
 			runtime.closeEntries(runtime.entries)
 		}
 	}()
+	embyTimeout := timeout
+	if embyTimeout <= 0 {
+		embyTimeout = 20 * time.Second
+	}
+	plexTimeout := timeout
+	if plexTimeout <= 0 {
+		plexTimeout = 30 * time.Second
+	}
+	otherTimeout := timeout
+	if otherTimeout <= 0 {
+		otherTimeout = 30 * time.Second
+	}
 	for _, setting := range snapshot.Servers {
 		if !setting.Enabled {
 			continue
@@ -120,7 +132,7 @@ func buildMediaServerRuntime(
 				BaseURL:  setting.Config.Host,
 				PlayHost: setting.Config.PlayHost,
 				Token:    setting.Config.EffectiveToken(),
-				Timeout:  timeout,
+				Timeout:  plexTimeout,
 			})
 			if err != nil {
 				return nil, errors.New("Plex 运行时配置无效")
@@ -134,7 +146,7 @@ func buildMediaServerRuntime(
 				PlayHost:      setting.Config.PlayHost,
 				Token:         token,
 				Authorization: mediaServerAuthorization(setting.Type, setting.ID, token),
-				Timeout:       timeout,
+				Timeout:       embyTimeout,
 			})
 			if err != nil {
 				if setting.Type == "jellyfin" {
@@ -150,7 +162,7 @@ func buildMediaServerRuntime(
 				Username:   setting.Config.Username,
 				Password:   setting.Config.Password,
 				AccessCode: setting.Config.AccessCode,
-				Timeout:    timeout,
+				Timeout:    otherTimeout,
 			})
 			if err != nil {
 				return nil, errors.New("飞牛影视运行时配置无效")
@@ -168,7 +180,7 @@ func buildMediaServerRuntime(
 				Password:  setting.Config.Password,
 				ScanType:  setting.Config.ScanType,
 				VerifySSL: verifySSL,
-				Timeout:   timeout,
+				Timeout:   otherTimeout,
 			})
 			if err != nil {
 				return nil, errors.New("绿联影视运行时配置无效")
@@ -180,7 +192,7 @@ func buildMediaServerRuntime(
 				PlayHost: setting.Config.PlayHost,
 				Username: setting.Config.Username,
 				Password: setting.Config.Password,
-				Timeout:  timeout,
+				Timeout:  otherTimeout,
 			})
 			if err != nil {
 				return nil, errors.New("极影视运行时配置无效")

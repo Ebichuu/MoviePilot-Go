@@ -19,7 +19,7 @@ const (
 	maxFindItemsStartIndex       = 10_000
 	maxMovieSearchLimit          = 10
 	maxSeriesSearchLimit         = 10
-	defaultTimeout               = 15 * time.Second
+	defaultTimeout               = 20 * time.Second
 )
 
 var (

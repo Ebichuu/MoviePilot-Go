@@ -182,7 +182,9 @@ func TestCoordinatorDetailFreshFailurePreservesCacheAndBackoff(t *testing.T) {
 	if err := cache.memoryJSONCache.SetJSON(t.Context(), key, old, time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	coordinator := newTestCoordinator(t, []Provider{provider}, freshDetailOptions(cache))
+	opts := freshDetailOptions(cache)
+	opts.ProviderMaxBackoff = time.Second
+	coordinator := newTestCoordinator(t, []Provider{provider}, opts)
 	got, err := coordinator.DetailFresh(t.Context(), "tmdb", "tv:7")
 	if !errors.Is(err, sourceErr) || !reflect.DeepEqual(got, Media{}) {
 		t.Fatalf("failed DetailFresh() = (%#v, %v), want zero media and provider error", got, err)

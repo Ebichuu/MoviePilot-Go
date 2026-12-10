@@ -112,9 +112,6 @@ func NewCoordinator(providers []Provider, options Options) (*Coordinator, error)
 	if options.ProviderMinInterval < 0 || options.ProviderMaxBackoff < 0 {
 		return nil, errors.New("元数据流控时间不能为负数")
 	}
-	if options.ProviderMaxBackoff == 0 {
-		options.ProviderMaxBackoff = 30 * time.Second
-	}
 
 	coordinator := &Coordinator{
 		cache: options.Cache, cacheTTL: options.CacheTTL,
@@ -460,6 +457,11 @@ func (s *providerState) afterCall(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err == nil {
+		s.failures = 0
+		s.backoffUntil = time.Time{}
+		return
+	}
+	if s.maxBackoff <= 0 {
 		s.failures = 0
 		s.backoffUntil = time.Time{}
 		return

@@ -894,13 +894,23 @@ func newP3DisplayDiffTorrentCacheStore(seeds []p3DisplayDiffTorrentSeed) *p3Disp
 	return &p3DisplayDiffTorrentCacheStore{items: items}
 }
 
-func (s *p3DisplayDiffTorrentCacheStore) ListTorrentCache(_ context.Context, limit int) ([]database.TorrentCacheItem, error) {
+func (s *p3DisplayDiffTorrentCacheStore) ListTorrentCache(_ context.Context, perSiteLimit int) ([]database.TorrentCacheItem, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if limit > 0 && len(s.items) > limit {
-		return append([]database.TorrentCacheItem(nil), s.items[:limit]...), nil
+	if perSiteLimit <= 0 {
+		return append([]database.TorrentCacheItem(nil), s.items...), nil
 	}
-	return append([]database.TorrentCacheItem(nil), s.items...), nil
+	perSiteCounts := make(map[string]int)
+	out := make([]database.TorrentCacheItem, 0, len(s.items))
+	for _, item := range s.items {
+		key := strings.ToLower(strings.TrimSpace(item.Domain))
+		if perSiteCounts[key] >= perSiteLimit {
+			continue
+		}
+		perSiteCounts[key]++
+		out = append(out, item)
+	}
+	return out, nil
 }
 
 func (s *p3DisplayDiffTorrentCacheStore) ClearTorrentCache(_ context.Context) (int64, error) {

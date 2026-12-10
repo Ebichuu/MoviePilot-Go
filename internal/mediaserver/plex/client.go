@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	defaultTimeout   = 15 * time.Second
+	defaultTimeout   = 30 * time.Second
 	maxResponseBytes = 16 << 20
 	maxSectionLimit  = 500
 )

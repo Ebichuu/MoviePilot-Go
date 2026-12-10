@@ -311,11 +311,15 @@ func (s *schedulerRuntime) ListSchedules(ctx context.Context) []httpapi.Schedule
 
 	items := make([]httpapi.ScheduleInfo, 0, 12)
 
-	// 1. 订阅刷新 (subscribe_refresh)
+	// 1. 订阅刷新 (subscribe_refresh) —— 对齐 V2 scheduler.py：spider 模式显示"订阅刷新"，rss 模式显示"RSS订阅刷新"
 	if rssJob, ok := riverByID["subscribe_refresh"]; ok {
+		name := strings.TrimSpace(rssJob.Name)
+		if name == "" {
+			name = "订阅刷新"
+		}
 		items = append(items, httpapi.ScheduleInfo{
 			ID:       "subscribe_refresh",
-			Name:     "订阅刷新",
+			Name:     name,
 			Provider: "[系统]",
 			Status:   rssJob.Status,
 			NextRun:  formatScheduleNextRun(now, rssJob.NextRun, s.location),

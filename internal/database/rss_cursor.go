@@ -181,16 +181,17 @@ func (s *Store) CommitRSSPoll(ctx context.Context, siteID int64, endpoint string
 		return rssPersistenceError(ctx)
 	}
 	if !result.ReplaceCache {
+		perSite := RSSCacheItemsPerSite()
 		rows, queryErr := tx.Query(ctx, `
 			SELECT title, COALESCE(resource->>'description', '')
 			FROM site_rss_items
 			WHERE site_id=$1
 			ORDER BY id DESC
-			LIMIT $2`, siteID, maxRSSCacheItems)
+			LIMIT $2`, siteID, perSite)
 		if queryErr != nil {
 			return rssPersistenceError(ctx)
 		}
-		cachedSignatures := make(map[string]struct{}, maxRSSCacheItems)
+		cachedSignatures := make(map[string]struct{}, perSite)
 		for rows.Next() {
 			var title, description string
 			if scanErr := rows.Scan(&title, &description); scanErr != nil {

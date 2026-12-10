@@ -25,7 +25,7 @@ func TestNewTransmissionNormalizesConfig(t *testing.T) {
 		t.Fatalf("baseURL = %q", adapter.baseURL)
 	}
 	// 零值配置要落到安全默认值（30 秒超时、4 条连接）。
-	if adapter.client.Timeout != 30*time.Second {
+	if adapter.client.Timeout != 60*time.Second {
 		t.Fatalf("默认超时 = %v", adapter.client.Timeout)
 	}
 	transport := adapter.client.Transport.(*http.Transport)

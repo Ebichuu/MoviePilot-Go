@@ -471,8 +471,9 @@ func (h *RSSHandler) matchRSSTarget(
 	if err != nil {
 		return false, stableContextError(ctx, err, ErrRSSStorage)
 	}
-	query.Limit = rssCacheItemsPerSite
-	candidates := make([]subscription.Candidate, 0, rssCacheItemsPerSite)
+	perSiteCap := min(database.RSSCacheItemsPerSite(), subscription.MaxCandidateLimit)
+	query.Limit = perSiteCap
+	candidates := make([]subscription.Candidate, 0, perSiteCap)
 	for _, source := range orderedRSSSources(sources) {
 		if !rssQueryAllowsSite(query, source.siteID) {
 			continue

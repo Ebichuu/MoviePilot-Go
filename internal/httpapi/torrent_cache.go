@@ -36,14 +36,37 @@ func (d Dependencies) torrentCacheRepo() torrentCacheStore {
 	return nil
 }
 
-// listTorrentCache 对应 V2 `GET /api/v1/torrent/cache`：返回 `site_rss_items` 中的真实缓存种子列表。
+func (d Dependencies) torrentCachePerSiteLimit() int {
+	if d.EnvironmentSettings != nil {
+		if raw, ok := d.EnvironmentSettings.Snapshot()["BIG_MEMORY_MODE"]; ok {
+			switch v := raw.(type) {
+			case bool:
+				if v {
+					return database.BigMemoryRSSCacheItemsPerSite
+				}
+				return database.DefaultRSSCacheItemsPerSite
+			case string:
+				trimmed := strings.TrimSpace(v)
+				if strings.EqualFold(trimmed, "true") || trimmed == "1" {
+					return database.BigMemoryRSSCacheItemsPerSite
+				}
+				if strings.EqualFold(trimmed, "false") || trimmed == "0" {
+					return database.DefaultRSSCacheItemsPerSite
+				}
+			}
+		}
+	}
+	return database.RSSCacheItemsPerSite()
+}
+
+// listTorrentCache 对应 V2 `GET /api/v1/torrent/cache`：按站点上限（常规 100、大内存 200）返回缓存种子列表。
 func (d Dependencies) listTorrentCache(w http.ResponseWriter, r *http.Request) {
 	repo := d.torrentCacheRepo()
 	if repo == nil {
 		torrentCacheList(w, r)
 		return
 	}
-	items, err := repo.ListTorrentCache(r.Context(), 500)
+	items, err := repo.ListTorrentCache(r.Context(), d.torrentCachePerSiteLimit())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "读取种子缓存失败")
 		return

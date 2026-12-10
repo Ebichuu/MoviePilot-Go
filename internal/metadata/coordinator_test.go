@@ -164,6 +164,25 @@ func TestCoordinatorTimesOutAndBacksOffProvider(t *testing.T) {
 	}
 }
 
+func TestCoordinatorZeroBackoffDisablesThrottling(t *testing.T) {
+	provider := &stubProvider{
+		name: "douban", searchErr: errors.New("temporary upstream failure"),
+	}
+	coordinator := newTestCoordinator(t, []Provider{provider}, Options{
+		RequestTimeout: time.Second, CacheTTL: time.Hour, MaxResults: 20,
+		ProviderMinInterval: 0,
+		ProviderMaxBackoff:  0,
+	})
+	for range 3 {
+		if _, err := coordinator.Search(context.Background(), Query{Keyword: "Example"}); err == nil {
+			t.Fatal("预期返回上游错误")
+		}
+	}
+	if calls := provider.searchCalls.Load(); calls != 3 {
+		t.Fatalf("ProviderMaxBackoff=0 时不应触发退避: calls=%d, want 3", calls)
+	}
+}
+
 func newTestCoordinator(t *testing.T, providers []Provider, options Options) *Coordinator {
 	t.Helper()
 	coordinator, err := NewCoordinator(providers, options)

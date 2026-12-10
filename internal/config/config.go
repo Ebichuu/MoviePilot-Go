@@ -29,6 +29,7 @@ const (
 	defaultConfigDir           = "config"
 	defaultTimezone            = "Asia/Shanghai"
 	defaultRequestTimeout      = 30 * time.Second
+	defaultDownloaderTimeout   = 60 * time.Second
 	defaultShutdownTimeout     = 30 * time.Second
 	defaultMaxRequestBody      = 4 << 20
 	defaultMaxResponseBody     = 8 << 20
@@ -38,8 +39,8 @@ const (
 	defaultMetadataWorkers     = 12
 	defaultMetadataTimeout     = 15 * time.Second
 	defaultMetadataCacheTTL    = 24 * time.Hour
-	defaultMetadataMinInterval = 100 * time.Millisecond
-	defaultMetadataMaxBackoff  = 30 * time.Second
+	defaultMetadataMinInterval = time.Duration(0)
+	defaultMetadataMaxBackoff  = time.Duration(0)
 	defaultMetadataMaxResults  = 20
 	defaultTMDBBaseURL         = "https://api.themoviedb.org"
 	defaultTMDBImageDomain     = "image.tmdb.org"
@@ -89,8 +90,9 @@ type Config struct {
 	AuxiliaryAuthEnable      bool
 	Location                 *time.Location
 
-	RequestTimeout  time.Duration
-	ShutdownTimeout time.Duration
+	RequestTimeout    time.Duration
+	DownloaderTimeout time.Duration
+	ShutdownTimeout   time.Duration
 	MaxRequestBody  int64
 	MaxResponseBody int64
 
@@ -232,8 +234,9 @@ func Load() (Config, error) {
 		AuthSite:                 lookup("AUTH_SITE", "MOVIEPILOT_AUTH_SITE"),
 		AuxiliaryAuthEnable:      parseBoolDefault(lookup("AUXILIARY_AUTH_ENABLE", "MOVIEPILOT_AUXILIARY_AUTH_ENABLE"), false),
 
-		RequestTimeout:  defaultRequestTimeout,
-		ShutdownTimeout: defaultShutdownTimeout,
+		RequestTimeout:    defaultRequestTimeout,
+		DownloaderTimeout: defaultDownloaderTimeout,
+		ShutdownTimeout:   defaultShutdownTimeout,
 		MaxRequestBody:  defaultMaxRequestBody,
 		MaxResponseBody: defaultMaxResponseBody,
 
@@ -336,6 +339,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if err := parseDurationField(lookup("MOVIEPILOT_REQUEST_TIMEOUT"), &cfg.RequestTimeout, "MOVIEPILOT_REQUEST_TIMEOUT"); err != nil {
+		return Config{}, err
+	}
+	if err := parseDurationField(lookup("MOVIEPILOT_DOWNLOADER_TIMEOUT"), &cfg.DownloaderTimeout, "MOVIEPILOT_DOWNLOADER_TIMEOUT"); err != nil {
 		return Config{}, err
 	}
 	if err := parseDurationField(lookup("MOVIEPILOT_SHUTDOWN_TIMEOUT"), &cfg.ShutdownTimeout, "MOVIEPILOT_SHUTDOWN_TIMEOUT"); err != nil {

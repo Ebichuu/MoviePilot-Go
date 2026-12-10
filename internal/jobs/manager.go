@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -56,6 +57,9 @@ type Manager struct {
 	rssPeriodicHandle          rivertype.PeriodicJobHandle
 	rssPeriodicRegistered      bool
 	rssPeriodicInterval        time.Duration
+	rssSubscribeMode           string
+	rssSpiderSchedule          *SpiderRandomSchedule
+	rssLocation                *time.Location
 	downloadEnabled            bool
 	downloadReconcileEnabled   bool
 	organizationEnabled        bool
@@ -327,6 +331,8 @@ func NewManagerWithConfig(pool *pgxpool.Pool, logger *slog.Logger, config Manage
 		cleanupSweepEnabled:          cleanupSweepEnabled,
 		subscriptionSearchEnabled:    subscriptionSearchEnabled,
 		rssPeriodicInterval:          normalizeRSSSweepInterval(config.RSSSweepInterval),
+		rssSubscribeMode:             strings.ToLower(strings.TrimSpace(config.SubscribeMode)),
+		rssLocation:                  config.ScheduleLocation,
 		siteSigninPeriodicInterval:   siteSigninSweepInterval,
 		backupPeriodicInterval:       backupSweepInterval,
 		siteUserDataPeriodicInterval: siteUserDataRefreshInterval,
@@ -342,7 +348,14 @@ func NewManagerWithConfig(pool *pgxpool.Pool, logger *slog.Logger, config Manage
 	}
 	if rssSweepEnabled {
 		manager.rssPeriodicJobs = client.PeriodicJobs()
-		handle, err := manager.rssPeriodicJobs.AddSafely(rssSweepPeriodicJob(config.RSSSweepInterval))
+		var initialJob *river.PeriodicJob
+		if manager.rssSubscribeMode == SubscribeModeSpider {
+			manager.rssSpiderSchedule = NewSpiderRandomSchedule(manager.rssLocation)
+			initialJob = rssSweepSpiderPeriodicJob(manager.rssSpiderSchedule)
+		} else {
+			initialJob = rssSweepPeriodicJob(config.RSSSweepInterval)
+		}
+		handle, err := manager.rssPeriodicJobs.AddSafely(initialJob)
 		if err != nil {
 			return nil, fmt.Errorf("注册 RSS 增量扫描周期任务: %w", err)
 		}
@@ -395,14 +408,82 @@ func (m *Manager) SetRSSSweepInterval(interval time.Duration) error {
 		return ErrRSSSweepHandlerUnavailable
 	}
 
-	newHandle, err := m.rssPeriodicJobs.AddSafely(rssSweepRuntimePeriodicJob(interval))
+	normalized := normalizeRSSSweepInterval(interval)
+	if m.rssSubscribeMode == SubscribeModeSpider {
+		// 爬虫模式下仅记住 RSS 间隔，不破坏当前 32 次随机调度。
+		m.rssPeriodicInterval = normalized
+		return nil
+	}
+
+	newHandle, err := m.rssPeriodicJobs.AddSafely(rssSweepRuntimePeriodicJob(normalized))
 	if err != nil {
 		return fmt.Errorf("更新 RSS 增量扫描周期任务: %w", err)
 	}
 
 	m.rssPeriodicJobs.Remove(m.rssPeriodicHandle)
 	m.rssPeriodicHandle = newHandle
-	m.rssPeriodicInterval = normalizeRSSSweepInterval(interval)
+	m.rssPeriodicInterval = normalized
+	return nil
+}
+
+// SetSubscribeRefreshSchedule 按 V2 `SUBSCRIBE_MODE`（spider / rss）切换订阅刷新调度策略：
+//   - spider：每日 07:00–23:00 随机生成 32 个时间点（间隔 20–40 分钟），夜间不触发；
+//   - rss：按 `SUBSCRIBE_RSS_INTERVAL`（最低 5 分钟）固定周期轮询。
+func (m *Manager) SetSubscribeRefreshSchedule(mode string, interval time.Duration, loc *time.Location) error {
+	if m == nil || !m.rssSweepEnabled {
+		return ErrRSSSweepHandlerUnavailable
+	}
+
+	m.rssPeriodicMu.Lock()
+	defer m.rssPeriodicMu.Unlock()
+
+	if m.rssPeriodicJobs == nil {
+		if m.client == nil {
+			return ErrRSSSweepHandlerUnavailable
+		}
+		m.rssPeriodicJobs = m.client.PeriodicJobs()
+	}
+
+	normMode := NormalizeSubscribeMode(mode)
+	normInterval := normalizeRSSSweepInterval(interval)
+	if loc != nil {
+		m.rssLocation = loc
+	}
+
+	if normMode == SubscribeModeSpider {
+		// 已处于 spider 模式且已注册时复用当日已生成的随机计划，避免无关配置改动重置当日时刻表。
+		if m.rssPeriodicRegistered && m.rssSubscribeMode == SubscribeModeSpider && m.rssSpiderSchedule != nil {
+			m.rssPeriodicInterval = normInterval
+			return nil
+		}
+		sched := NewSpiderRandomSchedule(m.rssLocation)
+		handle, err := m.rssPeriodicJobs.AddSafely(rssSweepSpiderRuntimePeriodicJob(sched))
+		if err != nil {
+			return fmt.Errorf("注册爬虫模式订阅刷新调度失败: %w", err)
+		}
+		if m.rssPeriodicRegistered {
+			m.rssPeriodicJobs.Remove(m.rssPeriodicHandle)
+		}
+		m.rssPeriodicHandle = handle
+		m.rssPeriodicRegistered = true
+		m.rssSubscribeMode = SubscribeModeSpider
+		m.rssSpiderSchedule = sched
+		m.rssPeriodicInterval = normInterval
+		return nil
+	}
+
+	handle, err := m.rssPeriodicJobs.AddSafely(rssSweepRuntimePeriodicJob(normInterval))
+	if err != nil {
+		return fmt.Errorf("注册 RSS 模式订阅刷新调度失败: %w", err)
+	}
+	if m.rssPeriodicRegistered {
+		m.rssPeriodicJobs.Remove(m.rssPeriodicHandle)
+	}
+	m.rssPeriodicHandle = handle
+	m.rssPeriodicRegistered = true
+	m.rssSubscribeMode = SubscribeModeRSS
+	m.rssSpiderSchedule = nil
+	m.rssPeriodicInterval = normInterval
 	return nil
 }
 

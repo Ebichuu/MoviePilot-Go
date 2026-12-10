@@ -50,7 +50,7 @@ func TestNewCoordinatorValidation(t *testing.T) {
 		})
 	}
 
-	// 默认退避 30 秒，来源名会归一化。
+	// 默认退避为 0（对齐 V2 关闭默认退避），来源名会归一化。
 	coordinator, err := NewCoordinator(
 		[]Provider{&stubProvider{name: " TMDB "}, &stubProvider{name: "Bangumi"}},
 		coordinatorOptions(),
@@ -58,7 +58,7 @@ func TestNewCoordinatorValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewCoordinator() = %v", err)
 	}
-	if state, ok := coordinator.providers["themoviedb"]; !ok || state.maxBackoff != 30*time.Second {
+	if state, ok := coordinator.providers["themoviedb"]; !ok || state.maxBackoff != 0 || state.minInterval != 0 {
 		t.Fatalf("默认退避状态 = %#v", state)
 	}
 	if _, ok := coordinator.providers["bangumi"]; !ok {

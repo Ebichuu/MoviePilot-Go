@@ -3,6 +3,7 @@ package database
 import (
 	"encoding/json"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,9 +20,33 @@ const (
 	maxRSSResourceBytes          = 1 << 20
 	maxRSSAttempts               = 8
 	maxRSSCacheItems             = 100
+	DefaultRSSCacheItemsPerSite  = 100
+	BigMemoryRSSCacheItemsPerSite = 200
 	maxRSSRoundSites             = 128
 	maxRSSMediaRecognizeFailures = 3
 )
+
+var rssCacheItemsPerSite atomic.Int32
+
+func init() {
+	rssCacheItemsPerSite.Store(DefaultRSSCacheItemsPerSite)
+}
+
+// SetRSSCacheItemsPerSite 设置每个站点的种子缓存上限（对齐 V2 CONF.torrents：常规 100、大内存模式 200）。
+func SetRSSCacheItemsPerSite(limit int) {
+	if limit <= 0 {
+		limit = DefaultRSSCacheItemsPerSite
+	}
+	rssCacheItemsPerSite.Store(int32(limit))
+}
+
+// RSSCacheItemsPerSite 返回当前生效的单站点种子缓存上限（默认 100，大内存模式 200）。
+func RSSCacheItemsPerSite() int {
+	if v := int(rssCacheItemsPerSite.Load()); v > 0 {
+		return v
+	}
+	return DefaultRSSCacheItemsPerSite
+}
 
 var (
 	// ErrInvalidRSSInput 表示 RSS 持久化输入不满足边界或身份约束。

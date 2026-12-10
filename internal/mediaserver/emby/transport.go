@@ -12,7 +12,8 @@ import (
 )
 
 const (
-	maxGETAttempts    = 3
+	// 对齐 V2 Emby/Jellyfin RequestUtils：初次请求 + 最多重试 1 次。
+	maxGETAttempts    = 2
 	maximumRetryDelay = 2 * time.Second
 )
 

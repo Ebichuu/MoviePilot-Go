@@ -395,6 +395,22 @@ func rssSweepRuntimePeriodicJob(configuredInterval time.Duration) *river.Periodi
 	)
 }
 
+func rssSweepSpiderPeriodicJob(sched *SpiderRandomSchedule) *river.PeriodicJob {
+	return river.NewPeriodicJob(
+		sched,
+		rssSweepPeriodicArgs,
+		rssSweepPeriodicJobOptions(),
+	)
+}
+
+func rssSweepSpiderRuntimePeriodicJob(sched *SpiderRandomSchedule) *river.PeriodicJob {
+	return river.NewPeriodicJob(
+		sched,
+		rssSweepPeriodicArgs,
+		rssSweepRuntimePeriodicJobOptions(),
+	)
+}
+
 func normalizeRSSSweepInterval(configured time.Duration) time.Duration {
 	if configured < 0 {
 		return rssSweepInterval

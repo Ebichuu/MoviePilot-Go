@@ -18,9 +18,11 @@ type fakeTorrentCacheStore struct {
 	items        []database.TorrentCacheItem
 	cleared      bool
 	updatedTitle map[int64]string
+	lastLimit    int
 }
 
-func (f *fakeTorrentCacheStore) ListTorrentCache(_ context.Context, _ int) ([]database.TorrentCacheItem, error) {
+func (f *fakeTorrentCacheStore) ListTorrentCache(_ context.Context, perSiteLimit int) ([]database.TorrentCacheItem, error) {
+	f.lastLimit = perSiteLimit
 	return append([]database.TorrentCacheItem(nil), f.items...), nil
 }
 
@@ -193,5 +195,31 @@ func TestTorrentCacheReidentifyWithMediaSourceAndMediaID(t *testing.T) {
 	data, _ := resp.Data.(map[string]any)
 	if !resp.Success || cacheStore.updatedTitle[22] != "沙丘2" || data["media_id"] != "693134" || data["media_year"] != "2024" {
 		t.Fatalf("reidentify by media_id failed: resp=%+v updated=%v", resp, cacheStore.updatedTitle)
+	}
+}
+
+func TestTorrentCachePerSiteLimitFollowsBigMemoryMode(t *testing.T) {
+	t.Parallel()
+
+	cacheStore := &fakeTorrentCacheStore{}
+	env := config.NewEnvironmentSettings(config.Config{ConfigDir: t.TempDir()}, nil)
+	deps := Dependencies{
+		TorrentCache:        cacheStore,
+		EnvironmentSettings: env,
+	}
+
+	rec := httptest.NewRecorder()
+	deps.listTorrentCache(rec, httptest.NewRequest(http.MethodGet, "/api/v1/torrent/cache", nil))
+	if rec.Code != http.StatusOK || cacheStore.lastLimit != database.DefaultRSSCacheItemsPerSite {
+		t.Fatalf("default per-site limit = %d (status %d), want %d", cacheStore.lastLimit, rec.Code, database.DefaultRSSCacheItemsPerSite)
+	}
+
+	if _, err := env.Update(context.Background(), map[string]any{"BIG_MEMORY_MODE": true}); err != nil {
+		t.Fatalf("enable BIG_MEMORY_MODE: %v", err)
+	}
+	rec = httptest.NewRecorder()
+	deps.listTorrentCache(rec, httptest.NewRequest(http.MethodGet, "/api/v1/torrent/cache", nil))
+	if rec.Code != http.StatusOK || cacheStore.lastLimit != database.BigMemoryRSSCacheItemsPerSite {
+		t.Fatalf("BIG_MEMORY_MODE per-site limit = %d (status %d), want %d", cacheStore.lastLimit, rec.Code, database.BigMemoryRSSCacheItemsPerSite)
 	}
 }

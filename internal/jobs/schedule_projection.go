@@ -59,11 +59,27 @@ func (m *Manager) ScheduledJobs(now time.Time) []ScheduledJob {
 	if m.rssSweepEnabled {
 		m.rssPeriodicMu.Lock()
 		interval := m.rssPeriodicInterval
+		mode := m.rssSubscribeMode
+		spider := m.rssSpiderSchedule
 		m.rssPeriodicMu.Unlock()
-		if interval <= 0 {
-			interval = rssSweepInterval
+		if mode == SubscribeModeSpider && spider != nil {
+			status := "等待"
+			if m.IsJobRunning("subscribe_refresh", now) {
+				status = "正在运行"
+			}
+			result = append(result, ScheduledJob{
+				ID:       "subscribe_refresh",
+				Name:     "订阅刷新",
+				Provider: "系统",
+				Status:   status,
+				NextRun:  spider.Next(now),
+			})
+		} else {
+			if interval <= 0 {
+				interval = rssSweepInterval
+			}
+			add("subscribe_refresh", "RSS订阅刷新", "系统", interval)
 		}
-		add("subscribe_refresh", "订阅RSS刷新", "系统", interval)
 	}
 	if m.subscriptionSearchEnabled {
 		add("subscribe_search", "订阅搜索", "系统", subscriptionSearchInterval)

@@ -147,6 +147,8 @@ type ManagerConfig struct {
 	RSSPollHandler             RSSPollHandler
 	RSSMatchHandler            RSSMatchHandler
 	RSSSweepInterval           time.Duration
+	SubscribeMode              string
+	ScheduleLocation           *time.Location
 	ScrapeHandler              ScrapeHandler
 	ScrapeSweepHandler         ScrapeSweepHandler
 	NotificationHandler        NotificationHandler

@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// ListRSSCacheSignatures 返回站点刷新前最近 100 条缓存的严格 V2 签名。
+// ListRSSCacheSignatures 返回站点刷新前最近 N 条缓存的严格 V2 签名（默认 100、大内存模式 200）。
 // 签名是持久化 title 与 resource.description 的直接拼接，不做归一化。
 func (s *Store) ListRSSCacheSignatures(ctx context.Context, siteID int64) (map[string]struct{}, error) {
 	if err := validateRSSStore(s, ctx); err != nil {
@@ -15,17 +15,18 @@ func (s *Store) ListRSSCacheSignatures(ctx context.Context, siteID int64) (map[s
 	if siteID < 1 {
 		return nil, ErrInvalidRSSInput
 	}
+	perSite := RSSCacheItemsPerSite()
 	rows, err := s.db.Pool.Query(ctx, `
 		SELECT title, COALESCE(resource->>'description', '')
 		FROM site_rss_items
 		WHERE site_id=$1
 		ORDER BY id DESC
-		LIMIT $2`, siteID, maxRSSCacheItems)
+		LIMIT $2`, siteID, perSite)
 	if err != nil {
 		return nil, rssPersistenceError(ctx)
 	}
 	defer rows.Close()
-	signatures := make(map[string]struct{}, maxRSSCacheItems)
+	signatures := make(map[string]struct{}, perSite)
 	for rows.Next() {
 		var title, description string
 		if err := rows.Scan(&title, &description); err != nil {
@@ -40,7 +41,7 @@ func (s *Store) ListRSSCacheSignatures(ctx context.Context, siteID int64) (map[s
 }
 
 // ListRSSCacheSnapshot 返回站点在 cutoff 时已经存在的最近 RSS 缓存。
-// 返回数量固定不超过 V2 普通模式的 100 条缓存上限，且不会按处理状态过滤。
+// 返回数量不超过单站点缓存上限（常规 100 条、大内存模式 200 条），且不会按处理状态过滤。
 func (s *Store) ListRSSCacheSnapshot(ctx context.Context, siteID int64, cutoff time.Time) ([]RSSItem, error) {
 	if err := validateRSSStore(s, ctx); err != nil {
 		return nil, err
@@ -48,6 +49,7 @@ func (s *Store) ListRSSCacheSnapshot(ctx context.Context, siteID int64, cutoff t
 	if siteID < 1 || cutoff.IsZero() {
 		return nil, ErrInvalidRSSInput
 	}
+	perSite := RSSCacheItemsPerSite()
 	rows, err := s.db.Pool.Query(ctx, `
 		SELECT id, site_id, item_key, guid, download_id, download_secret, detail_url, download_url,
 			title, recognized_media_title, media_recognize_fail_count, published_at, resource, first_seen_at, last_seen_at, state,
@@ -59,12 +61,12 @@ func (s *Store) ListRSSCacheSnapshot(ctx context.Context, siteID int64, cutoff t
 			ORDER BY id DESC
 			LIMIT $3
 		) AS retained
-		ORDER BY id`, siteID, cutoff.UTC(), maxRSSCacheItems)
+		ORDER BY id`, siteID, cutoff.UTC(), perSite)
 	if err != nil {
 		return nil, rssPersistenceError(ctx)
 	}
 	defer rows.Close()
-	items := make([]RSSItem, 0, maxRSSCacheItems)
+	items := make([]RSSItem, 0, perSite)
 	for rows.Next() {
 		item, scanErr := s.scanRSSItem(rows)
 		if scanErr != nil {
@@ -107,13 +109,15 @@ func (s *Store) RSSPollRoundReady(ctx context.Context, cutoff time.Time, expecte
 	return ready, nil
 }
 
-// TrimRSSCacheItems 将一个站点的缓存收敛到最近 100 条。limit 只限制本次
-// 删除数量；仍在 processing 的遗留租约不会被删除。
+// TrimRSSCacheItems 将一个站点的缓存收敛到单站点上限（默认 100、大内存模式 200）。
+// limit 只限制本次删除数量；仍在 processing 的遗留租约不会被删除。
 func (s *Store) TrimRSSCacheItems(ctx context.Context, siteID int64, limit int) (int, error) {
 	if err := validateRSSStore(s, ctx); err != nil {
 		return 0, err
 	}
-	if siteID < 1 || limit < 1 || limit > maxRSSItemsLimit {
+	perSite := RSSCacheItemsPerSite()
+	maxDeleteLimit := max(maxRSSItemsLimit, perSite*2)
+	if siteID < 1 || limit < 1 || limit > maxDeleteLimit {
 		return 0, ErrInvalidRSSInput
 	}
 	result, err := s.db.Pool.Exec(ctx, `
@@ -135,7 +139,7 @@ func (s *Store) TrimRSSCacheItems(ctx context.Context, siteID int64, limit int) 
 		)
 		DELETE FROM site_rss_items AS item
 		USING old_items
-		WHERE item.id=old_items.id`, siteID, maxRSSCacheItems, limit)
+		WHERE item.id=old_items.id`, siteID, perSite, limit)
 	if err != nil {
 		return 0, rssPersistenceError(ctx)
 	}

@@ -73,7 +73,7 @@ func NewQBittorrent(cfg QBittorrentConfig) (*QBittorrent, error) {
 		return nil, errors.New("qBittorrent URL 不能为空")
 	}
 	if cfg.Timeout <= 0 {
-		cfg.Timeout = 30 * time.Second
+		cfg.Timeout = 60 * time.Second
 	}
 	if cfg.MaxConnsPerHost < 1 || cfg.MaxConnsPerHost > 32 {
 		cfg.MaxConnsPerHost = 4

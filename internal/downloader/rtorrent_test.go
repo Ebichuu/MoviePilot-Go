@@ -136,7 +136,7 @@ func TestNewRTorrentConfig(t *testing.T) {
 	if adapter.endpoint != "http://127.0.0.1:5000/RPC2" {
 		t.Fatalf("endpoint = %q", adapter.endpoint)
 	}
-	if adapter.client.Timeout != 30*time.Second {
+	if adapter.client.Timeout != 60*time.Second {
 		t.Fatalf("默认超时 = %v", adapter.client.Timeout)
 	}
 	transport := adapter.client.Transport.(*http.Transport)

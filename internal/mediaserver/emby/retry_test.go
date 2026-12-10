@@ -21,9 +21,9 @@ func TestGETStatusRetryPolicy(t *testing.T) {
 		wantCode  ErrorCode
 	}{
 		{
-			name:      "503 and 502 then success",
-			statuses:  []int{http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusOK},
-			wantCalls: 3,
+			name:      "503 then success",
+			statuses:  []int{http.StatusServiceUnavailable, http.StatusOK},
+			wantCalls: 2,
 		},
 		{name: "429 honors retry after", statuses: []int{http.StatusTooManyRequests, http.StatusOK}, wantCalls: 2},
 		{
@@ -31,14 +31,14 @@ func TestGETStatusRetryPolicy(t *testing.T) {
 			wantCalls: 1, wantCode: ErrorCodeHTTPStatus,
 		},
 		{
-			name:      "retry budget is three attempts",
-			statuses:  []int{http.StatusGatewayTimeout, http.StatusGatewayTimeout, http.StatusGatewayTimeout, http.StatusOK},
-			wantCalls: 3, wantCode: ErrorCodeHTTPStatus,
+			name:      "retry budget is two attempts",
+			statuses:  []int{http.StatusGatewayTimeout, http.StatusGatewayTimeout, http.StatusOK},
+			wantCalls: 2, wantCode: ErrorCodeHTTPStatus,
 		},
 		{
 			name:      "exhausted 429 remains rate limited",
 			statuses:  []int{http.StatusTooManyRequests, http.StatusTooManyRequests, http.StatusTooManyRequests},
-			wantCalls: 3, wantCode: ErrorCodeRateLimited,
+			wantCalls: 2, wantCode: ErrorCodeRateLimited,
 		},
 	}
 
@@ -81,8 +81,8 @@ func TestGETTemporaryTransportRetryPolicy(t *testing.T) {
 		wantCalls int32
 		wantCode  ErrorCode
 	}{
-		{name: "temporary failures recover", failures: 2, temporary: true, wantCalls: 3},
-		{name: "temporary failures stop at three", failures: 4, temporary: true, wantCalls: 3, wantCode: ErrorCodeTransport},
+		{name: "temporary failure recovers on retry", failures: 1, temporary: true, wantCalls: 2},
+		{name: "temporary failures stop at two", failures: 3, temporary: true, wantCalls: 2, wantCode: ErrorCodeTransport},
 		{name: "permanent failure is not retried", failures: 1, wantCalls: 1, wantCode: ErrorCodeTransport},
 	}
 

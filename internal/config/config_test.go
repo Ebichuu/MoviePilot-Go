@@ -44,6 +44,18 @@ func TestLoadDefaultsAndPrecedence(t *testing.T) {
 	if cfg.JWTSecret == "" || cfg.ResourceSecret == "" || len(cfg.MasterKey) < 16 {
 		t.Fatal("development defaults must populate runtime secrets")
 	}
+	if cfg.DownloaderTimeout != 60*time.Second {
+		t.Fatalf("DownloaderTimeout = %v, want 60s", cfg.DownloaderTimeout)
+	}
+	if cfg.MetadataTimeout != 15*time.Second || cfg.MetadataCacheTTL != 24*time.Hour {
+		t.Fatalf("MetadataTimeout=%v MetadataCacheTTL=%v, want 15s/24h", cfg.MetadataTimeout, cfg.MetadataCacheTTL)
+	}
+	if cfg.MetadataMinInterval != 0 || cfg.MetadataMaxBackoff != 0 {
+		t.Fatalf("MetadataMinInterval=%v MetadataMaxBackoff=%v, want 0/0", cfg.MetadataMinInterval, cfg.MetadataMaxBackoff)
+	}
+	if cfg.AccessTokenLifetime != 8*24*time.Hour || !cfg.SiteMessage {
+		t.Fatalf("AccessTokenLifetime=%v SiteMessage=%v, want 192h/true", cfg.AccessTokenLifetime, cfg.SiteMessage)
+	}
 }
 
 func TestLoadProductionRequiresSecrets(t *testing.T) {

@@ -153,16 +153,16 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
 | --- | --- | --- | --- |
 | **频率限制与锁定** — 登录 / MFA 失败锁定 | 无失败计数与 429 锁定，输错始终返回原错误 | 无失败计数与 429 锁定（已移除防爆破，记入第二阶段待办；已补连续 6 次失败 + 第 7 次成功双边用例） | 一致 |
 | **频率限制与锁定** — 其他 HTTP 接口限流 | 无接口级速率限制 | 无接口级速率限制 | 一致 |
-| **频率限制与锁定** — 元数据请求节流与失败退避 | TMDB 仅在 HTTP 429 时按 `Retry-After` 休眠；豆瓣 / Bangumi 无熔断退避 | 默认最小间隔 `100ms`、连续失败指数退避 `1s..30s`（`MOVIEPILOT_METADATA_MIN_INTERVAL` / `MAX_BACKOFF` 可设为 `0` 关闭） | 否（Go 客户端保护，可配关闭） |
+| **频率限制与锁定** — 元数据请求节流与失败退避 | TMDB 仅在 HTTP 429 时按 `Retry-After` 休眠；豆瓣 / Bangumi 无熔断退避 | 默认 `0` 关闭最小间隔与失败退避（已从 `100ms`/`30s` 改回；可通过 `MOVIEPILOT_METADATA_MIN_INTERVAL` / `MAX_BACKOFF` 按需开启） | 一致 |
 | **频率限制与锁定** — 外部并发上限 | 线程池 `50`（大内存 `100`）；`httpx` 默认连接池上限 `40` | `SearchWorkers=8`、`MetadataWorkers=12`、`OrganizeWorkers=4`、Emby 并发 `4`、下载器单连接串行查询（`MaxConnsPerHost=4`） | 否（Go 协程池架构差异） |
 | **超时与重试** — 站点请求 | 单站默认 `15s`（RSS `30s`、用户数据 `60s`）；幂等 GET 断连自动重试 1 次 | 单站默认 `15s`（客户端上限 `30s`），无隐式断连重试 | 基本一致（无隐式重试） |
-| **超时与重试** — 下载器（qBittorrent / Transmission） | qB `timeout=(15, 60)`、`get_files` 最多重试 5 次（间隔 `1s`）；TR `60s` | HTTP 客户端 `30s`（`MOVIEPILOT_REQUEST_TIMEOUT` 可调）；qB `torrentFilesRetryTimes=5` × `1s` | 基本一致（超时 `30s` vs `60s`） |
-| **超时与重试** — 媒体服务器（Emby / Jellyfin / Plex） | Emby / Jellyfin `20s`（部分 `10s`）+ GET 断连重试 1 次；Plex `30s` | 客户端 `30s`；Emby GET 最多尝试 3 次（退避上限 `2s`） | 否（Go 超时更宽松、Emby 多 1 次重试） |
+| **超时与重试** — 下载器（qBittorrent / Transmission） | qB `timeout=(15, 60)`、`get_files` 最多重试 5 次（间隔 `1s`）；TR `60s` | 下载器默认 `60s`（已从 `30s` 改回，`MOVIEPILOT_DOWNLOADER_TIMEOUT` 可调）；qB `torrentFilesRetryTimes=5` × `1s` | 一致 |
+| **超时与重试** — 媒体服务器（Emby / Jellyfin / Plex） | Emby / Jellyfin `20s`（部分 `10s`）+ GET 断连重试 1 次；Plex `30s` | Emby / Jellyfin 默认 `20s` + GET 最多重试 1 次（共 2 次尝试）；Plex 默认 `30s`（均已按 V2 逐个对齐） | 一致 |
 | **超时与重试** — 元数据（TMDB / 豆瓣）与图片代理 | TMDB `15s`、豆瓣 `20s`；图片代理 `20s` | `MetadataTimeout=15s`（已从 `10s` 改回）、图片代理 `20s`（已从 `15s` 改回） | 一致 |
 | **缓存** — 元数据识别缓存 TTL（`META_CACHE_EXPIRE`） | 默认 `0`（自动：`24h`，`BIG_MEMORY_MODE=True` 时 `72h`） | 默认 `0`（自动：`24h`，`BIG_MEMORY_MODE=True` 时 `72h`；`MetadataCacheTTL` 已从 `12h` 改回 `24h`） | 一致 |
 | **缓存** — 图片代理浏览器与磁盘缓存 | `Cache-Control: public, max-age=604800`（7 天）；磁盘按 `GLOBAL_IMAGE_CACHE_DAYS=7` 天过期 | `Cache-Control: public, max-age=604800`（已从 `86400` 改回）；磁盘按 `GLOBAL_IMAGE_CACHE_DAYS=7` 天过期 | 一致 |
 | **缓存** — 登录壁纸缓存 TTL | `3600s`（60 分钟，`WallpaperHelper`） | `60m`（已从 `30m` 改回） | 一致 |
-| **缓存** — 种子缓存上限 | 按站点每站最多 `100` 条（大内存 `200` 条） | 全局上限 `500` 条（单键缓存） | 否（总容量口径差异） |
+| **缓存** — 种子缓存上限 | 按站点每站最多 `100` 条（大内存 `200` 条） | 按站点每站最多 `100` 条（`BIG_MEMORY_MODE=true` 时 `200` 条），查询、匹配与清理均按每站上限执行 | 一致 |
 | **缓存** — 不缓存站点键（`NO_CACHE_SITE_KEY`） | `"m-team"` | `"m-team"`（已从 `""` 改回） | 一致 |
 | **配置默认值** — JWT 令牌有效期 | `ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 8`（8 天） | `192h`（8 天，已从 `24h` 改回） | 一致 |
 | **配置默认值** — 站点/订阅/整理布尔与数值项 | `SITE_MESSAGE=True`、`LOCAL_EXISTS_SEARCH=True`、`DOWNLOAD_SUBTITLE=True`、`MAX_SEARCH_NAME_LIMIT=3`、`TRANSFER_THREADS=1`、`PASSKEY_REQUIRE_UV=True` | 均已与 V2 逐项对齐（原 Go 版曾为 `false`/`5`/`2`） | 一致 |
@@ -173,7 +173,8 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
 | **数量上限** — 请求体 / 响应体 / 头像 / 图片代理大小 | FastAPI / httpx 无固定上限；头像无大小限制 | 全局请求体 `4 MiB`（`MOVIEPILOT_MAX_REQUEST_BODY` 可调）、外部响应体 `8 MiB`、图片代理 `10 MiB`、头像 `2 MiB` | 否（Go 防 OOM 上限，请求/响应体可配） |
 | **数量上限** — 实时日志缓冲 | 从磁盘尾部 `100 KiB` 取最后 `max(length, 50)` 行 | 内存环形缓冲保留最近 `2000` 行 | 否（内存缓冲 vs 磁盘尾读） |
 | **定时任务** — 核心同步与刷新周期 | `mediaserver_sync` `6h`（+10m）、`new_subscribe_search` `5m`、`subscribe_tmdb` `6h`、`subscribe_search` `24h`（默认关）、`subscribe_follow` `1h`、`sitedata_refresh` `6h`、`random_wallpager` `30m` | 全部执行周期一致；`cookiecloud`（+5m）、`random_wallpager`（+1s）、`recommend_refresh`（+5s）、`subscribe_calendar_cache`（+2m）首次触发延迟已全部改回原版 | 一致 |
-| **定时任务** — 订阅刷新 / 整理扫描 / 数据清理 | 订阅 `spider` 模式每日 32 次随机 cron、`rss` 模式 `30m`；整理 `5m`；数据清理每日 `03:30` | 订阅默认按 `30m`（最低 `5m`）周期轮询；下载对账与整理扫描由 River 每 `1m` 驱动（另含静默 outbox 补偿扫描，不暴露在 `/dashboard/schedule`）；数据清理按启动起每 `24h` | 否（River 周期调度架构差异） |
+| **定时任务** — 订阅刷新（`subscribe_refresh`） | `spider` 模式每日 07:00–23:00 随机生成 32 个时间点（间隔 20–40m，夜间不刷新）；`rss` 模式按 `SUBSCRIBE_RSS_INTERVAL`（默认 30m，最低 5m）固定轮询 | `spider` 模式按 V2 规则每日 07:00–23:00 重新生成 32 个随机时间点（间隔 20–40m，夜间不刷新）；`rss` 模式按 `SUBSCRIBE_RSS_INTERVAL` 固定轮询；`/dashboard/schedule` 展示名称与下次执行时间与 V2 一致 | 一致 |
+| **定时任务** — 整理扫描与数据清理 | 整理 `5m`；数据清理每日 `03:30` | 下载对账与整理扫描由 River 每 `1m` 驱动（另含静默 outbox 补偿扫描，不暴露在 `/dashboard/schedule`）；数据清理按启动起每 `24h` | 否（River 周期调度架构差异） |
 
 ## 快速开始
 

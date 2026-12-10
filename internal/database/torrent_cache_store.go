@@ -34,37 +34,55 @@ func TorrentCacheHash(title, description string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// ListTorrentCache 返回最近缓存的站点种子条目（按 last_seen_at 倒序，上限 1000 条）。
-func (s *Store) ListTorrentCache(ctx context.Context, limit int) ([]TorrentCacheItem, error) {
+// ListTorrentCache 按站点分别取最近缓存的种子条目（每站最多 perSiteLimit 条，按 last_seen_at 倒序），
+// 对齐 V2 CONF.torrents（常规每站 100 条、大内存模式每站 200 条），不受总站点数限制。
+func (s *Store) ListTorrentCache(ctx context.Context, perSiteLimit int) ([]TorrentCacheItem, error) {
 	if s == nil || s.db == nil || s.db.Pool == nil {
 		return []TorrentCacheItem{}, nil
 	}
-	if limit <= 0 || limit > 1000 {
-		limit = 500
+	if perSiteLimit <= 0 {
+		perSiteLimit = RSSCacheItemsPerSite()
 	}
 	rows, err := s.db.Pool.Query(ctx, `
+		WITH ranked AS (
+			SELECT
+				i.id,
+				i.site_id,
+				COALESCE(st.name, '') AS site_name,
+				COALESCE(NULLIF(st.domain, ''), st.url, '') AS domain,
+				i.item_key,
+				i.title,
+				i.detail_url,
+				i.download_url,
+				i.published_at,
+				i.recognized_media_title,
+				i.resource,
+				i.last_seen_at,
+				ROW_NUMBER() OVER (PARTITION BY i.site_id ORDER BY i.last_seen_at DESC, i.id DESC) AS rn
+			FROM site_rss_items AS i
+			LEFT JOIN sites AS st ON st.id = i.site_id
+		)
 		SELECT
-			i.id,
-			i.site_id,
-			COALESCE(st.name, '') AS site_name,
-			COALESCE(NULLIF(st.domain, ''), st.url, '') AS domain,
-			i.item_key,
-			i.title,
-			i.detail_url,
-			i.download_url,
-			i.published_at,
-			i.recognized_media_title,
-			i.resource
-		FROM site_rss_items AS i
-		LEFT JOIN sites AS st ON st.id = i.site_id
-		ORDER BY i.last_seen_at DESC, i.id DESC
-		LIMIT $1`, limit)
+			id,
+			site_id,
+			site_name,
+			domain,
+			item_key,
+			title,
+			detail_url,
+			download_url,
+			published_at,
+			recognized_media_title,
+			resource
+		FROM ranked
+		WHERE rn <= $1
+		ORDER BY last_seen_at DESC, id DESC`, perSiteLimit)
 	if err != nil {
 		return nil, fmt.Errorf("查询种子缓存: %w", err)
 	}
 	defer rows.Close()
 
-	items := make([]TorrentCacheItem, 0, min(limit, 128))
+	items := make([]TorrentCacheItem, 0, min(perSiteLimit, 128))
 	for rows.Next() {
 		var (
 			item        TorrentCacheItem
@@ -122,7 +140,7 @@ func (s *Store) FindTorrentCacheItem(ctx context.Context, domain, torrentHash st
 	if domain == "" || torrentHash == "" {
 		return TorrentCacheItem{}, false, nil
 	}
-	items, err := s.ListTorrentCache(ctx, 1000)
+	items, err := s.ListTorrentCache(ctx, 0)
 	if err != nil {
 		return TorrentCacheItem{}, false, err
 	}

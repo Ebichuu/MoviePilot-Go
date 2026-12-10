@@ -5,6 +5,7 @@ import (
 	"log/slog"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
+	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
@@ -42,9 +43,16 @@ func syncAllRuntimeEnvSettings(
 	})
 	media.SetVideoExtensions(mediaExts)
 
+	bigMemory := env.GetBool("BIG_MEMORY_MODE", false)
+	if bigMemory {
+		database.SetRSSCacheItemsPerSite(database.BigMemoryRSSCacheItemsPerSite)
+	} else {
+		database.SetRSSCacheItemsPerSite(database.DefaultRSSCacheItemsPerSite)
+	}
+
 	metaCacheHours := env.GetInt("META_CACHE_EXPIRE", 0)
 	if metaCacheHours <= 0 {
-		if env.GetBool("BIG_MEMORY_MODE", false) {
+		if bigMemory {
 			metaCacheHours = 72
 		} else {
 			metaCacheHours = 24
