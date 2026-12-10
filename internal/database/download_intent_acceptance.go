@@ -695,11 +695,27 @@ func downloadIntentAcceptanceCurrentTargetProgress(
 	var missing int64
 	query := countMissingCurrentTargetEpisodesSQL
 	args := []any{subscriptionID, target.Snapshot.Season, numbers}
-	if len(acceptedCoverage) > 0 {
-		acceptedNumbers := make([]int32, 0, len(acceptedCoverage[0]))
-		for _, episode := range acceptedCoverage[0] {
-			if episode.Episode > 0 && episode.Episode <= maxSubscriptionEpisodeNumber {
-				acceptedNumbers = append(acceptedNumbers, int32(episode.Episode))
+	if len(acceptedCoverage) > 0 || len(target.Snapshot.Note) > 0 {
+		seenExcluded := make(map[int32]struct{}, len(target.Snapshot.Note))
+		acceptedNumbers := make([]int32, 0, len(target.Snapshot.Note))
+		if len(acceptedCoverage) > 0 {
+			for _, episode := range acceptedCoverage[0] {
+				if episode.Episode > 0 && episode.Episode <= maxSubscriptionEpisodeNumber {
+					n := int32(episode.Episode)
+					if _, dup := seenExcluded[n]; !dup {
+						seenExcluded[n] = struct{}{}
+						acceptedNumbers = append(acceptedNumbers, n)
+					}
+				}
+			}
+		}
+		for _, episode := range target.Snapshot.Note {
+			if episode > 0 && episode <= maxSubscriptionEpisodeNumber {
+				n := int32(episode)
+				if _, dup := seenExcluded[n]; !dup {
+					seenExcluded[n] = struct{}{}
+					acceptedNumbers = append(acceptedNumbers, n)
+				}
 			}
 		}
 		query = countMissingCurrentTargetEpisodesAfterCoverageSQL

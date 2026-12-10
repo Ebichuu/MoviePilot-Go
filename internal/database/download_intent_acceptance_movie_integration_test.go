@@ -80,9 +80,9 @@ func TestMovieQualityAcceptancePostgres(t *testing.T) {
 				t.Fatalf("priority=%v want=%v", priority, tc.wantPriority)
 			}
 			note, lack := readDownloadIntentAcceptanceProgress(t, store, fixture.subscriptionID)
-			wantNote, wantLack := []int{2}, 3
+			wantNote, wantLack := []int{1, 2}, 3
 			if !tc.best {
-				wantNote, wantLack = []int{1, 2}, 0
+				wantLack = 0
 			}
 			if !reflect.DeepEqual(note, wantNote) || lack != wantLack {
 				t.Fatalf("note=%v lack=%d", note, lack)

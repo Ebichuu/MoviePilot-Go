@@ -81,8 +81,8 @@ func TestMovieAcceptanceQualityAndStateMatchFrozenV2(t *testing.T) {
 				t.Fatalf("priority=%v want=%v", current, test.Expected.Current)
 			}
 			if test.Input.Best {
-				if _, present := decoded["note"]; present {
-					t.Fatal("best-version changed note")
+				if !reflect.DeepEqual(decoded["note"], []any{float64(1), float64(2)}) {
+					t.Fatalf("best-version movie patch=%s, want note=[1,2]", patch)
 				}
 				if _, present := decoded["lack_episode"]; present {
 					t.Fatal("best-version changed lack")

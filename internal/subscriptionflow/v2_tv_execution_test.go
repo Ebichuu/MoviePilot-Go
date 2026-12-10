@@ -139,6 +139,64 @@ func TestExecuteV2TVCandidatesRefreshesVersionAfterAcceptedProgress(t *testing.T
 	}
 }
 
+type versionCheckingTVStore struct {
+	*v2TVExecutionStore
+	casVersions []time.Time
+}
+
+func (s *versionCheckingTVStore) CompareAndSwapSubscriptionPreciseSearchStateAt(
+	ctx context.Context, username string, id int64, next subscription.State, expectedUpdatedAt time.Time,
+) error {
+	s.casVersions = append(s.casVersions, expectedUpdatedAt)
+	if s.activeTarget != nil && !s.activeTarget.UpdatedAt.Equal(expectedUpdatedAt) {
+		return database.ErrSubscriptionPreciseSearchStateConflict
+	}
+	return s.v2TVExecutionStore.CompareAndSwapSubscriptionPreciseSearchStateAt(ctx, username, id, next, expectedUpdatedAt)
+}
+
+func TestExecuteV2TVCandidatesPartialDownloadUsesRefreshedVersionOnFinishTarget(t *testing.T) {
+	t.Parallel()
+
+	fixture := newV2TVExecutionFixture(t, subscription.Active, v2TVTestEpisodes(1, 1, 2, 3, 4))
+	fixture.adapter.body = v2TVTestMetainfo(t, "Show.S01E01.mkv", "Show.S01E02.mkv")
+	initialVersion := time.Date(2026, 9, 14, 1, 2, 3, 0, time.UTC)
+	acceptedVersion := initialVersion.Add(2 * time.Second)
+	fixture.target.UpdatedAt = initialVersion
+
+	current := cloneV2TVTestTarget(fixture.target)
+	current.Config = jsonRoundTripV2TVTestConfig(t, current.Config)
+	current.InternalState = subscription.PendingSearch
+	current.V2State = "N"
+	current.UpdatedAt = acceptedVersion
+	current.Config["note"] = []any{float64(1), float64(2)}
+	current.Config["lack_episode"] = float64(2)
+	fixture.store.activeTarget = &current
+
+	checkedStore := &versionCheckingTVStore{v2TVExecutionStore: fixture.store}
+	fixture.handler.store = checkedStore
+	fixture.execution.results = []downloadflow.IntentExecutionResult{
+		{Outcome: downloadflow.IntentExecutionAccepted},
+	}
+
+	got, err := fixture.handler.executeV2TVCandidates(
+		t.Context(), fixture.target, fixture.query,
+		[]subscription.Candidate{v2TVExecutionCandidate("first", 1, 1, 2)},
+		[]indexer.Adapter{fixture.adapter}, true,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.AcceptedCandidateKeys) != 1 || len(got.RemainingEpisodes) != 2 {
+		t.Fatalf("selection result = %#v", got)
+	}
+	if len(checkedStore.casVersions) != 1 || !checkedStore.casVersions[0].Equal(acceptedVersion) {
+		t.Fatalf("finishTarget CAS versions = %v, want [%v]", checkedStore.casVersions, acceptedVersion)
+	}
+	if fixture.store.casNext != subscription.Active {
+		t.Fatalf("finishTarget next state = %s, want active", fixture.store.casNext)
+	}
+}
+
 func TestExecuteV2TVCandidatesStopsWhenSameEpisodeTargetConfigurationChanges(t *testing.T) {
 	t.Parallel()
 

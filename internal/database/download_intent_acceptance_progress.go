@@ -37,6 +37,28 @@ func buildDownloadIntentAcceptanceProgressPatch(
 		return nil, ErrDownloadIntentPersistence
 	}
 	if downloadIntentAcceptanceBestVersion(config) {
+		if mediaType == "电影" || mediaType == "movie" {
+			// Mirror V2 SubscribeChain.finish_subscribe_or_not -> __update_subscribe_note
+			// (app/chain/subscribe.py:1585-1588, 2471-2482): movies always merge [1] into
+			// subscribe.note upon download (including best_version), leaving lack_episode untouched.
+			note, err := downloadIntentAcceptanceNote(config["note"])
+			if err != nil {
+				return nil, err
+			}
+			note[1] = struct{}{}
+			ordered := make([]int, 0, len(note))
+			for episode := range note {
+				ordered = append(ordered, episode)
+			}
+			sort.Ints(ordered)
+			encoded, err := json.Marshal(map[string]any{
+				"note": ordered,
+			})
+			if err != nil {
+				return nil, ErrDownloadIntentPersistence
+			}
+			return encoded, nil
+		}
 		return []byte("{}"), nil
 	}
 
@@ -127,4 +149,25 @@ func downloadIntentAcceptanceNote(value any) (map[int]struct{}, error) {
 		return nil, ErrDownloadIntentPersistence
 	}
 	return note, nil
+}
+
+// BuildMovieAcceptanceProgressPatchForParity exposes the exact production movie
+// progress+priority patch calculation for in-memory parity harnesses.
+func BuildMovieAcceptanceProgressPatchForParity(
+	config map[string]any,
+	recordedPriority *int,
+) (map[string]any, error) {
+	base, err := buildDownloadIntentAcceptanceProgressPatch("电影", config, nil, 0)
+	if err != nil {
+		return nil, err
+	}
+	merged, err := addDownloadIntentAcceptanceMoviePriority("电影", base, recordedPriority)
+	if err != nil {
+		return nil, err
+	}
+	patch := make(map[string]any)
+	if err := json.Unmarshal(merged, &patch); err != nil {
+		return nil, err
+	}
+	return patch, nil
 }

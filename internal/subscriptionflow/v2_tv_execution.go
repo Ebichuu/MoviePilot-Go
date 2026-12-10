@@ -100,10 +100,11 @@ type v2TVExecutionSession struct {
 	rss       bool
 	recovered *subscription.TVRecoveredTarget
 
-	rssReadyStaged bool
-	settingsLoaded bool
-	downloader     downloadconfig.Downloader
-	savePath       string
+	rssReadyStaged   bool
+	completedInStore bool
+	settingsLoaded   bool
+	downloader       downloadconfig.Downloader
+	savePath         string
 }
 
 func (h *Handler) executeV2TVCandidates(
@@ -150,11 +151,21 @@ func (h *Handler) executeV2TVCandidates(
 		}
 		return result, nil
 	}
-	if result.Stopped || result.SubscriptionState == subscription.V2TVSubscriptionStatePending ||
-		len(result.RemainingEpisodes) == 0 {
+	if result.Stopped || result.SubscriptionState == subscription.V2TVSubscriptionStatePending {
 		return result, nil
 	}
-	if err := h.finishTarget(ctx, target, subscription.Active); err != nil {
+	if len(result.RemainingEpisodes) == 0 {
+		if len(result.AcceptedCandidateKeys) > 0 && !session.completedInStore {
+			if _, canComplete := h.store.(SatisfiedSubscriptionStore); canComplete &&
+				(session.target.InternalState == subscription.PendingSearch || session.target.InternalState == subscription.Active) {
+				if err := h.finishSatisfiedTarget(ctx, session.target, session.target.InternalState); err != nil && !errors.Is(err, ErrSubscriptionTargetChanged) {
+					return result, err
+				}
+			}
+		}
+		return result, nil
+	}
+	if err := h.finishTarget(ctx, session.target, subscription.Active); err != nil {
 		return result, err
 	}
 	return result, nil
@@ -619,6 +630,7 @@ func (s *v2TVExecutionSession) confirmedCoverage(
 			[]subscription.SubscriptionEpisodeState{subscription.SubscriptionEpisodeMissing}, maxTrackedEpisodes,
 		)
 	} else {
+		s.completedInStore = true
 		rows, err = s.handler.store.ListSubscriptionEpisodes(
 			ctx, s.target.Username, s.target.ID,
 			[]subscription.SubscriptionEpisodeState{subscription.SubscriptionEpisodeMissing}, maxTrackedEpisodes,

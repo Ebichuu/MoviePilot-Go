@@ -24,10 +24,9 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/app"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
 	"github.com/moviepilot-go/moviepilot-go/internal/events"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
-	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
+	"github.com/moviepilot-go/moviepilot-go/internal/torrentmeta"
 )
 
 // ============================================================================
@@ -55,10 +54,14 @@ func bgPipeDiffIntPtr(i int) *int       { return &i }
 // bgPipeDiffMakeTorrentBytes builds a valid minimal single-file bencoded .torrent
 // so both Python V2's torrentool and Go's fake qBittorrent parse it identically.
 func bgPipeDiffMakeTorrentBytes(name string, length int64) ([]byte, string) {
+	if length <= 0 {
+		length = 1024
+	}
+	pieceLen := max(length, int64(16384))
 	pieceHash := strings.Repeat("a", 20)
 	infoDict := fmt.Sprintf(
-		"d6:lengthi%de4:name%d:%s12:piece lengthi262144e6:pieces20:%se",
-		length, len(name), name, pieceHash,
+		"d6:lengthi%de4:name%d:%s12:piece lengthi%de6:pieces20:%se",
+		length, len(name), name, pieceLen, pieceHash,
 	)
 	sum := sha1.Sum([]byte(infoDict))
 	infoHash := hex.EncodeToString(sum[:])
@@ -423,14 +426,28 @@ func (f *bgPipeDiffFakeQBServer) handleAdd(w http.ResponseWriter, r *http.Reques
 		savePath = strings.TrimSpace(r.FormValue("savepath"))
 	}
 
-	// Compute deterministic hash and register in f.torrents so V2's post-add
-	// get_torrents(tags=random_tag) lookup resolves the torrent hash immediately!
-	sumInput := rawTorrent
-	if len(sumInput) == 0 {
-		sumInput = []byte(torrentName + "|" + urls)
+	// Compute real BitTorrent info_hash when metainfo is provided so real Go
+	// downloader.QBittorrent + TorrentBytesSubmitter AND Python V2 reconcile identically!
+	var addedHash string
+	var totalSize int64 = 1024
+	if len(rawTorrent) > 0 {
+		if insp, err := torrentmeta.Inspect(rawTorrent); err == nil {
+			if insp.PrimaryHash != "" {
+				addedHash = strings.ToLower(insp.PrimaryHash)
+			}
+			if insp.TotalSize > 0 {
+				totalSize = insp.TotalSize
+			}
+		}
 	}
-	hBytes := sha1.Sum(sumInput)
-	addedHash := hex.EncodeToString(hBytes[:])
+	if addedHash == "" {
+		sumInput := rawTorrent
+		if len(sumInput) == 0 {
+			sumInput = []byte(torrentName + "|" + urls)
+		}
+		hBytes := sha1.Sum(sumInput)
+		addedHash = hex.EncodeToString(hBytes[:])
+	}
 
 	f.mu.Lock()
 	f.addCalls = append(f.addCalls, bgPipeDiffQBAddCall{
@@ -442,8 +459,8 @@ func (f *bgPipeDiffFakeQBServer) handleAdd(w http.ResponseWriter, r *http.Reques
 	f.torrents[addedHash] = &bgPipeDiffQBTorrent{
 		Hash:        addedHash,
 		Name:        torrentName,
-		Size:        1024,
-		TotalSize:   1024,
+		Size:        totalSize,
+		TotalSize:   totalSize,
 		Completed:   0,
 		Progress:    0,
 		State:       "downloading",
@@ -1113,390 +1130,8 @@ func evaluateBGDownloadTransferDifferential(
 	return stats, nil
 }
 
-// ============================================================================
-// FLOW 2: Subscription Scheduled Refresh & RSS Check (`diff_bg_subscribe_refresh_rss`)
-// ============================================================================
-
-type bgPipeDiffSubSnapshot struct {
-	ID              int64  `json:"id"`
-	Name            string `json:"name"`
-	Type            string `json:"type"`
-	State           string `json:"state"`
-	LackEpisode     int    `json:"lack_episode"`
-	BestVersion     int    `json:"best_version"`
-	CurrentPriority *int   `json:"current_priority"`
-	Note            []int  `json:"note"`
-}
-
-type bgPipeDiffSubPassSnapshot struct {
-	Subscribes []bgPipeDiffSubSnapshot `json:"subscribes"`
-}
-
-type bgPipeDiffSubRefreshResult struct {
-	Passes      []bgPipeDiffSubPassSnapshot `json:"passes"`
-	Pass1Pushed []string                    `json:"pass1_pushed"`
-	Pass2Pushed []string                    `json:"pass2_pushed"`
-}
-
-type bgPipeDiffMemSubStore struct {
-	mu    sync.Mutex
-	subs  map[int64]app.SubscribeRSSRecord
-	cache map[string][]indexer.Resource
-}
-
-func (s *bgPipeDiffMemSubStore) ListSubscribes(_ context.Context) ([]app.SubscribeRSSRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]app.SubscribeRSSRecord, 0, len(s.subs))
-	for _, rec := range s.subs {
-		if !rec.Deleted {
-			out = append(out, rec)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out, nil
-}
-
-func (s *bgPipeDiffMemSubStore) UpdateSubscribe(_ context.Context, rec app.SubscribeRSSRecord) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.subs[rec.ID] = rec
-	return nil
-}
-
-func (s *bgPipeDiffMemSubStore) DeleteSubscribe(_ context.Context, id int64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.subs, id)
-	return nil
-}
-
-func (s *bgPipeDiffMemSubStore) GetRSSCache(_ context.Context, domain string) ([]indexer.Resource, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]indexer.Resource(nil), s.cache[domain]...), nil
-}
-
-func (s *bgPipeDiffMemSubStore) SaveRSSCache(_ context.Context, domain string, items []indexer.Resource) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.cache[domain] = append([]indexer.Resource(nil), items...)
-	return nil
-}
-
-func bgPipeDiffBuildRSSFixtures(loc *time.Location) ([]bgPipeDiffRSSFeedItem, []bgPipeDiffRSSFeedItem, []map[string]any) {
-	now := time.Now().In(loc)
-	pub := func(minsAgo int) string {
-		return now.Add(-time.Duration(minsAgo) * time.Minute).Format(time.RFC1123Z)
-	}
-	const gb = 1024 * 1024 * 1024
-
-	site1 := []bgPipeDiffRSSFeedItem{
-		// Active TV #1 (Three Body S01, note=[1,2], total=4 -> needs E03, E04)
-		{ID: "tb_e01", Title: "Three.Body.S01E01.1080p.WEB-DL.x264-GRP", Description: "三体 第一集", Size: 2 * gb, PubDateRFC: pub(50)},
-		{ID: "tb_e03", Title: "Three.Body.S01E03.1080p.WEB-DL.x264-GRP", Description: "三体 第三集", Size: 2 * gb, PubDateRFC: pub(40)},
-		{ID: "tb_e04", Title: "Three.Body.S01E04.1080p.WEB-DL.x264-GRP", Description: "三体 第四集", Size: 2 * gb, PubDateRFC: pub(35)},
-		{ID: "tb_e03_cam", Title: "Three.Body.S01E03.HDCAM.x264-BAD", Description: "枪版", Size: 1 * gb, PubDateRFC: pub(30)},
-		{ID: "tb_s02e01", Title: "Three.Body.S02E01.1080p.WEB-DL.x264-GRP", Description: "三体 第二季", Size: 2 * gb, PubDateRFC: pub(28)},
-		// Active TV #2 (Andor S01, note=[1], total=6 -> RSS has E02 only -> partial progress)
-		{ID: "andor_e02", Title: "Andor.S01E02.1080p.WEB-DL.x264-GRP", Description: "安多 第二集", Size: 2 * gb, PubDateRFC: pub(25)},
-		// Paused TV #3 (state=S) -> must skip
-		{ID: "paused_e01", Title: "PausedShow.S01E01.1080p.WEB-DL.x264-GRP", Description: "暂停剧", Size: 2 * gb, PubDateRFC: pub(20)},
-		// Pending movie #4 (state=N) -> must skip in RSS refresh
-		{ID: "pending_mv", Title: "PendingMovie.2024.1080p.BluRay.x264-GRP", Description: "待搜索电影", Size: 4 * gb, PubDateRFC: pub(18)},
-		// Best-version movie #5 (Inception 2010, best_version=1, current_priority=2 -> 2160p=100 upgrades & completes!)
-		{ID: "inc_720p", Title: "Inception.2010.720p.BluRay.x264-GRP", Description: "720p lower", Size: 3 * gb, PubDateRFC: pub(15)},
-		{ID: "inc_2160p", Title: "Inception.2010.2160p.UHD.BluRay.x265.HDR-GRP", Description: "4K top priority", Size: 12 * gb, PubDateRFC: pub(12)},
-		// Best-version movie #6 (Dune 2021, best_version=1, current_priority=1 -> 1080p=2 upgrades but does NOT complete!)
-		{ID: "dune_1080p", Title: "Dune.2021.1080p.WEB-DL.x264-GRP", Description: "1080p mid priority", Size: 6 * gb, PubDateRFC: pub(10)},
-		// Site-restricted movie #7 (sites=[2] -> site1 item must NOT be picked!)
-		{ID: "site_rest_mv", Title: "SiteRestricted.2023.1080p.BluRay.x264-GRP", Description: "only on site1", Size: 4 * gb, PubDateRFC: pub(8)},
-	}
-	site2 := []bgPipeDiffRSSFeedItem{
-		{ID: "s2_unrelated", Title: "UnrelatedDoc.2020.1080p.WEB-DL.x264-GRP", Description: "unrelated", Size: 2 * gb, PubDateRFC: pub(5)},
-	}
-
-	catalog := []map[string]any{
-		{"type": "电视剧", "title": "Three Body", "original_title": "Three Body", "year": "2023", "tmdbid": 154516, "names": []string{"Three Body", "三体"}, "seasons": map[string][]int{"1": {1, 2, 3, 4}}},
-		{"type": "电视剧", "title": "Andor", "original_title": "Andor", "year": "2022", "tmdbid": 83867, "names": []string{"Andor", "安多"}, "seasons": map[string][]int{"1": {1, 2, 3, 4, 5, 6}}},
-		{"type": "电视剧", "title": "PausedShow", "original_title": "PausedShow", "year": "2024", "tmdbid": 91001, "names": []string{"PausedShow"}, "seasons": map[string][]int{"1": {1, 2}}},
-		{"type": "电影", "title": "PendingMovie", "original_title": "PendingMovie", "year": "2024", "tmdbid": 91002, "names": []string{"PendingMovie"}},
-		{"type": "电影", "title": "Inception", "original_title": "Inception", "year": "2010", "tmdbid": 27205, "names": []string{"Inception", "盗梦空间"}},
-		{"type": "电影", "title": "Dune", "original_title": "Dune", "year": "2021", "tmdbid": 438631, "names": []string{"Dune", "沙丘"}},
-		{"type": "电影", "title": "SiteRestricted", "original_title": "SiteRestricted", "year": "2023", "tmdbid": 91003, "names": []string{"SiteRestricted"}},
-	}
-	return site1, site2, catalog
-}
-
-func bgPipeDiffRunGoSubscribeRSS(
-	fakeQB *bgPipeDiffFakeQBServer,
-	fakeRSS *bgPipeDiffFakeRSSServer,
-	saveDir string,
-) (bgPipeDiffSubRefreshResult, error) {
-	fakeQB.Reset(nil, nil)
-
-	client, err := app.NewQBittorrentTransferClient(fakeQB.URL(), "admin", "parity-password", "qBittorrent", 10*time.Second)
-	if err != nil {
-		return bgPipeDiffSubRefreshResult{}, err
-	}
-	savePosix := filepath.ToSlash(saveDir)
-
-	store := &bgPipeDiffMemSubStore{
-		subs: map[int64]app.SubscribeRSSRecord{
-			1: {ID: 1, Name: "Three Body", Year: "2023", Type: "电视剧", TMDBID: 154516, Season: 1, TotalEpisode: 4, StartEpisode: 1, LackEpisode: 2, State: "R", Note: []int{1, 2}, Exclude: "CAM|TS|枪版", SavePath: savePosix, Aliases: []string{"三体"}},
-			2: {ID: 2, Name: "Andor", Year: "2022", Type: "电视剧", TMDBID: 83867, Season: 1, TotalEpisode: 6, StartEpisode: 1, LackEpisode: 5, State: "R", Note: []int{1}, SavePath: savePosix, Aliases: []string{"安多"}},
-			3: {ID: 3, Name: "PausedShow", Year: "2024", Type: "电视剧", TMDBID: 91001, Season: 1, TotalEpisode: 2, StartEpisode: 1, LackEpisode: 2, State: "S", SavePath: savePosix},
-			4: {ID: 4, Name: "PendingMovie", Year: "2024", Type: "电影", TMDBID: 91002, State: "N", SavePath: savePosix},
-			5: {ID: 5, Name: "Inception", Year: "2010", Type: "电影", TMDBID: 27205, State: "R", BestVersion: 1, CurrentPriority: bgPipeDiffIntPtr(99), FilterGroups: []string{"BVGroup"}, SavePath: savePosix},
-			6: {ID: 6, Name: "Dune", Year: "2021", Type: "电影", TMDBID: 438631, State: "R", BestVersion: 1, CurrentPriority: bgPipeDiffIntPtr(98), FilterGroups: []string{"BVGroup"}, SavePath: savePosix},
-			7: {ID: 7, Name: "SiteRestricted", Year: "2023", Type: "电影", TMDBID: 91003, State: "R", Sites: []int{2}, SavePath: savePosix},
-		},
-		cache: make(map[string][]indexer.Resource),
-	}
-
-	sites := []app.SubscribeRSSSite{
-		{ID: 1, Name: "SiteAlpha", Domain: "site-alpha.local", BaseURL: fakeRSS.URL(), RSSPath: "/rss/site1.xml", Priority: 1},
-		{ID: 2, Name: "SiteBeta", Domain: "site-beta.local", BaseURL: fakeRSS.URL(), RSSPath: "/rss/site2.xml", Priority: 2},
-	}
-	cfg := app.SubscribeRSSConfig{
-		RssSites: []int{1, 2},
-		FilterRuleGroups: []subscription.V2FilterRuleGroup{
-			{Name: "BVGroup", RuleString: "4K > 1080P > 720P"},
-		},
-		PriorityRules:     []string{"torrent", "site", "seeder"},
-		TorrentTag:        "MOVIEPILOT",
-		DefaultSavePath:   savePosix,
-		AllowPrivateHosts: true,
-	}
-
-	runner, err := app.NewSubscribeRSSRunner(store, client, sites, cfg)
-	if err != nil {
-		return bgPipeDiffSubRefreshResult{}, err
-	}
-
-	var result bgPipeDiffSubRefreshResult
-	for pass := 1; pass <= 2; pass++ {
-		if _, err := runner.Refresh(context.Background()); err != nil {
-			return bgPipeDiffSubRefreshResult{}, err
-		}
-		adds := fakeQB.ResetAddCallsOnly()
-		pushed := make([]string, 0, len(adds))
-		for _, a := range adds {
-			pushed = append(pushed, a.TorrentName)
-		}
-		sort.Strings(pushed)
-		if pass == 1 {
-			result.Pass1Pushed = pushed
-		} else {
-			result.Pass2Pushed = pushed
-		}
-
-		subsNow, _ := store.ListSubscribes(context.Background())
-		snap := bgPipeDiffSubPassSnapshot{Subscribes: make([]bgPipeDiffSubSnapshot, 0, len(subsNow))}
-		for _, s := range subsNow {
-			note := append([]int(nil), s.Note...)
-			sort.Ints(note)
-			if note == nil {
-				note = []int{}
-			}
-			snap.Subscribes = append(snap.Subscribes, bgPipeDiffSubSnapshot{
-				ID: s.ID, Name: s.Name, Type: s.Type, State: s.State,
-				LackEpisode: s.LackEpisode, BestVersion: s.BestVersion,
-				CurrentPriority: s.CurrentPriority, Note: note,
-			})
-		}
-		result.Passes = append(result.Passes, snap)
-	}
-	return result, nil
-}
-
-func bgPipeDiffRunV2SubscribeRSS(
-	repoRoot, v2Root, v2Python string,
-	fakeQB *bgPipeDiffFakeQBServer,
-	fakeRSS *bgPipeDiffFakeRSSServer,
-	catalog []map[string]any,
-	saveDir string,
-) (bgPipeDiffSubRefreshResult, error) {
-	fakeQB.Reset(nil, nil)
-	savePosix := filepath.ToSlash(saveDir)
-
-	seedSites := []map[string]any{
-		{"id": 1, "name": "SiteAlpha", "domain": "site-alpha.local", "url": fakeRSS.URL(), "rss": fakeRSS.URL() + "/rss/site1.xml", "pri": 1},
-		{"id": 2, "name": "SiteBeta", "domain": "site-beta.local", "url": fakeRSS.URL(), "rss": fakeRSS.URL() + "/rss/site2.xml", "pri": 2},
-	}
-	seedIndexers := map[string]map[string]any{
-		"site-alpha.local": {"id": 1, "name": "SiteAlpha", "domain": "site-alpha.local", "url": fakeRSS.URL(), "rss": fakeRSS.URL() + "/rss/site1.xml", "pri": 1, "public": false},
-		"site-beta.local":  {"id": 2, "name": "SiteBeta", "domain": "site-beta.local", "url": fakeRSS.URL(), "rss": fakeRSS.URL() + "/rss/site2.xml", "pri": 2, "public": false},
-	}
-	seedSubs := []map[string]any{
-		{"id": 1, "name": "Three Body", "year": "2023", "type": "电视剧", "tmdbid": 154516, "season": 1, "total_episode": 4, "start_episode": 1, "lack_episode": 2, "state": "R", "note": []int{1, 2}, "exclude": "CAM|TS|枪版", "save_path": savePosix},
-		{"id": 2, "name": "Andor", "year": "2022", "type": "电视剧", "tmdbid": 83867, "season": 1, "total_episode": 6, "start_episode": 1, "lack_episode": 5, "state": "R", "note": []int{1}, "save_path": savePosix},
-		{"id": 3, "name": "PausedShow", "year": "2024", "type": "电视剧", "tmdbid": 91001, "season": 1, "total_episode": 2, "start_episode": 1, "lack_episode": 2, "state": "S", "save_path": savePosix},
-		{"id": 4, "name": "PendingMovie", "year": "2024", "type": "电影", "tmdbid": 91002, "state": "N", "save_path": savePosix},
-		{"id": 5, "name": "Inception", "year": "2010", "type": "电影", "tmdbid": 27205, "state": "R", "best_version": 1, "current_priority": 99, "filter_groups": []string{"BVGroup"}, "save_path": savePosix},
-		{"id": 6, "name": "Dune", "year": "2021", "type": "电影", "tmdbid": 438631, "state": "R", "best_version": 1, "current_priority": 98, "filter_groups": []string{"BVGroup"}, "save_path": savePosix},
-		{"id": 7, "name": "SiteRestricted", "year": "2023", "type": "电影", "tmdbid": 91003, "state": "R", "sites": []int{2}, "save_path": savePosix},
-	}
-
-	payload := map[string]any{
-		"flow":            "subscribe_refresh_rss",
-		"qb_url":          fakeQB.URL(),
-		"torrent_tag":     "MOVIEPILOT",
-		"passes":          2,
-		"seed_sites":      seedSites,
-		"seed_indexers":   seedIndexers,
-		"seed_subscribes": seedSubs,
-		"media_catalog":   catalog,
-		"seed_settings": map[string]any{
-			"RssSites": []int{1, 2},
-			"UserFilterRuleGroups": []map[string]any{
-				{"name": "BVGroup", "rule_string": "4K > 1080P > 720P", "media_type": "", "category": ""},
-			},
-			"TorrentsPriority": "torrent",
-			"Directories": []map[string]any{
-				{
-					"name": "dl", "storage": "local", "download_path": savePosix, "priority": 1,
-					"monitor_type": "downloader", "transfer_type": "copy",
-					"library_storage": "local", "library_path": savePosix + "/lib",
-				},
-			},
-		},
-	}
-
-	// Pass 1 and pass 2 run inside V2; we capture total adds and split by verifying
-	// pass 2 did not add anything beyond pass 1 (total adds == pass1 adds).
-	env, err := bgPipeDiffRunV2Probe(repoRoot, v2Root, v2Python, payload)
-	if err != nil {
-		return bgPipeDiffSubRefreshResult{}, err
-	}
-	var out bgPipeDiffSubRefreshResult
-	if err := json.Unmarshal(env.Result, &out); err != nil {
-		return bgPipeDiffSubRefreshResult{}, fmt.Errorf("unmarshal v2 subscribe result: %w", err)
-	}
-	_, _, adds, _ := fakeQB.Snapshot()
-	pushed := make([]string, 0, len(adds))
-	for _, a := range adds {
-		pushed = append(pushed, a.TorrentName)
-	}
-	sort.Strings(pushed)
-	out.Pass1Pushed = pushed
-	out.Pass2Pushed = []string{}
-	return out, nil
-}
-
-// evaluateBGSubscribeRefreshRSSDifferential runs live Python V2 SubscribeChain.refresh vs Go SubscribeRSSRunner.
-func evaluateBGSubscribeRefreshRSSDifferential(
-	repoRoot, v2Root, v2Python string,
-	addResult func(domain, item string, ok bool, detail string),
-) (APIDiffStats, error) {
-	stats := APIDiffStats{Domain: "diff_bg_subscribe_refresh_rss"}
-	loc := bgPipeDiffLocation()
-	site1, site2, catalog := bgPipeDiffBuildRSSFixtures(loc)
-
-	fakeQB := newBGPipeDiffFakeQBServer()
-	defer fakeQB.Close()
-	fakeRSS := newBGPipeDiffFakeRSSServer(site1, site2)
-	defer fakeRSS.Close()
-
-	tmpSave, err := os.MkdirTemp("", "mp-bg-sub-save-*")
-	if err != nil {
-		return stats, err
-	}
-	defer os.RemoveAll(tmpSave)
-
-	v2Res, err := bgPipeDiffRunV2SubscribeRSS(repoRoot, v2Root, v2Python, fakeQB, fakeRSS, catalog, tmpSave)
-	if err != nil {
-		return stats, err
-	}
-	goRes, err := bgPipeDiffRunGoSubscribeRSS(fakeQB, fakeRSS, tmpSave)
-	if err != nil {
-		return stats, err
-	}
-
-	// 1. Total torrents pushed to fake qBittorrent across pass 1 + pass 2 (duplicate prevention!)
-	goTotalPushed := append(append([]string(nil), goRes.Pass1Pushed...), goRes.Pass2Pushed...)
-	sort.Strings(goTotalPushed)
-	pushOK := reflect.DeepEqual(v2Res.Pass1Pushed, goTotalPushed)
-	bgPipeDiffRecordCheck(&stats, addResult, "qbittorrent_pushed_torrents_exact_set", pushOK,
-		fmt.Sprintf("v2=%v go=%v", v2Res.Pass1Pushed, goTotalPushed))
-
-	// 2. Pass 2 duplicate-download prevention (zero duplicate pushes)
-	dupOK := len(goRes.Pass2Pushed) == 0 && len(v2Res.Passes) == 2 && len(goRes.Passes) == 2 &&
-		reflect.DeepEqual(v2Res.Passes[0], v2Res.Passes[1]) && reflect.DeepEqual(goRes.Passes[0], goRes.Passes[1])
-	bgPipeDiffRecordCheck(&stats, addResult, "second_refresh_zero_duplicate_downloads", dupOK,
-		fmt.Sprintf("go_pass2_pushed=%v v2_stable=%v go_stable=%v",
-			goRes.Pass2Pushed,
-			len(v2Res.Passes) == 2 && reflect.DeepEqual(v2Res.Passes[0], v2Res.Passes[1]),
-			len(goRes.Passes) == 2 && reflect.DeepEqual(goRes.Passes[0], goRes.Passes[1]),
-		))
-
-	// 3. Pass 1 Subscribe DB state snapshot parity
-	pass1OK := len(v2Res.Passes) >= 1 && len(goRes.Passes) >= 1 &&
-		reflect.DeepEqual(v2Res.Passes[0], goRes.Passes[0])
-	bgPipeDiffRecordCheck(&stats, addResult, "pass1_subscribe_db_state_parity", pass1OK,
-		fmt.Sprintf("v2=%+v go=%+v", v2Res.Passes[0], goRes.Passes[0]))
-
-	// 4. Pass 2 Subscribe DB state snapshot parity
-	pass2OK := len(v2Res.Passes) >= 2 && len(goRes.Passes) >= 2 &&
-		reflect.DeepEqual(v2Res.Passes[1], goRes.Passes[1])
-	bgPipeDiffRecordCheck(&stats, addResult, "pass2_subscribe_db_state_parity", pass2OK,
-		fmt.Sprintf("v2=%+v go=%+v", v2Res.Passes[1], goRes.Passes[1]))
-
-	// 5. Per-subscription behavioral assertions verified against both V2 and Go
-	indexByID := func(rows []bgPipeDiffSubSnapshot) map[int64]bgPipeDiffSubSnapshot {
-		m := make(map[int64]bgPipeDiffSubSnapshot, len(rows))
-		for _, r := range rows {
-			m[r.ID] = r
-		}
-		return m
-	}
-	v2Map := indexByID(v2Res.Passes[0].Subscribes)
-	goMap := indexByID(goRes.Passes[0].Subscribes)
-
-	// Sub #1 (Three Body): completed and deleted in both
-	_, v2Has1 := v2Map[1]
-	_, goHas1 := goMap[1]
-	bgPipeDiffRecordCheck(&stats, addResult, "active_tv_three_body_completed_and_removed", !v2Has1 && !goHas1,
-		fmt.Sprintf("v2_present=%v go_present=%v", v2Has1, goHas1))
-
-	// Sub #2 (Andor): partial fill note=[1,2], lack_episode=4, state=R
-	v2Andor, goAndor := v2Map[2], goMap[2]
-	andorOK := reflect.DeepEqual(v2Andor, goAndor) && reflect.DeepEqual(goAndor.Note, []int{1, 2}) && goAndor.LackEpisode == 4 && goAndor.State == "R"
-	bgPipeDiffRecordCheck(&stats, addResult, "active_tv_andor_partial_episode_mutation", andorOK,
-		fmt.Sprintf("v2=%+v go=%+v", v2Andor, goAndor))
-
-	// Sub #3 (PausedShow): untouched state=S
-	v2Paused, goPaused := v2Map[3], goMap[3]
-	pausedOK := reflect.DeepEqual(v2Paused, goPaused) && goPaused.State == "S"
-	bgPipeDiffRecordCheck(&stats, addResult, "paused_subscribe_skipped", pausedOK,
-		fmt.Sprintf("v2=%+v go=%+v", v2Paused, goPaused))
-
-	// Sub #4 (PendingMovie): untouched state=N
-	v2Pending, goPending := v2Map[4], goMap[4]
-	pendingOK := reflect.DeepEqual(v2Pending, goPending) && goPending.State == "N"
-	bgPipeDiffRecordCheck(&stats, addResult, "pending_new_subscribe_skipped_by_rss", pendingOK,
-		fmt.Sprintf("v2=%+v go=%+v", v2Pending, goPending))
-
-	// Sub #5 (Inception best_version=1): 2160p priority=100 upgraded & completed/removed
-	_, v2Has5 := v2Map[5]
-	_, goHas5 := goMap[5]
-	bgPipeDiffRecordCheck(&stats, addResult, "movie_best_version_top_priority_completed", !v2Has5 && !goHas5,
-		fmt.Sprintf("v2_present=%v go_present=%v", v2Has5, goHas5))
-
-	// Sub #6 (Dune best_version=1): upgraded current_priority 98 -> 99, kept alive
-	v2Dune, goDune := v2Map[6], goMap[6]
-	duneOK := reflect.DeepEqual(v2Dune, goDune) && goDune.CurrentPriority != nil && *goDune.CurrentPriority == 99 && goDune.State == "R"
-	bgPipeDiffRecordCheck(&stats, addResult, "movie_best_version_mid_priority_upgraded_and_kept", duneOK,
-		fmt.Sprintf("v2=%+v go=%+v", v2Dune, goDune))
-
-	// Sub #7 (SiteRestricted): untouched, site1 item ignored
-	v2Rest, goRest := v2Map[7], goMap[7]
-	restOK := reflect.DeepEqual(v2Rest, goRest) && goRest.State == "R"
-	bgPipeDiffRecordCheck(&stats, addResult, "site_whitelist_rule_respected", restOK,
-		fmt.Sprintf("v2=%+v go=%+v", v2Rest, goRest))
-
-	return stats, nil
-}
+// Flow 2 (`diff_bg_subscribe_refresh_rss`) lives in diff_bg_sub_rss.go and
+// executes the real production subscriptionflow.NewRSSHandler + NewHandler pipeline.
 
 // ============================================================================
 // FLOW 3: Delete Download Task / Transfer History Event Linkage (`diff_bg_delete_linkage`)
