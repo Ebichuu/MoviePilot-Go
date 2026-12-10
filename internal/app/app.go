@@ -708,14 +708,6 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 				Payload:  payload,
 			})
 		},
-		// 登录防爆破：账号与 IP 双维度锁定，阈值来自 MOVIEPILOT_LOGIN_* 配置。
-		LoginThrottle: httpapi.NewLoginThrottle(httpapi.LoginThrottleConfig{
-			MaxUserFailures: cfg.LoginMaxFailures,
-			MaxIPFailures:   cfg.LoginIPMaxFailures,
-			IPWindow:        cfg.LoginIPWindow,
-			LockBase:        cfg.LoginLockBase,
-			LockMax:         cfg.LoginLockMax,
-		}, time.Now),
 		Doctor: doctorRunner,
 		Search: searchCoordinator, SearchRegistry: siteRegistry, Metadata: metadataCoordinator,
 		Discover:          mediaDiscover,

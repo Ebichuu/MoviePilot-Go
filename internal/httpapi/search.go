@@ -226,7 +226,7 @@ func (d Dependencies) expandSearchKeywords(keyword string, target *searchMediaTa
 	if target == nil || !d.envBoolSetting("SEARCH_MULTIPLE_NAME", false) {
 		return out
 	}
-	limit := d.envIntSetting("MAX_SEARCH_NAME_LIMIT", 5)
+	limit := d.envIntSetting("MAX_SEARCH_NAME_LIMIT", 3)
 	if limit < 1 {
 		limit = 1
 	}

@@ -133,7 +133,7 @@ func TestSubscriptionUpdateIntegerAndTVType(t *testing.T) {
 }
 
 func TestValidUserPasswordRules(t *testing.T) {
-	valid := []string{"abcd1234", "abcd!@#$", "1234!@#$", "Pässw0rd!", strings.Repeat("a1", 25)}
+	valid := []string{"a1!456", "abcd1234", "abcd!@#$", "1234!@#$", "Pässw0rd!", strings.Repeat("a1", 25)}
 	for _, password := range valid {
 		if !validUserPassword(password) {
 			t.Fatalf("%q 应通过", password)
@@ -141,7 +141,7 @@ func TestValidUserPasswordRules(t *testing.T) {
 	}
 
 	invalid := []string{
-		"", "a1!4567", // 太短（7）
+		"", "a1!45", // 太短（5）
 		strings.Repeat("a1", 25) + "x", // 太长（51）
 		"abcdefgh",                     // 只有字母
 		"12345678",                     // 只有数字

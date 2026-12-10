@@ -15,7 +15,7 @@ import (
 const (
 	defaultBingWallpaperAPIURL = "https://cn.bing.com/HPImageArchive.aspx?format=js&idx=0&n=8"
 	defaultBingBaseURL         = "https://cn.bing.com"
-	defaultWallpaperCacheTTL   = 30 * time.Minute
+	defaultWallpaperCacheTTL   = 60 * time.Minute
 	maxWallpaperResponseBytes  = 2 << 20
 	maxWallpapersReturned      = 16
 )
@@ -34,7 +34,7 @@ type WallpaperCache struct {
 	Now         func() time.Time
 }
 
-// NewWallpaperCache 构造带默认超时与 30 分钟缓存的登录壁纸服务。
+// NewWallpaperCache 构造带默认超时与 60 分钟缓存的登录壁纸服务（对齐 V2 WallpaperHelper ttl=3600）。
 func NewWallpaperCache() *WallpaperCache {
 	return &WallpaperCache{
 		HTTPClient: &http.Client{

@@ -30,11 +30,11 @@ func (s tokUserStore) UserByID(context.Context, int64) (User, error) {
 }
 
 func TestHashPasswordRejectsShortPassword(t *testing.T) {
-	if _, err := HashPassword("1234567"); err == nil {
-		t.Fatal("少于 8 位应当报错")
+	if _, err := HashPassword("12345"); err == nil {
+		t.Fatal("少于 6 位应当报错")
 	}
-	if _, err := HashPassword("12345678"); err != nil {
-		t.Fatalf("8 位应当通过: %v", err)
+	if _, err := HashPassword("123456"); err != nil {
+		t.Fatalf("6 位应当通过: %v", err)
 	}
 }
 

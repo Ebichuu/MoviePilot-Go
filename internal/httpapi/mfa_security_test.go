@@ -56,11 +56,10 @@ func TestTwoFactorAuthLoginEnforcementAndCrossUserIsolation(t *testing.T) {
 	authService := auth.NewService(users, "mfa-unit-jwt-secret", "mfa-unit-resource-secret", time.Hour)
 	store := &memoryUserConfigStore{values: make(map[string]any)}
 	handler := NewRouter(Dependencies{
-		Config:        config.Config{MaxRequestBody: 1 << 20},
-		Auth:          authService,
-		Users:         users,
-		UserConfigs:   store,
-		LoginThrottle: NewLoginThrottle(LoginThrottleConfig{MaxUserFailures: 5, MaxIPFailures: 20, IPWindow: time.Minute, LockBase: time.Minute, LockMax: 5 * time.Minute}, time.Now),
+		Config:      config.Config{MaxRequestBody: 1 << 20},
+		Auth:        authService,
+		Users:       users,
+		UserConfigs: store,
 	})
 
 	aliceToken := accessTokenForTest(t, authService, users.users[1])

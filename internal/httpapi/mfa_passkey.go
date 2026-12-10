@@ -289,17 +289,22 @@ func (d Dependencies) passkeyUserVerification() protocol.UserVerificationRequire
 		if raw, ok := d.EnvironmentSettings.Snapshot()["PASSKEY_REQUIRE_UV"]; ok {
 			switch v := raw.(type) {
 			case bool:
-				if v {
-					return protocol.VerificationRequired
+				if !v {
+					return protocol.VerificationPreferred
 				}
+				return protocol.VerificationRequired
 			case string:
-				if strings.EqualFold(strings.TrimSpace(v), "true") || strings.TrimSpace(v) == "1" {
+				trimmed := strings.TrimSpace(v)
+				if strings.EqualFold(trimmed, "false") || trimmed == "0" {
+					return protocol.VerificationPreferred
+				}
+				if strings.EqualFold(trimmed, "true") || trimmed == "1" {
 					return protocol.VerificationRequired
 				}
 			}
 		}
 	}
-	return protocol.VerificationPreferred
+	return protocol.VerificationRequired
 }
 
 func newWebAuthnInstance(rpID string, rpOrigins []string, uv protocol.UserVerificationRequirement) (*webauthn.WebAuthn, error) {

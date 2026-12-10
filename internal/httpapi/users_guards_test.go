@@ -11,7 +11,8 @@ import (
 func TestValidUserPassword(t *testing.T) {
 	cases := map[string]bool{
 		"":                       false,
-		"1234567":                false, // 太短
+		"ab123":                  false, // 太短（5）
+		"ab1234":                 true,  // 6 位字母 + 数字（对齐 V2 {6,50}）
 		"12345678":               false, // 只有数字
 		"abcdefgh":               false, // 只有字母
 		"!!!!!!!!":               false, // 只有符号

@@ -54,7 +54,7 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
     - 以及站点签到、自动备份、RSS 增强、媒体库同步等内置原生插件
 - **通知与安全运维**：
   - 通知渠道：**Telegram**（含入站 Bot 交互与搜索订阅）与 **WebPush**，支持 V2 通知模板、免打扰时段与失败重试
-  - **MFA / OTP** 与 **Passkey / WebAuthn** 登录、登录防爆破限流、`/system/env` 在线配置持久化、实时内存日志 SSE、整库流式备份/恢复、V2 SQLite 一键迁移
+  - **MFA / OTP** 与 **Passkey / WebAuthn** 登录、`/system/env` 在线配置持久化、实时内存日志 SSE、整库流式备份/恢复、V2 SQLite 一键迁移
 
 ### 明确不纳入的范围（设计裁剪边界）
 
@@ -69,7 +69,7 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
 
 > **对齐判定规则**：只有经过上游 Python V2（`v2.15.6`）与 Go 后端**双边实测**且 **100% 通过**的模块才标记为 `ALIGNED`（已对齐）；静态清单检查与 Go 单侧行为测试仅作为覆盖清单，统一标记为 `UNVERIFIED_INVENTORY`，**不计入已对齐**。凡对比器存在上游 V2 缺陷、闭源替身、有意兼容差异或字段归一化的域，均在 `条件/说明` 列与下方清单中显式标注（并在 `go run ./tools/v2-parity` 报告与单元测试中强制校验）。
 
-当前实测汇总（`go run ./tools/v2-parity -v2-root <moviepilot_v2> -require-v2`）：**30/30** 个双边实测域全部 `ALIGNED`（**1,282/1,282** 用例通过，0 未记录偏差；其中 **20** 个域为 `0` 条件严格一致，**10** 个域含共 **13** 项显式登记的条件放行，详见下方清单）；另有 16 个静态/Go 单侧检查域（`273/273`）保持 `UNVERIFIED_INVENTORY`。
+当前实测汇总（`go run ./tools/v2-parity -v2-root <moviepilot_v2> -require-v2`）：**30/30** 个双边实测域全部 `ALIGNED`（**1,301/1,301** 用例通过，0 未记录偏差；其中 **20** 个域为 `0` 条件严格一致，**10** 个域含共 **13** 项显式登记的条件放行，详见下方清单）；另有 16 个静态/Go 单侧检查域（`273/273`）保持 `UNVERIFIED_INVENTORY`。
 
 | 域 / 模块 | 分级 | 状态 | 双边实测用例 | 条件/说明 | 覆盖范围 |
 | --- | --- | --- | --- | --- | --- |
@@ -85,7 +85,7 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
 | `api_download` | Priority-1 | `ALIGNED` | `21/21` | `0`（严格一致） | 下载器任务查询、开始/暂停/删除（含 `delete_files` 联动）与状态对账 |
 | `api_system_write` | Priority-1 | `ALIGNED` | `29/29` | `0`（严格一致） | `/system/env` 持久化、系统设置写入、定时任务触发与重启/升级接口 |
 | `api_site_write` | Priority-1 | `ALIGNED` | `22/22` | `1 项条件` | 站点增删改、优先级/开关更新、CookieCloud 同步与索引器配置写入 |
-| `api_users_mfa` | Priority-1 | `ALIGNED` | `79/79` | `0`（严格一致） | 登录令牌、票据兑换、用户 CRUD/头像/权限、TOTP MFA 与 Passkey/WebAuthn（25 个接口 + 落库状态） |
+| `api_users_mfa` | Priority-1 | `ALIGNED` | `98/98` | `0`（严格一致） | 登录令牌（含连续 6 次输错密码/OTP 后仍正常登录）、票据兑换、用户 CRUD/头像/权限、TOTP MFA 与 Passkey/WebAuthn（25 个接口 + 落库状态） |
 | `api_subscribe` | Priority-2 | `ALIGNED` | `68/68` | `0`（严格一致） | 订阅 CRUD、状态/复位、历史、用户/媒体订阅、热门/分享/关注/复用、Seerr 与权限校验 |
 | `api_workflow` | Priority-2 | `ALIGNED` | `42/42` | `1 项条件` | 工作流 CRUD、启用/暂停/重置、DAG 执行、事件/动作元数据、分享/复用与权限校验 |
 | `api_search` | Priority-2 | `ALIGNED` | `18/18` | `3 项条件` | 标题/媒体/TMDB/豆瓣搜索、最近搜索结果缓存与站点过滤查询 |
@@ -145,6 +145,36 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
 | `api_transfer` | `transfer:episode_format_recommend_dir` | `diff_api_files.go:1820` | 推荐含 `{ep}` 占位符的集数提取模板 | 校验返回包含 `{ep}` 的等效模板与非空 `sample_file` | 同一目录存在多种合法集数提取模板表达 |
 | `api_search` | `search:title_hit, media_tmdb_hit, last_*` | `diff_api_search_media.go:1922` | 返回完整 `Context` 字典（`meta_info`、`torrent_info`、`media_info`）；`/search/title` 与 `/search/media/{id}` 的 `MetaBase.to_dict()` 含 `_` 前缀 Python 内部字段 | `/search/last` 对 `meta_info` 执行全 34 键严格比对，其余搜索接口校验 34 键公开 `MetaInfo` 与核心 `torrent_info` / 10 项 `media_info` 字段 | 搜索结果聚焦核心契约；完整 58/68 键 `MediaInfo` 在 `api_media` 与 `api_recommend_discover` 严格校验 |
 
+### 非单次接口对比项排查（对照 V2 `v2.15.6`）
+
+除上述双边接口实测外，对照上游 V2 `v2.15.6`（`app/core/config.py`、`app/scheduler.py`、`app/utils/http.py`、`app/helper/*`、`app/modules/*` 等）逐类排查了单次请求对比不易覆盖的运行时行为（频率限制与锁定、超时与重试、缓存、配置默认值、数量上限、定时任务）。发现的偏离默认值与首轮调度延迟已全部改回原版；仅保留 Go 运行时架构固有差异（如连接池/协程并发模型、River 队列表补偿扫描与显式可配的防 OOM 上限）：
+
+| 类别 / 项目 | V2 的值 | Go 版的值 | 是否一致 |
+| --- | --- | --- | --- |
+| **频率限制与锁定** — 登录 / MFA 失败锁定 | 无失败计数与 429 锁定，输错始终返回原错误 | 无失败计数与 429 锁定（已移除防爆破，记入第二阶段待办；已补连续 6 次失败 + 第 7 次成功双边用例） | 一致 |
+| **频率限制与锁定** — 其他 HTTP 接口限流 | 无接口级速率限制 | 无接口级速率限制 | 一致 |
+| **频率限制与锁定** — 元数据请求节流与失败退避 | TMDB 仅在 HTTP 429 时按 `Retry-After` 休眠；豆瓣 / Bangumi 无熔断退避 | 默认最小间隔 `100ms`、连续失败指数退避 `1s..30s`（`MOVIEPILOT_METADATA_MIN_INTERVAL` / `MAX_BACKOFF` 可设为 `0` 关闭） | 否（Go 客户端保护，可配关闭） |
+| **频率限制与锁定** — 外部并发上限 | 线程池 `50`（大内存 `100`）；`httpx` 默认连接池上限 `40` | `SearchWorkers=8`、`MetadataWorkers=12`、`OrganizeWorkers=4`、Emby 并发 `4`、下载器单连接串行查询（`MaxConnsPerHost=4`） | 否（Go 协程池架构差异） |
+| **超时与重试** — 站点请求 | 单站默认 `15s`（RSS `30s`、用户数据 `60s`）；幂等 GET 断连自动重试 1 次 | 单站默认 `15s`（客户端上限 `30s`），无隐式断连重试 | 基本一致（无隐式重试） |
+| **超时与重试** — 下载器（qBittorrent / Transmission） | qB `timeout=(15, 60)`、`get_files` 最多重试 5 次（间隔 `1s`）；TR `60s` | HTTP 客户端 `30s`（`MOVIEPILOT_REQUEST_TIMEOUT` 可调）；qB `torrentFilesRetryTimes=5` × `1s` | 基本一致（超时 `30s` vs `60s`） |
+| **超时与重试** — 媒体服务器（Emby / Jellyfin / Plex） | Emby / Jellyfin `20s`（部分 `10s`）+ GET 断连重试 1 次；Plex `30s` | 客户端 `30s`；Emby GET 最多尝试 3 次（退避上限 `2s`） | 否（Go 超时更宽松、Emby 多 1 次重试） |
+| **超时与重试** — 元数据（TMDB / 豆瓣）与图片代理 | TMDB `15s`、豆瓣 `20s`；图片代理 `20s` | `MetadataTimeout=15s`（已从 `10s` 改回）、图片代理 `20s`（已从 `15s` 改回） | 一致 |
+| **缓存** — 元数据识别缓存 TTL（`META_CACHE_EXPIRE`） | 默认 `0`（自动：`24h`，`BIG_MEMORY_MODE=True` 时 `72h`） | 默认 `0`（自动：`24h`，`BIG_MEMORY_MODE=True` 时 `72h`；`MetadataCacheTTL` 已从 `12h` 改回 `24h`） | 一致 |
+| **缓存** — 图片代理浏览器与磁盘缓存 | `Cache-Control: public, max-age=604800`（7 天）；磁盘按 `GLOBAL_IMAGE_CACHE_DAYS=7` 天过期 | `Cache-Control: public, max-age=604800`（已从 `86400` 改回）；磁盘按 `GLOBAL_IMAGE_CACHE_DAYS=7` 天过期 | 一致 |
+| **缓存** — 登录壁纸缓存 TTL | `3600s`（60 分钟，`WallpaperHelper`） | `60m`（已从 `30m` 改回） | 一致 |
+| **缓存** — 种子缓存上限 | 按站点每站最多 `100` 条（大内存 `200` 条） | 全局上限 `500` 条（单键缓存） | 否（总容量口径差异） |
+| **缓存** — 不缓存站点键（`NO_CACHE_SITE_KEY`） | `"m-team"` | `"m-team"`（已从 `""` 改回） | 一致 |
+| **配置默认值** — JWT 令牌有效期 | `ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 8`（8 天） | `192h`（8 天，已从 `24h` 改回） | 一致 |
+| **配置默认值** — 站点/订阅/整理布尔与数值项 | `SITE_MESSAGE=True`、`LOCAL_EXISTS_SEARCH=True`、`DOWNLOAD_SUBTITLE=True`、`MAX_SEARCH_NAME_LIMIT=3`、`TRANSFER_THREADS=1`、`PASSKEY_REQUIRE_UV=True` | 均已与 V2 逐项对齐（原 Go 版曾为 `false`/`5`/`2`） | 一致 |
+| **配置默认值** — 数据清理保留天数 | 消息 `90` / 下载 `180` / 站点数据 `180` / 整理 `1095` 天 | `90` / `180` / `180` / `1095` 天（已从 `30`/`30`/`30`/`0` 改回） | 一致 |
+| **配置默认值** — 扩展名与安全白名单列表 | `RMT_AUDIOEXT` 38 项、`DOWNLOAD_TMPEXT=[".!qb",".part"]`、`RENAME_FORMAT_S0_NAMES=["Specials","SPs"]`、`SECURITY_IMAGE_SUFFIXES` 7 项、`SECURITY_IMAGE_DOMAINS` 16 个默认域名 | 均已与 V2 逐项对齐（原 Go 版曾缺少音频扩展名、默认域名为空等） | 一致 |
+| **数量上限** — 用户密码长度下限 | `6–50` 位（至少含字母/数字/特殊字符两种） | `6–50` 位（已从 `8–50` 改回，文案同步对齐） | 一致 |
+| **数量上限** — 列表分页默认条数 | 历史 `30`、消息 `20`、分享/热门订阅 `30`、元数据搜索每页 `20` | 历史 `30`、消息 `20`、分享/热门订阅 `30`、元数据搜索 `20` | 一致 |
+| **数量上限** — 请求体 / 响应体 / 头像 / 图片代理大小 | FastAPI / httpx 无固定上限；头像无大小限制 | 全局请求体 `4 MiB`（`MOVIEPILOT_MAX_REQUEST_BODY` 可调）、外部响应体 `8 MiB`、图片代理 `10 MiB`、头像 `2 MiB` | 否（Go 防 OOM 上限，请求/响应体可配） |
+| **数量上限** — 实时日志缓冲 | 从磁盘尾部 `100 KiB` 取最后 `max(length, 50)` 行 | 内存环形缓冲保留最近 `2000` 行 | 否（内存缓冲 vs 磁盘尾读） |
+| **定时任务** — 核心同步与刷新周期 | `mediaserver_sync` `6h`（+10m）、`new_subscribe_search` `5m`、`subscribe_tmdb` `6h`、`subscribe_search` `24h`（默认关）、`subscribe_follow` `1h`、`sitedata_refresh` `6h`、`random_wallpager` `30m` | 全部执行周期一致；`cookiecloud`（+5m）、`random_wallpager`（+1s）、`recommend_refresh`（+5s）、`subscribe_calendar_cache`（+2m）首次触发延迟已全部改回原版 | 一致 |
+| **定时任务** — 订阅刷新 / 整理扫描 / 数据清理 | 订阅 `spider` 模式每日 32 次随机 cron、`rss` 模式 `30m`；整理 `5m`；数据清理每日 `03:30` | 订阅默认按 `30m`（最低 `5m`）周期轮询；下载对账与整理扫描由 River 每 `1m` 驱动（另含静默 outbox 补偿扫描，不暴露在 `/dashboard/schedule`）；数据清理按启动起每 `24h` | 否（River 周期调度架构差异） |
+
 ## 快速开始
 
 ### Docker Compose 部署（推荐）
@@ -199,7 +229,6 @@ go run ./cmd/moviepilot-go
 | `MOVIEPILOT_TVDB_API_KEY` / `MOVIEPILOT_TVDB_API_PIN` / `MOVIEPILOT_FANART_API_KEY` / `MOVIEPILOT_FANART_LANG` | 可选，TheTVDB v4 与 Fanart.tv v3 刮削/艺术图补全（默认语言 `zh,en`） |
 | `MOVIEPILOT_STORAGE_SMB_*` / `MOVIEPILOT_STORAGE_ALIPAN_*` / `MOVIEPILOT_STORAGE_U115_*` | 可选，SMB / 阿里云盘 / 115 网盘配置（也支持在 Web 端 `设定 → 存储` 在线配置或扫码登录并加密落库） |
 | `MOVIEPILOT_OPENSUBTITLES_API_KEY` / `MOVIEPILOT_ASSRT_TOKEN` / `MOVIEPILOT_SUBTITLE_LANGS` | 可选，字幕搜索与下载源配置（默认语言 `zh-cn,zh-tw,en`） |
-| `MOVIEPILOT_LOGIN_MAX_FAILURES` / `MOVIEPILOT_LOGIN_LOCK_*` | 登录防爆破锁定阈值与退避上限 |
 | `MOVIEPILOT_BACKUP_TEMP_DIR` | 备份临时目录，默认系统临时目录 |
 | `MOVIEPILOT_TIMEZONE` | 时间字符串时区，默认 `Asia/Shanghai` |
 
@@ -231,18 +260,18 @@ moviepilot-go migrate-v2 --db /path/to/moviepilot.db             # 写库前自�
 
 ## 登录与安全
 
-- `POST /api/v1/login/access-token` 内置防爆破保护：同用户名连续失败 5 次触发指数退避锁定（1 分钟起，上限 15 分钟），同来源 IP 10 分钟内失败 20 次同样锁定，成功登录清零；被锁返回 `429` 与 `Retry-After`。
-- `X-Forwarded-For` 仅在直连对端为回环/内网地址时采信。
+- 登录鉴权（`POST /api/v1/login/access-token`）与 V2 原版保持一致，不设失败锁定或 429 限流（登录防爆破统一延期至第二阶段与前端协同落地）。
 - 支持 TOTP MFA 两步验证与 Passkey / WebAuthn 无密码登录。
 
 ## 第二阶段待办
 
-第一阶段以与原版 MoviePilot V2 `v2.15.6`（及官方前端 `v2.15.6`）行为完全一致为原则，以下 4 项安全加固统一延期至第二阶段与前端改动协同落地：
+第一阶段以与原版 MoviePilot V2 `v2.15.6`（及官方前端 `v2.15.6`）行为完全一致为原则，以下 5 项安全加固统一延期至第二阶段与前端改动协同落地：
 
 1. **站点只读接口凭据脱敏**：当前站点列表/详情接口（`GET /api/v1/site/`、`GET /api/v1/site/{siteid}` 等）按 V2 原版明文返回 `cookie`、`apikey`、`token`，以兼容原版前端的站点备份导出与站点编辑表单（存储层 `sites.secrets` 仍维持加密落库，保存时 `null` 保留原值）。第二阶段连同前端改造为默认脱敏显示、按需显式查看或加密导出。
 2. **`GET /api/v1/mfa/status/{username}` 鉴权收敛**：当前按 V2 原版保持公开免登录访问。第二阶段结合登录流程改造，收敛为仅允许本人或超级管理员查询（或由登录步骤内部协商），避免未认证的用户名与 MFA 状态枚举。
 3. **本地存储根目录沙箱与根目录删除防护**：当前按 V2 `LocalStorage` 行为不限制 `../` 越出根目录及 `.` 根目录删除。第二阶段在明确可配置根目录白名单与前端交互提示后，统一重新启用路径沙箱校验并禁止删除根目录。
 4. **图片代理拦截响应状态码显式化**：当前保留与 V2 一致的域名白名单、私网/SSRF 与图片内容校验，拦截或失败时按 V2 返回 HTTP `200` + `null`（合法图片与 V2 一致返回 `X-Content-Type-Options: nosniff`）。第二阶段连同前端图片占位/错误处理改为返回显式 HTTP `4xx`/`502` 错误语义。
+5. **登录失败锁定（防爆破）**：原版 V2 `v2.15.6` 无登录/两步验证失败计数与锁定，原版前端 `v2.15.6` 亦未处理 HTTP `429` / `Retry-After` 锁定提示。第一阶段已移除登录防爆破与 `X-Forwarded-For` 内网可信源判断；第二阶段连同前端倒计时锁定提示与反向代理信任配置一起重新落地。
 
 ## 版本注入
 

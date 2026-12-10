@@ -185,15 +185,15 @@ func (s *schedulerRuntime) executeSubscribeFollow(ctx context.Context, manual bo
 func (s *schedulerRuntime) executeDataCleanup(ctx context.Context, manual bool) error {
 	const taskID = "data_cleanup"
 	s.beginCustomTask(taskID, 20, "正在按保留策略清理过期历史数据表...")
-	msgDays := 30
-	dlDays := 30
-	siteDays := 30
-	transferDays := 0
+	msgDays := 90
+	dlDays := 180
+	siteDays := 180
+	transferDays := 1095
 	if s.envSettings != nil {
-		msgDays = s.envSettings.GetInt("DATA_CLEANUP_MESSAGE_DAYS", 30)
-		dlDays = s.envSettings.GetInt("DATA_CLEANUP_DOWNLOAD_HISTORY_DAYS", 30)
-		siteDays = s.envSettings.GetInt("DATA_CLEANUP_SITE_USERDATA_DAYS", 30)
-		transferDays = s.envSettings.GetInt("DATA_CLEANUP_TRANSFER_HISTORY_DAYS", 0)
+		msgDays = s.envSettings.GetInt("DATA_CLEANUP_MESSAGE_DAYS", 90)
+		dlDays = s.envSettings.GetInt("DATA_CLEANUP_DOWNLOAD_HISTORY_DAYS", 180)
+		siteDays = s.envSettings.GetInt("DATA_CLEANUP_SITE_USERDATA_DAYS", 180)
+		transferDays = s.envSettings.GetInt("DATA_CLEANUP_TRANSFER_HISTORY_DAYS", 1095)
 	}
 	var deleted int64
 	var runErr error

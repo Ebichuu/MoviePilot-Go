@@ -152,7 +152,8 @@ func (s *schedulerRuntime) Start(ctx context.Context) {
 	s.syncSiteDataRefreshInterval()
 	s.armPeriodicNextRun("random_wallpager", defaultWallpaperScheduleInterval, now)
 	if ccInterval := s.cookieCloudInterval(); ccInterval > 0 {
-		s.armPeriodicNextRun("cookiecloud", ccInterval, now)
+		// 对齐 V2 scheduler.py:533：CookieCloud 首次同步在启动后 5 分钟触发，后续按 COOKIECLOUD_INTERVAL 周期执行。
+		s.armPeriodicNextRun("cookiecloud", 5*time.Minute, now)
 	}
 	if subInterval := s.subscribeSearchInterval(); subInterval > 0 {
 		s.armPeriodicNextRun("subscribe_search", subInterval, now)
@@ -160,18 +161,19 @@ func (s *schedulerRuntime) Start(ctx context.Context) {
 	s.armPeriodicNextRun("new_subscribe_search", defaultNewSubscribeSearchInterval, now)
 	s.armPeriodicNextRun("subscribe_tmdb", defaultSubscribeTMDBInterval, now)
 	s.armPeriodicNextRun("subscribe_follow", defaultSubscribeFollowInterval, now)
-	s.armPeriodicNextRun("subscribe_calendar_cache", defaultSubscribeCalendarCacheInterval, now)
-	s.armPeriodicNextRun("recommend_refresh", defaultRecommendRefreshInterval, now)
+	// 对齐 V2 scheduler.py:724 / 703：订阅日历缓存首次在启动后 2 分钟，推荐缓存首次在启动后 5 秒。
+	s.armPeriodicNextRun("subscribe_calendar_cache", 2*time.Minute, now)
+	s.armPeriodicNextRun("recommend_refresh", 5*time.Second, now)
 	if s.isDataCleanupEnabled() {
 		s.armPeriodicNextRun("data_cleanup", defaultDataCleanupInterval, now)
 	}
 	s.armPeriodicNextRun("plugin:"+pluginengine.PluginAutoSubscribe, defaultAutoSubscribeScheduleInterval, now)
 	s.armPeriodicNextRun("plugin:"+pluginengine.PluginSiteStatistic, s.siteDataRefreshInterval(), now)
 
-	// 启动后延迟 3 秒预热一次登录壁纸缓存，不阻塞主启动路径。
+	// 对齐 V2 scheduler.py:649：启动后延迟 1 秒预热一次登录壁纸缓存，不阻塞主启动路径。
 	if s.wallpaperRefresh != nil && s.isWallpaperEnabled() {
 		go func() {
-			timer := time.NewTimer(3 * time.Second)
+			timer := time.NewTimer(1 * time.Second)
 			defer timer.Stop()
 			select {
 			case <-ctx.Done():

@@ -22,7 +22,7 @@ const (
 	defaultPostgresMaxConns    = 16
 	defaultRedisPoolSize       = 16
 	defaultMaxCacheValue       = 4 << 20
-	defaultAccessTokenLifetime = 24 * time.Hour
+	defaultAccessTokenLifetime = 8 * 24 * time.Hour
 	defaultBootstrapUsername   = "admin"
 	defaultBootstrapPassword   = "moviepilot-dev"
 	defaultFrontendDir         = "web/dist"
@@ -36,8 +36,8 @@ const (
 	defaultOrganizeWorkers     = 4
 	defaultScrapeWorkers       = 4
 	defaultMetadataWorkers     = 12
-	defaultMetadataTimeout     = 10 * time.Second
-	defaultMetadataCacheTTL    = 12 * time.Hour
+	defaultMetadataTimeout     = 15 * time.Second
+	defaultMetadataCacheTTL    = 24 * time.Hour
 	defaultMetadataMinInterval = 100 * time.Millisecond
 	defaultMetadataMaxBackoff  = 30 * time.Second
 	defaultMetadataMaxResults  = 20
@@ -57,11 +57,6 @@ const (
 	defaultStorageAlistRoot    = "/"
 	defaultStorageSMBPort      = 445
 	defaultSubtitleLanguages   = "zh-cn,zh-tw,en"
-	defaultLoginMaxFailures    = 5
-	defaultLoginIPMaxFailures  = 20
-	defaultLoginIPWindow       = 10 * time.Minute
-	defaultLoginLockBase       = time.Minute
-	defaultLoginLockMax        = 15 * time.Minute
 )
 
 // Config 保存 MoviePilot Go 的进程级运行时配置。
@@ -176,12 +171,6 @@ type Config struct {
 	VAPIDPublicKey   string
 	VAPIDSubject     string
 	WebPushUsernames []string
-
-	LoginMaxFailures   int
-	LoginIPMaxFailures int
-	LoginIPWindow      time.Duration
-	LoginLockBase      time.Duration
-	LoginLockMax       time.Duration
 }
 
 // Load 按「进程环境变量 > CONFIG_DIR/app.env > 内置默认值」顺序加载并校验配置。
@@ -279,7 +268,7 @@ func Load() (Config, error) {
 		FanartLanguages: parseCSV(defaultString(lookup("MOVIEPILOT_FANART_LANG", "FANART_LANG"), defaultFanartLanguages)),
 
 		SubscribeRSSInterval: defaultSubscribeRSS,
-		SiteMessage:          parseBoolDefault(lookup("SITE_MESSAGE", "MOVIEPILOT_SITE_MESSAGE"), false),
+		SiteMessage:          parseBoolDefault(lookup("SITE_MESSAGE", "MOVIEPILOT_SITE_MESSAGE"), true),
 		MovieRenameFormat:    lookup("MOVIE_RENAME_FORMAT", "MOVIEPILOT_MOVIE_RENAME_FORMAT"),
 		TVRenameFormat:       lookup("TV_RENAME_FORMAT", "MOVIEPILOT_TV_RENAME_FORMAT"),
 
@@ -325,12 +314,6 @@ func Load() (Config, error) {
 		VAPIDPublicKey:   lookup("MOVIEPILOT_VAPID_PUBLIC_KEY"),
 		VAPIDSubject:     lookup("MOVIEPILOT_VAPID_SUBJECT"),
 		WebPushUsernames: parseCSV(lookup("MOVIEPILOT_WEBPUSH_USERNAMES")),
-
-		LoginMaxFailures:   defaultLoginMaxFailures,
-		LoginIPMaxFailures: defaultLoginIPMaxFailures,
-		LoginIPWindow:      defaultLoginIPWindow,
-		LoginLockBase:      defaultLoginLockBase,
-		LoginLockMax:       defaultLoginLockMax,
 	}
 
 	tzName := defaultString(lookup("MOVIEPILOT_TIMEZONE", "TZ"), defaultTimezone)
@@ -407,21 +390,6 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("无效 COOKIECLOUD_INTERVAL %q: %w", raw, parseErr)
 		}
 		cfg.CookieCloudInterval = interval
-	}
-	if err := parseIntField(lookup("MOVIEPILOT_LOGIN_MAX_FAILURES"), &cfg.LoginMaxFailures, "MOVIEPILOT_LOGIN_MAX_FAILURES"); err != nil {
-		return Config{}, err
-	}
-	if err := parseIntField(lookup("MOVIEPILOT_LOGIN_IP_MAX_FAILURES"), &cfg.LoginIPMaxFailures, "MOVIEPILOT_LOGIN_IP_MAX_FAILURES"); err != nil {
-		return Config{}, err
-	}
-	if err := parseDurationField(lookup("MOVIEPILOT_LOGIN_IP_WINDOW"), &cfg.LoginIPWindow, "MOVIEPILOT_LOGIN_IP_WINDOW"); err != nil {
-		return Config{}, err
-	}
-	if err := parseDurationField(lookup("MOVIEPILOT_LOGIN_LOCK_BASE"), &cfg.LoginLockBase, "MOVIEPILOT_LOGIN_LOCK_BASE"); err != nil {
-		return Config{}, err
-	}
-	if err := parseDurationField(lookup("MOVIEPILOT_LOGIN_LOCK_MAX"), &cfg.LoginLockMax, "MOVIEPILOT_LOGIN_LOCK_MAX"); err != nil {
-		return Config{}, err
 	}
 
 	if isProd {

@@ -51,9 +51,7 @@ type Dependencies struct {
 	Doctor *doctor.Runner
 	Users  UserLookup
 	Auth   *auth.Service
-	// LoginThrottle 限制连续登录失败（防爆破）。nil 表示不限制（仅用于测试）。
-	LoginThrottle  *loginThrottle
-	Logger         *slog.Logger
+	Logger *slog.Logger
 	Search         *indexer.Coordinator
 	SearchAdapters []indexer.Adapter
 	SearchRegistry *indexer.Registry
@@ -403,19 +401,8 @@ func (d Dependencies) login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	username := strings.TrimSpace(r.FormValue("username"))
-	clientIP := clientIPFromRequest(r)
-	// 先看锁定状态：锁定期间连 bcrypt 都不做，既省 CPU 也让爆破变得不划算。
-	if wait, locked := d.LoginThrottle.blocked(username, clientIP); locked {
-		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
-		writeError(w, http.StatusTooManyRequests, "登录尝试过于频繁，请 "+humanShortDuration(wait)+"后再试")
-		return
-	}
 	user, err := d.Auth.Authenticate(r.Context(), username, r.FormValue("password"))
 	if err != nil {
-		if lockFor, locked := d.LoginThrottle.fail(username, clientIP); locked && d.Logger != nil {
-			d.Logger.Warn("登录失败次数过多，已临时锁定",
-				"username", username, "ip", clientIP, "lock", lockFor.String())
-		}
 		writeError(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
 	}
@@ -447,10 +434,6 @@ func (d Dependencies) login(w http.ResponseWriter, r *http.Request) {
 		}
 		matchedCounter, valid := mfaValidateCodeCounter(mfaRec.Secret, otpPassword, time.Now())
 		if !valid || (mfaRec.LastUsedCounter > 0 && matchedCounter <= mfaRec.LastUsedCounter) {
-			if lockFor, locked := d.LoginThrottle.fail(username, clientIP); locked && d.Logger != nil {
-				d.Logger.Warn("二次验证失败次数过多，已临时锁定",
-					"username", username, "ip", clientIP, "lock", lockFor.String())
-			}
 			writeError(w, http.StatusUnauthorized, "用户名或密码错误")
 			return
 		}
@@ -460,7 +443,6 @@ func (d Dependencies) login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	d.LoginThrottle.reset(username, clientIP)
 	token, err := d.Auth.AccessToken(user)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "生成访问令牌失败")

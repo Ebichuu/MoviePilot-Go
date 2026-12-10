@@ -92,9 +92,9 @@ func (d Dependencies) systemEnv(w http.ResponseWriter, _ *http.Request) {
 		"COOKIECLOUD_INTERVAL":      int64(1440),
 		"SUBSCRIBE_SEARCH":          false,
 		"SUBSCRIBE_SEARCH_INTERVAL": int64(24),
-		"LOCAL_EXISTS_SEARCH":       false,
+		"LOCAL_EXISTS_SEARCH":       true,
 		"SEARCH_MULTIPLE_NAME":      false,
-		"DOWNLOAD_SUBTITLE":         false,
+		"DOWNLOAD_SUBTITLE":         true,
 		"TORRENT_TAG":               "MOVIEPILOT",
 		"SCRAP_SOURCE":              "themoviedb",
 		"SCRAP_FOLLOW_TMDB":         true,
@@ -107,7 +107,24 @@ func (d Dependencies) systemEnv(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 	if _, exists := info["SECURITY_IMAGE_DOMAINS"]; !exists {
-		info["SECURITY_IMAGE_DOMAINS"] = []string{}
+		info["SECURITY_IMAGE_DOMAINS"] = []string{
+			"image.tmdb.org",
+			"images.tmdb.org",
+			"static-mdb.v.geilijiasu.com",
+			"bing.com",
+			"doubanio.com",
+			"lain.bgm.tv",
+			"raw.githubusercontent.com",
+			"github.com",
+			"thetvdb.com",
+			"cctvpic.com",
+			"iqiyipic.com",
+			"hdslb.com",
+			"cmvideo.cn",
+			"ykimg.com",
+			"qpic.cn",
+			"anilist.co",
+		}
 	}
 	if _, exists := info["IMAGE_PROXY_ALLOWED_PRIVATE_RANGES"]; !exists {
 		info["IMAGE_PROXY_ALLOWED_PRIVATE_RANGES"] = []string{}

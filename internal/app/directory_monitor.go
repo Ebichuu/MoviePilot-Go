@@ -80,7 +80,7 @@ func (m *directoryMonitor) SetRuntimeConfig(cfg directoryMonitorRuntimeConfig) {
 		return
 	}
 	if cfg.TransferThreads <= 0 {
-		cfg.TransferThreads = 2
+		cfg.TransferThreads = 1
 	}
 	if strings.TrimSpace(cfg.ScrapSource) == "" {
 		cfg.ScrapSource = "themoviedb"
@@ -92,13 +92,13 @@ func (m *directoryMonitor) SetRuntimeConfig(cfg directoryMonitorRuntimeConfig) {
 
 func (m *directoryMonitor) currentRuntimeConfig() directoryMonitorRuntimeConfig {
 	if m == nil {
-		return directoryMonitorRuntimeConfig{TransferThreads: 2, ScrapSource: "themoviedb", ScrapFollowTMDB: true}
+		return directoryMonitorRuntimeConfig{TransferThreads: 1, ScrapSource: "themoviedb", ScrapFollowTMDB: true, DownloadSubtitle: true}
 	}
 	m.mu.Lock()
 	cfg := m.runtimeCfg
 	m.mu.Unlock()
 	if cfg.TransferThreads <= 0 {
-		cfg.TransferThreads = 2
+		cfg.TransferThreads = 1
 	}
 	if strings.TrimSpace(cfg.ScrapSource) == "" {
 		cfg.ScrapSource = "themoviedb"

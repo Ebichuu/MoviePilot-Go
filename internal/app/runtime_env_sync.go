@@ -42,19 +42,27 @@ func syncAllRuntimeEnvSettings(
 	})
 	media.SetVideoExtensions(mediaExts)
 
+	metaCacheHours := env.GetInt("META_CACHE_EXPIRE", 0)
+	if metaCacheHours <= 0 {
+		if env.GetBool("BIG_MEMORY_MODE", false) {
+			metaCacheHours = 72
+		} else {
+			metaCacheHours = 24
+		}
+	}
 	metadata.SetRuntimeConfig(metadata.RuntimeConfig{
 		AnimeGenreIDs:   env.GetIntSlice("ANIME_GENREIDS", []int{16}),
-		MetaCacheHours:  env.GetInt("META_CACHE_EXPIRE", 24),
+		MetaCacheHours:  metaCacheHours,
 		RecognizeSource: env.GetString("RECOGNIZE_SOURCE", "themoviedb"),
 	})
 
 	indexer.SetFlareSolverrURL(env.GetString("FLARESOLVERR_URL", ""))
-	indexer.SetNoCacheSiteKeys(env.GetString("NO_CACHE_SITE_KEY", ""))
+	indexer.SetNoCacheSiteKeys(env.GetString("NO_CACHE_SITE_KEY", "m-team"))
 
 	scrapSource := env.GetString("SCRAP_SOURCE", "themoviedb")
 	scrapFollowTMDB := env.GetBool("SCRAP_FOLLOW_TMDB", true)
 	tmdbOriginalImg := env.GetBool("TMDB_SCRAP_ORIGINAL_IMAGE", false)
-	fanartEnable := env.GetBool("FANART_ENABLE", false)
+	fanartEnable := env.GetBool("FANART_ENABLE", true)
 	fanartLang := env.GetString("FANART_LANG", "zh,en")
 
 	scraper.SetRuntimeConfig(scraper.RuntimeConfig{
@@ -66,14 +74,14 @@ func syncAllRuntimeEnvSettings(
 	})
 
 	subscriptionflow.SetRuntimeConfig(subscriptionflow.RuntimeConfig{
-		LocalExistsSearch:  env.GetBool("LOCAL_EXISTS_SEARCH", false),
+		LocalExistsSearch:  env.GetBool("LOCAL_EXISTS_SEARCH", true),
 		SearchMultipleName: env.GetBool("SEARCH_MULTIPLE_NAME", false),
-		MaxSearchNameLimit: env.GetInt("MAX_SEARCH_NAME_LIMIT", 5),
+		MaxSearchNameLimit: env.GetInt("MAX_SEARCH_NAME_LIMIT", 3),
 	})
 
-	transferThreads := env.GetInt("TRANSFER_THREADS", 2)
+	transferThreads := env.GetInt("TRANSFER_THREADS", 1)
 	if transferThreads <= 0 {
-		transferThreads = 2
+		transferThreads = 1
 	}
 	if dirMonitor != nil {
 		dirMonitor.SetRuntimeConfig(directoryMonitorRuntimeConfig{
@@ -81,7 +89,7 @@ func syncAllRuntimeEnvSettings(
 			TransferThreads:  transferThreads,
 			ScrapSource:      scrapSource,
 			ScrapFollowTMDB:  scrapFollowTMDB,
-			DownloadSubtitle: env.GetBool("DOWNLOAD_SUBTITLE", false),
+			DownloadSubtitle: env.GetBool("DOWNLOAD_SUBTITLE", true),
 		})
 	}
 	if setter, ok := cookieCloud.(interface {

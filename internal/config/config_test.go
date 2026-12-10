@@ -164,8 +164,8 @@ func TestEnvironmentSettingsPreservesTypesAcrossReload(t *testing.T) {
 	if ccLocal, ok := initSnap["COOKIECLOUD_ENABLE_LOCAL"].(bool); !ok || ccLocal {
 		t.Fatalf("COOKIECLOUD_ENABLE_LOCAL = %#v (%T), want bool false", initSnap["COOKIECLOUD_ENABLE_LOCAL"], initSnap["COOKIECLOUD_ENABLE_LOCAL"])
 	}
-	if domains, ok := initSnap["SECURITY_IMAGE_DOMAINS"].([]string); !ok || len(domains) != 0 {
-		t.Fatalf("SECURITY_IMAGE_DOMAINS = %#v (%T), want empty []string", initSnap["SECURITY_IMAGE_DOMAINS"], initSnap["SECURITY_IMAGE_DOMAINS"])
+	if domains, ok := initSnap["SECURITY_IMAGE_DOMAINS"].([]string); !ok || len(domains) != 16 {
+		t.Fatalf("SECURITY_IMAGE_DOMAINS = %#v (%T), want 16 V2 default domains", initSnap["SECURITY_IMAGE_DOMAINS"], initSnap["SECURITY_IMAGE_DOMAINS"])
 	}
 
 	results, err := settings.Update(context.Background(), map[string]any{

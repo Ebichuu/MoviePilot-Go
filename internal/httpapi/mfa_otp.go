@@ -9,10 +9,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -93,12 +91,6 @@ func (d Dependencies) mfaOTPVerify(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	clientIP := clientIPFromRequest(r)
-	if wait, locked := d.LoginThrottle.blocked(caller.Username, clientIP); locked {
-		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
-		writeError(w, http.StatusTooManyRequests, "尝试过于频繁，请稍后再试")
-		return
-	}
 	record, found, err := d.getMFARecord(r, caller.Username)
 	if err != nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "读取 MFA 状态失败"})
@@ -119,18 +111,15 @@ func (d Dependencies) mfaOTPVerify(w http.ResponseWriter, r *http.Request) {
 	if in.URI != "" {
 		uriSecret := extractOTPSecretFromURI(in.URI)
 		if uriSecret == "" || !strings.EqualFold(uriSecret, candidateSecret) {
-			d.LoginThrottle.fail(caller.Username, clientIP)
 			writeJSON(w, http.StatusOK, Response{Success: false, Message: "MFA 绑定密钥不匹配，请重新生成"})
 			return
 		}
 	}
 	matchedCounter, valid := mfaValidateCodeCounter(candidateSecret, in.Code, time.Now())
 	if !valid || (record.LastUsedCounter > 0 && matchedCounter <= record.LastUsedCounter) {
-		d.LoginThrottle.fail(caller.Username, clientIP)
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "验证码错误"})
 		return
 	}
-	d.LoginThrottle.reset(caller.Username, clientIP)
 	record = mfaRecord{
 		Secret:          candidateSecret,
 		Enabled:         true,
@@ -150,12 +139,6 @@ func (d Dependencies) mfaOTPDisable(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	clientIP := clientIPFromRequest(r)
-	if wait, locked := d.LoginThrottle.blocked(caller.Username, clientIP); locked {
-		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
-		writeError(w, http.StatusTooManyRequests, "尝试过于频繁，请稍后再试")
-		return
-	}
 	record, found, err := d.getMFARecord(r, caller.Username)
 	if err != nil || !found || !record.Enabled || strings.TrimSpace(record.Secret) == "" {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "未启用 MFA"})
@@ -168,14 +151,12 @@ func (d Dependencies) mfaOTPDisable(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, authErr := d.Auth.Authenticate(r.Context(), caller.Username, in.Password); authErr != nil {
-			d.LoginThrottle.fail(caller.Username, clientIP)
 			writeJSON(w, http.StatusOK, Response{Success: false, Message: "密码错误"})
 			return
 		}
 	case in.Code != "":
 		matchedCounter, valid := mfaValidateCodeCounter(record.Secret, in.Code, time.Now())
 		if !valid || (record.LastUsedCounter > 0 && matchedCounter <= record.LastUsedCounter) {
-			d.LoginThrottle.fail(caller.Username, clientIP)
 			writeJSON(w, http.StatusOK, Response{Success: false, Message: "验证码错误"})
 			return
 		}
@@ -183,7 +164,6 @@ func (d Dependencies) mfaOTPDisable(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "密码错误"})
 		return
 	}
-	d.LoginThrottle.reset(caller.Username, clientIP)
 	if err := d.setMFARecord(r, caller.Username, mfaRecord{}); err != nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "保存 MFA 状态失败"})
 		return

@@ -19,8 +19,8 @@ import (
 
 const (
 	imageProxyMaxBytes   = 10 << 20
-	imageProxyTimeout    = 15 * time.Second
-	imageProxyMaxAgeSpan = 24 * time.Hour
+	imageProxyTimeout    = 20 * time.Second
+	imageProxyMaxAgeSpan = 7 * 24 * time.Hour
 
 	// imageProxyUserAgent 对齐 V2 的 `settings.NORMAL_USER_AGENT`：图床认浏览器 UA，
 	// 自定义标识（原来的 MoviePilot-Go-ImageProxy/1.0）会被豆瓣直接回 418。
@@ -239,7 +239,7 @@ func isDomesticDirectImageHost(host string) bool {
 
 func writeImageResponse(w http.ResponseWriter, content []byte, etag string) {
 	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", "public, max-age=604800")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if w.Header().Get("Content-Type") == "" {
 		w.Header().Set("Content-Type", http.DetectContentType(content))

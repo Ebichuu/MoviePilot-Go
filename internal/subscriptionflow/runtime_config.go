@@ -19,16 +19,16 @@ type RuntimeConfig struct {
 var (
 	subFlowRuntimeMu sync.RWMutex
 	subFlowRuntime   = RuntimeConfig{
-		LocalExistsSearch:  false,
+		LocalExistsSearch:  true,
 		SearchMultipleName: false,
-		MaxSearchNameLimit: 5,
+		MaxSearchNameLimit: 3,
 	}
 )
 
 // SetRuntimeConfig 热更新订阅搜索运行期开关。
 func SetRuntimeConfig(cfg RuntimeConfig) {
 	if cfg.MaxSearchNameLimit <= 0 {
-		cfg.MaxSearchNameLimit = 5
+		cfg.MaxSearchNameLimit = 3
 	}
 	subFlowRuntimeMu.Lock()
 	subFlowRuntime = cfg

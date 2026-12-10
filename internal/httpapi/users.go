@@ -231,15 +231,14 @@ func (d Dependencies) uploadUserAvatar(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, Response{Success: true, Data: map[string]any{"filename": name}})
 }
 
-// userPasswordRule 复刻 V2 的提示文案：密码需包含字母、数字、特殊字符中的至少两种。
-const userPasswordRule = "密码需包含字母、数字、特殊字符中的至少两种，长度 8-50"
+// userPasswordRule 复刻 V2 user.py 的提示文案。
+const userPasswordRule = "密码需要同时包含字母、数字、特殊字符中的至少两项，且长度大于6位"
 
 // validUserPassword 复刻 V2 正则
-// `^(?![a-zA-Z]+$)(?!\d+$)(?![^\da-zA-Z\s]+$).{6,50}$`：长度 6-50、不能只由单一类别
-// 组成。下限取 8，与本地 auth.HashPassword 的 bcrypt 长度下限保持一致。
+// `^(?![a-zA-Z]+$)(?!\d+$)(?![^\da-zA-Z\s]+$).{6,50}$`：长度 6-50、不能只由单一类别组成。
 func validUserPassword(password string) bool {
 	runes := []rune(password)
-	if len(runes) < 8 || len(runes) > 50 {
+	if len(runes) < 6 || len(runes) > 50 {
 		return false
 	}
 	var hasLetter, hasDigit, hasSpecial bool

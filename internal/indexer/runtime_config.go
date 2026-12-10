@@ -22,7 +22,7 @@ const (
 var (
 	indexerRuntimeMu sync.RWMutex
 	flareSolverrURL  string
-	noCacheSiteKeys  = map[string]struct{}{}
+	noCacheSiteKeys  = map[string]struct{}{"m-team": {}}
 )
 
 // SetFlareSolverrURL 热更新 Cloudflare 绕过服务地址（FLARESOLVERR_URL）。

@@ -81,7 +81,7 @@ func TestImageProxyServesCacheAndHonoursETag(t *testing.T) {
 	if !bytes.Equal(recorder.Body.Bytes(), pngFixture) {
 		t.Fatalf("缓存内容 = %v", recorder.Body.Bytes())
 	}
-	if recorder.Header().Get("ETag") != etag || recorder.Header().Get("Cache-Control") != "public, max-age=86400" {
+	if recorder.Header().Get("ETag") != etag || recorder.Header().Get("Cache-Control") != "public, max-age=604800" {
 		t.Fatalf("响应头 = %v", recorder.Header())
 	}
 	if !strings.HasPrefix(recorder.Header().Get("Content-Type"), "image/") {

@@ -52,10 +52,10 @@ func NewService(store UserStore, jwtSecret, resourceSecret string, tokenLifetime
 	}
 }
 
-// HashPassword 使用 bcrypt 生成不可逆密码摘要。
+// HashPassword 使用 bcrypt 生成不可逆密码摘要（长度下限 6 对齐 V2 user.py）。
 func HashPassword(password string) (string, error) {
-	if len(password) < 8 {
-		return "", errors.New("密码至少需要 8 个字符")
+	if len(password) < 6 {
+		return "", errors.New("密码至少需要 6 个字符")
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), 12)
 	if err != nil {

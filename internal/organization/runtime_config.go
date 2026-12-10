@@ -42,7 +42,7 @@ func defaultRuntimeConfig() RuntimeConfig {
 			".tta", ".vqf", ".wav", ".wma", ".aifc", ".aiff", ".alac", ".adif",
 			".adts", ".flac", ".midi", ".opus", ".sfalc",
 		},
-		S0Names:    []string{"Specials", "SP"},
+		S0Names:    []string{"Specials", "SPs"},
 		DefaultSub: "zh-cn",
 	}
 }
