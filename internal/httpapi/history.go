@@ -36,6 +36,11 @@ type TransferHistoryStore interface {
 	DeleteFailedTransferHistory(context.Context, int64) (bool, error)
 }
 
+// DownloadFileDeleteStore 是可选能力：删除整理源文件时同步清理关联下载文件记录（对齐 V2 DownloadFiles.delete_by_fullpath）。
+type DownloadFileDeleteStore interface {
+	DeleteDownloadFileByPath(ctx context.Context, fullPath string) error
+}
+
 type persistedTransferHistoryHidden struct {
 	ClearedBefore time.Time       `json:"cleared_before,omitempty"`
 	HiddenIDs     map[int]bool    `json:"hidden_ids,omitempty"`
@@ -613,7 +618,65 @@ func (d Dependencies) deleteTransferHistory(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// 1. 失败记录或无成功快照的手动记录：优先尝试物理清理 organization_files 行
+	// 0. 按 V2 契约先查库确认记录存在，并补齐源路径/目标路径/下载 Hash（允许前端仅传 {"id": N}）。
+	effectiveSrc := strings.TrimSpace(payloadSrc)
+	effectiveDest := strings.TrimSpace(payloadDest)
+	downloadHash := ""
+	if repo != nil && payloadID > 0 {
+		entry, found := d.findVisibleTransferHistoryByID(r.Context(), repo, payloadID)
+		if !found {
+			writeJSON(w, http.StatusOK, Response{
+				Success: false, Message: "记录不存在",
+			})
+			return
+		}
+		if effectiveSrc == "" {
+			effectiveSrc = strings.TrimSpace(entry.SourcePath)
+		}
+		if effectiveDest == "" {
+			effectiveDest = strings.TrimSpace(entry.TargetPath)
+		}
+		downloadHash = strings.TrimSpace(entry.DownloadHash)
+		if compositeKey == "" {
+			compositeKey = transferHistoryCompositeKey(effectiveSrc, effectiveDest, payloadDate)
+		}
+		if pathOnlyKey == "" {
+			pathOnlyKey = transferHistoryCompositeKey(effectiveSrc, effectiveDest, "")
+		}
+	}
+
+	// 1. 可选按前端勾选清理目标媒体库文件与源文件（对齐 V2 app/api/endpoints/history.py:235-255）。
+	if isTruthyQuery(r, "deletedest") && effectiveDest != "" {
+		_ = d.tryDeleteTransferHistoryFile(r.Context(), effectiveDest)
+	}
+	if isTruthyQuery(r, "deletesrc") && effectiveSrc != "" {
+		if !d.tryDeleteTransferHistoryFile(r.Context(), effectiveSrc) {
+			writeJSON(w, http.StatusOK, Response{
+				Success: false, Message: effectiveSrc + " 删除失败",
+			})
+			return
+		}
+		// 同步清理关联下载文件记录
+		_, cleanSrc := splitTransferStorageAndPath(effectiveSrc)
+		if cleanSrc == "" {
+			cleanSrc = effectiveSrc
+		}
+		posixSrc := strings.ReplaceAll(cleanSrc, `\`, "/")
+		if dfStore, ok := repo.(DownloadFileDeleteStore); ok && dfStore != nil {
+			_ = dfStore.DeleteDownloadFileByPath(r.Context(), posixSrc)
+		} else if d.Store != nil {
+			_ = d.Store.DeleteDownloadFileByPath(r.Context(), posixSrc)
+		}
+		if d.PublishEvent != nil {
+			claims, _ := claimsFromContext(r.Context())
+			d.PublishEvent("downloadfile.deleted", claims.Username, map[string]any{
+				"src":  effectiveSrc,
+				"hash": downloadHash,
+			})
+		}
+	}
+
+	// 2. 失败记录或无成功快照的手动记录：优先尝试物理清理 organization_files 行
 	physicallyDeleted := false
 	if repo != nil && payloadID > 0 && payloadID < snapshotHistoryIDBase {
 		deleted, delErr := repo.DeleteFailedTransferHistory(r.Context(), payloadID)
@@ -622,18 +685,6 @@ func (d Dependencies) deleteTransferHistory(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		physicallyDeleted = deleted
-	}
-
-	// 2. 可选按前端勾选清理源文件 / 目标媒体库文件
-	if isTruthyQuery(r, "deletesrc") && strings.TrimSpace(payloadSrc) != "" {
-		d.tryDeleteTransferHistoryFile(r.Context(), payloadSrc)
-		if d.PublishEvent != nil {
-			claims, _ := claimsFromContext(r.Context())
-			d.PublishEvent("downloadfile.deleted", claims.Username, map[string]any{"src": payloadSrc})
-		}
-	}
-	if isTruthyQuery(r, "deletedest") && strings.TrimSpace(payloadDest) != "" {
-		d.tryDeleteTransferHistoryFile(r.Context(), payloadDest)
 	}
 
 	// 3. 写入软隐藏状态（成功快照底层不删库，防止保种文件被重复整理，但前端历史视图永久隐藏）
@@ -664,7 +715,7 @@ func (d Dependencies) deleteTransferHistory(w http.ResponseWriter, r *http.Reque
 		}
 		if d.PublishEvent != nil {
 			claims, _ := claimsFromContext(r.Context())
-			d.PublishEvent("history.deleted", claims.Username, map[string]any{"id": payloadID, "src": payloadSrc, "dest": payloadDest})
+			d.PublishEvent("history.deleted", claims.Username, map[string]any{"id": payloadID, "src": effectiveSrc, "dest": effectiveDest})
 		}
 		writeSuccess(w, map[string]any{"deleted": payloadID})
 		return
@@ -673,7 +724,7 @@ func (d Dependencies) deleteTransferHistory(w http.ResponseWriter, r *http.Reque
 	if physicallyDeleted {
 		if d.PublishEvent != nil {
 			claims, _ := claimsFromContext(r.Context())
-			d.PublishEvent("history.deleted", claims.Username, map[string]any{"id": payloadID, "src": payloadSrc, "dest": payloadDest})
+			d.PublishEvent("history.deleted", claims.Username, map[string]any{"id": payloadID, "src": effectiveSrc, "dest": effectiveDest})
 		}
 		writeSuccess(w, map[string]any{"deleted": payloadID})
 		return
@@ -683,32 +734,93 @@ func (d Dependencies) deleteTransferHistory(w http.ResponseWriter, r *http.Reque
 	})
 }
 
-func (d Dependencies) tryDeleteTransferHistoryFile(ctx context.Context, rawPath string) {
+func (d Dependencies) findVisibleTransferHistoryByID(ctx context.Context, repo TransferHistoryStore, targetID int64) (database.TransferHistoryEntry, bool) {
+	if repo == nil || targetID <= 0 {
+		return database.TransferHistoryEntry{}, false
+	}
+	entries, err := repo.ListTransferHistoryFiltered(ctx, database.TransferHistoryFilter{Limit: 500})
+	if err != nil {
+		return database.TransferHistoryEntry{}, false
+	}
+	hidden := d.loadTransferHistoryHidden(ctx)
+	for idx, entry := range entries {
+		id := transferHistoryStableID(entry, idx+1)
+		item := newTransferHistoryItemInLocation(entry, id, d.Config.Location)
+		if isTransferEntryHidden(entry, item, hidden) {
+			continue
+		}
+		if (entry.FileID > 0 && entry.FileID == targetID) || int64(id) == targetID {
+			return entry, true
+		}
+	}
+	return database.TransferHistoryEntry{}, false
+}
+
+// transferHistoryPathPartsCount 对应 Python `len(Path(p).parts)`：根目录或一级路径（<=2）拒绝删除。
+func transferHistoryPathPartsCount(raw string) int {
+	slashed := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
+	if slashed == "" {
+		return 0
+	}
+	parts := 0
+	if strings.HasPrefix(slashed, "/") {
+		parts++
+		slashed = strings.TrimLeft(slashed, "/")
+	} else if len(slashed) >= 2 && slashed[1] == ':' {
+		// Windows 盘符根（如 C:/foo -> 盘符算 1 段）
+		parts++
+		slashed = strings.TrimLeft(slashed[2:], "/")
+	}
+	for _, seg := range strings.Split(slashed, "/") {
+		if seg != "" && seg != "." {
+			parts++
+		}
+	}
+	return parts
+}
+
+func (d Dependencies) tryDeleteTransferHistoryFile(ctx context.Context, rawPath string) bool {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" {
-		return
+		return false
 	}
 	if idx := strings.Index(trimmed, ":"); idx >= 2 && isSubtitleStorageScheme(trimmed[:idx]) {
 		stName := strings.ToLower(strings.TrimSpace(trimmed[:idx]))
 		remotePath := strings.TrimSpace(trimmed[idx+1:])
-		if stName != "local" && d.Storage != nil && remotePath != "" && remotePath != "/" {
-			_, _ = d.Storage.Delete(ctx, stName, remotePath)
-			return
+		if stName != "local" {
+			if d.Storage == nil || remotePath == "" || transferHistoryPathPartsCount(remotePath) <= 2 {
+				return false
+			}
+			ok, err := d.Storage.Delete(ctx, stName, remotePath)
+			return err == nil && ok
 		}
 		trimmed = remotePath
 	}
-	cleaned := filepath.Clean(d.resolveLocalStoragePath(trimmed))
-	if cleaned == "." || cleaned == "/" || cleaned == `\` {
-		return
+	// 对齐 V2 StorageChain.delete_media_file：根目录或一级路径（len(parts) <= 2）不允许删除。
+	if transferHistoryPathPartsCount(trimmed) <= 2 {
+		return false
 	}
-	for _, seg := range strings.Split(filepath.ToSlash(trimmed), "/") {
+	for _, seg := range strings.Split(strings.ReplaceAll(trimmed, `\`, "/"), "/") {
 		if seg == ".." {
-			return
+			return false
 		}
 	}
-	if info, err := os.Stat(cleaned); err == nil && !info.IsDir() {
-		_ = os.Remove(cleaned)
+	cleaned := filepath.Clean(d.resolveLocalStoragePath(trimmed))
+	if cleaned == "." || cleaned == "/" || cleaned == `\` {
+		return false
 	}
+	info, err := os.Stat(cleaned)
+	if err != nil {
+		if os.IsNotExist(err) {
+			// 对齐 V2 LocalStorage.delete：目标文件已不存在时视为删除成功。
+			return true
+		}
+		return false
+	}
+	if info.IsDir() {
+		return os.RemoveAll(cleaned) == nil
+	}
+	return os.Remove(cleaned) == nil
 }
 
 func trimHiddenTransferState(state *persistedTransferHistoryHidden) {

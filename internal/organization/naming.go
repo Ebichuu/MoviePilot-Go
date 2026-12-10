@@ -51,6 +51,7 @@ type NamingInput struct {
 	Episodes   []int
 	TMDBID     string
 	IMDBID     string
+	Part       string
 	// ExplicitTemplate 非空时优先使用该模板，不再按 MediaType 自动挑选。
 	ExplicitTemplate string
 }
@@ -154,6 +155,11 @@ func RenderRelativeTarget(input NamingInput, templates NamingTemplates) (string,
 	}
 	team := strings.TrimSpace(parsed.ResourceTeam)
 
+	partVal := strings.TrimSpace(input.Part)
+	if partVal == "" {
+		partVal = strings.TrimSpace(parsed.Part)
+	}
+
 	ctx := map[string]any{
 		"title":          title,
 		"name":           strings.TrimSpace(parsed.Name()),
@@ -179,7 +185,7 @@ func RenderRelativeTarget(input NamingInput, templates NamingTemplates) (string,
 		"resourceTeam":   team,
 		"customization":  strings.TrimSpace(parsed.Customization),
 		"fps":            fpsStr,
-		"part":           strings.TrimSpace(parsed.Part),
+		"part":           partVal,
 		"fileExt":        extWithDot,
 		"ext":            extNoDot,
 		"tmdbid":         strings.TrimSpace(input.TMDBID),

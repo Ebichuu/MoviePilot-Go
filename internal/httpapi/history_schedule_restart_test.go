@@ -461,3 +461,104 @@ func TestSystemSettingGetValueEnvelopeAndEmptyBodyPost(t *testing.T) {
 		t.Fatalf("empty POST resp=%+v err=%v", emptyResp, err)
 	}
 }
+
+type fakeTransferHistoryWithDownloadFiles struct {
+	fakeTransferHistoryRepo
+	deletedPaths []string
+}
+
+func (r *fakeTransferHistoryWithDownloadFiles) DeleteDownloadFileByPath(_ context.Context, fullPath string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.deletedPaths = append(r.deletedPaths, fullPath)
+	return nil
+}
+
+func TestDeleteTransferHistoryV2ParityGuardsAndSideEffects(t *testing.T) {
+	tmpDir := t.TempDir()
+	srcFile := filepath.Join(tmpDir, "dl", "Movie.2021.mkv")
+	destFile := filepath.Join(tmpDir, "lib", "Movie.2021.mkv")
+	if err := os.MkdirAll(filepath.Dir(srcFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(destFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(srcFile, []byte("src"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(destFile, []byte("dst"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := &fakeTransferHistoryWithDownloadFiles{
+		fakeTransferHistoryRepo: fakeTransferHistoryRepo{
+			entries: []database.TransferHistoryEntry{
+				{
+					FileID:       10,
+					TitleYear:    "Movie (2021)",
+					SourcePath:   srcFile,
+					TargetPath:   destFile,
+					Mode:         "copy",
+					DownloadHash: "hash-abc",
+					CreatedAt:    time.Now().UTC(),
+				},
+				{
+					FileID:       11,
+					TitleYear:    "Shallow",
+					SourcePath:   "/shallow.mkv",
+					Mode:         "copy",
+					DownloadHash: "hash-shallow",
+					Failed:       true,
+					CreatedAt:    time.Now().UTC(),
+				},
+			},
+		},
+	}
+	var events []map[string]any
+	deps := Dependencies{
+		TransferHistory: repo,
+		UserConfigs:     &memoryUserConfigStore{values: map[string]any{}},
+		PublishEvent: func(eventType, _ string, payload map[string]any) {
+			if eventType == "downloadfile.deleted" {
+				events = append(events, payload)
+			}
+		},
+	}
+
+	// 1. Missing record returns success=false ("记录不存在")
+	rec := httptest.NewRecorder()
+	deps.deleteTransferHistory(rec, httptest.NewRequest(http.MethodDelete, "/history/transfer", bytes.NewBufferString(`{"id":9999}`)))
+	if got := decodeResponseBody(t, rec.Body.Bytes()); got.Success || got.Message != "记录不存在" {
+		t.Fatalf("missing record = %+v", got)
+	}
+
+	// 2. Shallow root-level source path is rejected on deletesrc=true, leaving record intact
+	rec = httptest.NewRecorder()
+	deps.deleteTransferHistory(rec, httptest.NewRequest(http.MethodDelete, "/history/transfer?deletesrc=true", bytes.NewBufferString(`{"id":11}`)))
+	if got := decodeResponseBody(t, rec.Body.Bytes()); got.Success {
+		t.Fatalf("shallow path should be rejected: %+v", got)
+	}
+	if len(events) != 0 || len(repo.deletedPaths) != 0 {
+		t.Fatalf("shallow rejection should not emit events or delete download_files: events=%v paths=%v", events, repo.deletedPaths)
+	}
+
+	// 3. ID-only body looks up src/dest/hash from store, deletes src only, syncs download_files, and emits downloadfile.deleted with hash
+	rec = httptest.NewRecorder()
+	deps.deleteTransferHistory(rec, httptest.NewRequest(http.MethodDelete, "/history/transfer?deletesrc=true&deletedest=false", bytes.NewBufferString(`{"id":10}`)))
+	if got := decodeResponseBody(t, rec.Body.Bytes()); !got.Success {
+		t.Fatalf("id-only deletesrc failed: %+v", got)
+	}
+	if _, err := os.Stat(srcFile); !os.IsNotExist(err) {
+		t.Fatalf("expected srcFile deleted, stat err=%v", err)
+	}
+	if _, err := os.Stat(destFile); err != nil {
+		t.Fatalf("expected destFile intact, stat err=%v", err)
+	}
+	if len(repo.deletedPaths) != 1 {
+		t.Fatalf("expected DeleteDownloadFileByPath called once, got %v", repo.deletedPaths)
+	}
+	if len(events) != 1 || events[0]["hash"] != "hash-abc" {
+		t.Fatalf("expected downloadfile.deleted event with hash-abc, got %v", events)
+	}
+}

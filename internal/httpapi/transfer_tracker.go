@@ -432,12 +432,13 @@ func (d Dependencies) transferQueueList(w http.ResponseWriter, _ *http.Request) 
 	writeJSON(w, http.StatusOK, d.TransferTracker.List(false))
 }
 
-func (d Dependencies) transferNowList(w http.ResponseWriter, _ *http.Request) {
-	if d.TransferTracker == nil {
-		writeJSON(w, http.StatusOK, []any{})
-		return
+// transferNowList 对应 V2 `GET /api/v1/transfer/now`（app/api/endpoints/transfer.py:613-619）：
+// 立即触发一次下载器文件整理并返回 `Response{Success: true}`。
+func (d Dependencies) transferNowList(w http.ResponseWriter, r *http.Request) {
+	if d.Scheduler != nil {
+		_, _ = d.Scheduler.RunScheduler(r.Context(), "transfer")
 	}
-	writeJSON(w, http.StatusOK, d.TransferTracker.List(true))
+	writeJSON(w, http.StatusOK, Response{Success: true})
 }
 
 func (d Dependencies) removeTransferQueueItem(w http.ResponseWriter, r *http.Request) {

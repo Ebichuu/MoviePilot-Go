@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -67,6 +68,10 @@ func (d Dependencies) storageList(w http.ResponseWriter, r *http.Request) {
 		strings.TrimSpace(r.URL.Query().Get("keyword")),
 	)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeJSON(w, http.StatusOK, []storage.Item{})
+			return
+		}
 		writeStorageFailure(w, err)
 		return
 	}
@@ -163,6 +168,10 @@ func (d Dependencies) storageRename(w http.ResponseWriter, r *http.Request) {
 	recursive := strings.EqualFold(r.URL.Query().Get("recursive"), "true")
 	renamed, err := provider.Rename(r.Context(), input.Storage, input.Path, newName, recursive)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeJSON(w, http.StatusOK, Response{Success: false})
+			return
+		}
 		writeStorageFailure(w, err)
 		return
 	}

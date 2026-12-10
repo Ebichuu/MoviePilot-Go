@@ -15,25 +15,26 @@ import (
 // TransferHistoryEntry 是整理历史（包含成功快照与失败文件记录）的只读投影，
 // 对应 V2 `schemas.TransferHistory` 的展示字段。
 type TransferHistoryEntry struct {
-	FileID      int64
-	BatchID     uuid.UUID
-	GroupKey    string
-	Username    string
-	Manual      bool
-	MediaSource string
-	MediaID     string
-	TitleYear   string
-	MediaType   string
-	Category    string
-	PosterURL   string
-	BackdropURL string
-	FileFacts   []organization.FileFact
-	SourcePath  string
-	TargetPath  string
-	Mode        string
-	Failed      bool
-	ErrMsg      string
-	CreatedAt   time.Time
+	FileID       int64
+	BatchID      uuid.UUID
+	GroupKey     string
+	Username     string
+	Manual       bool
+	MediaSource  string
+	MediaID      string
+	TitleYear    string
+	MediaType    string
+	Category     string
+	PosterURL    string
+	BackdropURL  string
+	FileFacts    []organization.FileFact
+	SourcePath   string
+	TargetPath   string
+	Mode         string
+	DownloadHash string
+	Failed       bool
+	ErrMsg       string
+	CreatedAt    time.Time
 }
 
 // TransferHistoryFilter 控制整理历史的分页、关键词与成功/失败筛选。
@@ -67,6 +68,23 @@ func (s *Store) CountTransferHistory(ctx context.Context, username, title string
 	})
 }
 
+// globTitleToSQLPattern 将 V2 的 glob 通配符（* / ?）或普通关键词转换为 SQL LIKE 模式。
+func globTitleToSQLPattern(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "%%"
+	}
+	if strings.ContainsAny(trimmed, "*?") {
+		escaped := strings.ReplaceAll(trimmed, `\`, `\\`)
+		escaped = strings.ReplaceAll(escaped, `%`, `\%`)
+		escaped = strings.ReplaceAll(escaped, `_`, `\_`)
+		escaped = strings.ReplaceAll(escaped, `*`, `%`)
+		escaped = strings.ReplaceAll(escaped, `?`, `_`)
+		return escaped
+	}
+	return "%" + trimmed + "%"
+}
+
 // ListTransferHistoryFiltered 返回按条件筛选的整理历史（支持成功、失败与全部）。
 func (s *Store) ListTransferHistoryFiltered(ctx context.Context, filter TransferHistoryFilter) ([]TransferHistoryEntry, error) {
 	if s == nil || s.db == nil || s.db.Pool == nil {
@@ -81,7 +99,7 @@ func (s *Store) ListTransferHistoryFiltered(ctx context.Context, filter Transfer
 		offset = 0
 	}
 	username := strings.TrimSpace(filter.Username)
-	pattern := "%" + strings.TrimSpace(filter.Title) + "%"
+	pattern := globTitleToSQLPattern(filter.Title)
 	includeSuccess := filter.Status == nil || *filter.Status
 	includeFailed := filter.Status == nil || !*filter.Status
 
@@ -215,7 +233,7 @@ func (s *Store) CountTransferHistoryFiltered(ctx context.Context, filter Transfe
 		return 0, nil
 	}
 	username := strings.TrimSpace(filter.Username)
-	pattern := "%" + strings.TrimSpace(filter.Title) + "%"
+	pattern := globTitleToSQLPattern(filter.Title)
 	includeSuccess := filter.Status == nil || *filter.Status
 	includeFailed := filter.Status == nil || !*filter.Status
 
@@ -273,6 +291,26 @@ func (s *Store) DeleteFailedTransferHistory(ctx context.Context, fileID int64) (
 		return false, fmt.Errorf("删除失败整理记录: %w", err)
 	}
 	return tag.RowsAffected() > 0, nil
+}
+
+// DeleteDownloadFileByPath 同步删除与整理源文件关联的下载文件记录（对齐 V2 DownloadFiles.delete_by_fullpath）。
+func (s *Store) DeleteDownloadFileByPath(ctx context.Context, fullPath string) error {
+	if s == nil || s.db == nil || s.db.Pool == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(fullPath)
+	if trimmed == "" {
+		return nil
+	}
+	posixPath := strings.ReplaceAll(trimmed, `\`, "/")
+	_, err := s.db.Pool.Exec(ctx, `
+		DELETE FROM download_files
+		WHERE path = $1 OR path = $2`,
+		trimmed, posixPath)
+	if err != nil {
+		return fmt.Errorf("删除下载文件记录: %w", err)
+	}
+	return nil
 }
 
 func normalizeTransferHistoryDays(days int) int {

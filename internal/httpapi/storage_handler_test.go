@@ -227,3 +227,38 @@ func TestStorageUsageHandler(t *testing.T) {
 		t.Fatalf("未接入存储应返回零值对象: %s", body)
 	}
 }
+
+func TestStorageListSingleFileMissingDirAndRenameMissing(t *testing.T) {
+	deps, root := storageTestDeps(t)
+	if err := os.WriteFile(filepath.Join(root, "solo.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Single file -> HTTP 200 [fileitem]
+	rec := httptest.NewRecorder()
+	deps.storageList(rec, storageRequest("POST", `{"storage":"local","path":"/solo.txt"}`, ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list single file status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	items := decodeBody[[]storage.Item](t, rec)
+	if len(items) != 1 || items[0].Name != "solo.txt" || items[0].Type != "file" {
+		t.Fatalf("unexpected single file list: %+v", items)
+	}
+
+	// Missing directory -> HTTP 200 []
+	rec = httptest.NewRecorder()
+	deps.storageList(rec, storageRequest("POST", `{"storage":"local","path":"/missing_dir"}`, ""))
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Fatalf("list missing dir = (%d, %s), want (200, [])", rec.Code, rec.Body.String())
+	}
+
+	// Rename nonexistent file -> HTTP 200 {"success":false}
+	rec = httptest.NewRecorder()
+	deps.storageRename(rec, storageRequest("POST", `{"storage":"local","path":"/ghost.txt"}`, "new_name=b.txt"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rename missing status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if env := decodeBody[Response](t, rec); env.Success {
+		t.Fatalf("rename missing should return success=false, got %+v", env)
+	}
+}

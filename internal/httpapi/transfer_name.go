@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
+	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
+	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	"github.com/moviepilot-go/moviepilot-go/internal/templating"
 )
 
@@ -37,6 +39,50 @@ func (d Dependencies) transferName(w http.ResponseWriter, r *http.Request) {
 	base := path.Base(normalized)
 	template := strings.TrimSpace(query.Get("template"))
 	parseOpts := d.mediaParseOptions(r.Context(), nil)
+	// 对齐 V2 `GET /transfer/name?path=...&filetype=...`：未传自定义 template 时使用 V2 默认电影/剧集重命名模板。
+	if usedPathParam && template == "" {
+		parsed := media.ParsePath(normalized, parseOpts)
+		title := strings.TrimSpace(parsed.Name())
+		year := strings.TrimSpace(parsed.Year)
+		mediaType := ""
+		if parsed.Type != "" && parsed.Type != media.TypeUnknown {
+			mediaType = normalizeV2MediaTypeLabel(string(parsed.Type))
+		}
+		if d.Metadata != nil && title != "" {
+			if searchRes, sErr := d.Metadata.Search(r.Context(), metadata.Query{Keyword: title}); sErr == nil && len(searchRes.Matches) > 0 {
+				best := searchRes.Matches[0].Media
+				if strings.TrimSpace(best.Title) != "" {
+					title = strings.TrimSpace(best.Title)
+				}
+				if best.Year > 0 {
+					year = strconv.Itoa(best.Year)
+				}
+				if strings.TrimSpace(best.Type) != "" {
+					mediaType = normalizeV2MediaTypeLabel(best.Type)
+				}
+			}
+		}
+		rel, rErr := organization.RenderRelativeTarget(organization.NamingInput{
+			SourcePath: normalized,
+			MediaType:  mediaType,
+			Title:      title,
+			Year:       year,
+		}, d.namingTemplates())
+		if rErr == nil && strings.TrimSpace(rel) != "" {
+			named := path.Base(rel)
+			if isDir {
+				parts := strings.Split(strings.Trim(rel, "/"), "/")
+				if len(parts) > 0 && strings.TrimSpace(parts[0]) != "" {
+					named = parts[0]
+				}
+			}
+			writeJSON(w, http.StatusOK, Response{
+				Success: true,
+				Data:    map[string]any{"name": named, "file": base},
+			})
+			return
+		}
+	}
 	if template == "" {
 		template = defaultTransferNameTemplate
 		if usedPathParam && !isDir {

@@ -109,6 +109,16 @@ func (req v2ManualTransferRequest) isV2DialogRequest() bool {
 type v2ManualHistoryRequest struct {
 	FileItem  *v2ManualFileItem  `json:"fileitem"`
 	FileItems []v2ManualFileItem `json:"fileitems"`
+	LogID     dtFlexInt64        `json:"logid"`
+	LogIDs    []dtFlexInt64      `json:"logids"`
+}
+
+type v2ManualTargetPathRequest struct {
+	FileItem      *v2ManualFileItem  `json:"fileitem"`
+	FileItems     []v2ManualFileItem `json:"fileitems"`
+	LogID         dtFlexInt64        `json:"logid"`
+	LogIDs        []dtFlexInt64      `json:"logids"`
+	TargetStorage dtFlexString       `json:"target_storage"`
 }
 
 type v2PreviewItem struct {
@@ -144,8 +154,195 @@ type plannedManualItem struct {
 	planErr            string
 }
 
+func (d Dependencies) resolveV2ManualSourceFileItems(
+	ctx context.Context,
+	fileItem *v2ManualFileItem,
+	fileItems []v2ManualFileItem,
+	logID dtFlexInt64,
+	logIDs []dtFlexInt64,
+) ([]storage.Item, string) {
+	if len(logIDs) > 0 {
+		out := make([]storage.Item, 0, len(logIDs))
+		for _, rawID := range logIDs {
+			id := int64(rawID)
+			entry, ok := d.lookupTransferHistoryByID(ctx, id)
+			if !ok {
+				return nil, fmt.Sprintf("整理记录不存在，ID：%d", id)
+			}
+			rawPath := entry.SourcePath
+			if !entry.Failed && strings.Contains(strings.ToLower(entry.Mode), "move") && strings.TrimSpace(entry.TargetPath) != "" {
+				rawPath = entry.TargetPath
+			}
+			st, cleanPath := splitTransferStorageAndPath(rawPath)
+			if cleanPath != "" {
+				out = append(out, storage.Item{
+					Storage: st,
+					Type:    "file",
+					Path:    cleanPath,
+					Name:    path.Base(strings.ReplaceAll(cleanPath, `\`, "/")),
+				})
+			}
+		}
+		return out, ""
+	}
+	if logID > 0 {
+		id := int64(logID)
+		entry, ok := d.lookupTransferHistoryByID(ctx, id)
+		if !ok {
+			return nil, fmt.Sprintf("整理记录不存在，ID：%d", id)
+		}
+		rawPath := entry.SourcePath
+		if !entry.Failed && strings.Contains(strings.ToLower(entry.Mode), "move") && strings.TrimSpace(entry.TargetPath) != "" {
+			rawPath = entry.TargetPath
+		}
+		st, cleanPath := splitTransferStorageAndPath(rawPath)
+		if cleanPath == "" {
+			return nil, ""
+		}
+		return []storage.Item{{
+			Storage: st,
+			Type:    "file",
+			Path:    cleanPath,
+			Name:    path.Base(strings.ReplaceAll(cleanPath, `\`, "/")),
+		}}, ""
+	}
+	return collectRequestedFileItems(fileItem, fileItems), ""
+}
+
+func emptyV2ManualTargetPathData() map[string]any {
+	return map[string]any{
+		"target_storage":          nil,
+		"target_path":             nil,
+		"transfer_type":           nil,
+		"scrape":                  false,
+		"library_type_folder":     false,
+		"library_category_folder": false,
+	}
+}
+
+func (d Dependencies) handleV2ManualTransferTargetPath(w http.ResponseWriter, r *http.Request, req v2ManualTargetPathRequest) {
+	items, errMsg := d.resolveV2ManualSourceFileItems(r.Context(), req.FileItem, req.FileItems, req.LogID, req.LogIDs)
+	if errMsg != "" {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: errMsg})
+		return
+	}
+	dirs := d.loadConfiguredDirectories(r.Context())
+	targetStorage := strings.TrimSpace(string(req.TargetStorage))
+	matched := make([]downloadconfig.Directory, 0, len(items))
+	for _, item := range items {
+		srcStorage := strings.TrimSpace(item.Storage)
+		if srcStorage == "" {
+			srcStorage = "local"
+		}
+		dir, ok := matchV2DirectoryForTargetPath(srcStorage, item.Path, targetStorage, dirs)
+		if !ok || dir.LibraryPath == nil || strings.TrimSpace(*dir.LibraryPath) == "" {
+			writeJSON(w, http.StatusOK, Response{Success: true, Data: emptyV2ManualTargetPathData()})
+			return
+		}
+		matched = append(matched, dir)
+	}
+	if len(matched) == 0 {
+		writeJSON(w, http.StatusOK, Response{Success: true, Data: emptyV2ManualTargetPathData()})
+		return
+	}
+	first := matched[0]
+	firstLibSt := "local"
+	if first.LibraryStorage != nil && strings.TrimSpace(*first.LibraryStorage) != "" {
+		firstLibSt = strings.TrimSpace(*first.LibraryStorage)
+	}
+	firstLibPath := normalizeComparePath(*first.LibraryPath)
+	for _, dir := range matched[1:] {
+		libSt := "local"
+		if dir.LibraryStorage != nil && strings.TrimSpace(*dir.LibraryStorage) != "" {
+			libSt = strings.TrimSpace(*dir.LibraryStorage)
+		}
+		libPath := ""
+		if dir.LibraryPath != nil {
+			libPath = normalizeComparePath(*dir.LibraryPath)
+		}
+		if !strings.EqualFold(libSt, firstLibSt) || libPath != firstLibPath {
+			writeJSON(w, http.StatusOK, Response{Success: true, Data: emptyV2ManualTargetPathData()})
+			return
+		}
+	}
+	var transferType any
+	if first.TransferType != nil && strings.TrimSpace(*first.TransferType) != "" {
+		transferType = strings.TrimSpace(*first.TransferType)
+	}
+	scrape := first.Scraping != nil && *first.Scraping
+	typeFolder := first.LibraryTypeFolder != nil && *first.LibraryTypeFolder
+	catFolder := first.LibraryCategoryFolder != nil && *first.LibraryCategoryFolder
+	writeJSON(w, http.StatusOK, Response{
+		Success: true,
+		Data: map[string]any{
+			"target_storage":          firstLibSt,
+			"target_path":             strings.TrimSpace(*first.LibraryPath),
+			"transfer_type":           transferType,
+			"scrape":                  scrape,
+			"library_type_folder":     typeFolder,
+			"library_category_folder": catFolder,
+		},
+	})
+}
+
+func matchV2DirectoryForTargetPath(
+	srcStorage, srcPath, targetStorage string,
+	dirs []downloadconfig.Directory,
+) (downloadconfig.Directory, bool) {
+	if len(dirs) == 0 {
+		return downloadconfig.Directory{}, false
+	}
+	normSrc := normalizeComparePath(srcPath)
+	relSrc := strings.TrimPrefix(normSrc, "/")
+
+	// 对齐 V2 DirectoryHelper.get_dir：先筛出源路径归属的子目录配置，若无则回退到全部目录。
+	matchingSrc := make([]downloadconfig.Directory, 0, len(dirs))
+	for _, dir := range dirs {
+		if dir.DownloadPath == nil || strings.TrimSpace(*dir.DownloadPath) == "" {
+			continue
+		}
+		normDown := normalizeComparePath(*dir.DownloadPath)
+		relDown := strings.TrimPrefix(normDown, "/")
+		if normDown != "" && (normSrc == normDown ||
+			strings.HasPrefix(normSrc, normDown+"/") ||
+			(relDown != "" && (relSrc == relDown || strings.HasPrefix(relSrc, relDown+"/")))) {
+			matchingSrc = append(matchingSrc, dir)
+		}
+	}
+	candidates := dirs
+	if len(matchingSrc) > 0 {
+		candidates = matchingSrc
+	}
+	for _, dir := range candidates {
+		// 对齐 V2 DirectoryHelper.get_dir: 未启用 monitor_type 的目录不参与整理目的路径匹配。
+		if dir.MonitorType == nil || strings.TrimSpace(*dir.MonitorType) == "" {
+			continue
+		}
+		dirStorage := "local"
+		if dir.Storage != nil && strings.TrimSpace(*dir.Storage) != "" {
+			dirStorage = strings.TrimSpace(*dir.Storage)
+		}
+		if srcStorage != "" && !strings.EqualFold(dirStorage, srcStorage) {
+			continue
+		}
+		libStorage := "local"
+		if dir.LibraryStorage != nil && strings.TrimSpace(*dir.LibraryStorage) != "" {
+			libStorage = strings.TrimSpace(*dir.LibraryStorage)
+		}
+		if targetStorage != "" && !strings.EqualFold(libStorage, targetStorage) {
+			continue
+		}
+		return dir, true
+	}
+	return downloadconfig.Directory{}, false
+}
+
 func (d Dependencies) handleV2ManualTransferHistory(w http.ResponseWriter, r *http.Request, req v2ManualHistoryRequest) {
-	items := collectRequestedFileItems(req.FileItem, req.FileItems)
+	items, errMsg := d.resolveV2ManualSourceFileItems(r.Context(), req.FileItem, req.FileItems, req.LogID, req.LogIDs)
+	if errMsg != "" {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: errMsg})
+		return
+	}
 	repo := d.transferHistoryRepo()
 	if len(items) == 0 || repo == nil {
 		writeJSON(w, http.StatusOK, Response{
@@ -157,7 +354,11 @@ func (d Dependencies) handleV2ManualTransferHistory(w http.ResponseWriter, r *ht
 		})
 		return
 	}
-	records, err := repo.ListTransferHistoryFiltered(r.Context(), database.TransferHistoryFilter{Limit: 500})
+	statusSuccess := true
+	records, err := repo.ListTransferHistoryFiltered(r.Context(), database.TransferHistoryFilter{
+		Status: &statusSuccess,
+		Limit:  500,
+	})
 	if err != nil {
 		writeJSON(w, http.StatusOK, Response{
 			Success: true,
@@ -168,8 +369,17 @@ func (d Dependencies) handleV2ManualTransferHistory(w http.ResponseWriter, r *ht
 		})
 		return
 	}
+	hidden := d.loadTransferHistoryHidden(r.Context())
 	count := 0
-	for _, rec := range records {
+	for idx, rec := range records {
+		if rec.Failed {
+			continue
+		}
+		id := transferHistoryStableID(rec, idx+1)
+		histItem := newTransferHistoryItemInLocation(rec, id, d.Config.Location)
+		if isTransferEntryHidden(rec, histItem, hidden) {
+			continue
+		}
 		_, recClean := splitTransferStorageAndPath(rec.SourcePath)
 		src := strings.TrimPrefix(normalizeComparePath(recClean), "/")
 		if src == "" {
@@ -308,22 +518,34 @@ func (d Dependencies) handleV2ManualTransfer(w http.ResponseWriter, r *http.Requ
 }
 
 func (d Dependencies) buildV2ManualTransferPlans(ctx context.Context, req v2ManualTransferRequest) ([]plannedManualItem, error) {
+	// 对齐 V2 app/api/endpoints/transfer.py:389-396：校验 type_name 合法性，非法媒体类型立即拒绝。
+	rawTypeName := strings.TrimSpace(string(req.TypeName))
+	if rawTypeName != "" {
+		switch strings.ToLower(rawTypeName) {
+		case "自动", "auto", "none", "电影", "movie", "电视剧", "tv", "series":
+		default:
+			return nil, fmt.Errorf("不支持的媒体类型：%s", rawTypeName)
+		}
+	}
+
 	items := collectRequestedFileItems(req.FileItem, req.FileItems)
 
 	var historyEntry *database.TransferHistoryEntry
 	if req.LogID > 0 {
-		if entry, ok := d.lookupTransferHistoryByID(ctx, int64(req.LogID)); ok {
-			historyEntry = &entry
-			if len(items) == 0 && strings.TrimSpace(entry.SourcePath) != "" {
-				histStorage, histCleanPath := splitTransferStorageAndPath(entry.SourcePath)
-				if histCleanPath != "" {
-					items = append(items, storage.Item{
-						Storage: histStorage,
-						Type:    "file",
-						Path:    histCleanPath,
-						Name:    path.Base(strings.ReplaceAll(histCleanPath, `\`, "/")),
-					})
-				}
+		entry, ok := d.lookupTransferHistoryByID(ctx, int64(req.LogID))
+		if !ok {
+			return nil, fmt.Errorf("整理记录不存在，ID：%d", int64(req.LogID))
+		}
+		historyEntry = &entry
+		if len(items) == 0 && strings.TrimSpace(entry.SourcePath) != "" {
+			histStorage, histCleanPath := splitTransferStorageAndPath(entry.SourcePath)
+			if histCleanPath != "" {
+				items = append(items, storage.Item{
+					Storage: histStorage,
+					Type:    "file",
+					Path:    histCleanPath,
+					Name:    path.Base(strings.ReplaceAll(histCleanPath, `\`, "/")),
+				})
 			}
 		}
 	}
@@ -435,7 +657,12 @@ func (d Dependencies) buildV2ManualTransferPlans(ctx context.Context, req v2Manu
 	}
 
 	// 解析显式媒体标识（media_id / tmdbid / doubanid）并在请求内缓存元数据查询。
-	explicitMediaType := normalizeV2MediaTypeLabel(string(req.TypeName))
+	explicitMediaType := ""
+	switch strings.ToLower(strings.TrimSpace(string(req.TypeName))) {
+	case "", "自动", "auto", "none":
+	default:
+		explicitMediaType = normalizeV2MediaTypeLabel(string(req.TypeName))
+	}
 	if explicitMediaType == "" {
 		explicitMediaType = normalizeV2MediaTypeLabel(string(req.MediaType))
 	}
@@ -679,6 +906,7 @@ func (d Dependencies) buildV2ManualTransferPlans(ctx context.Context, req v2Manu
 				Season:     season,
 				Episodes:   episodes,
 				TMDBID:     mediaIDStr,
+				Part:       strings.TrimSpace(string(req.EpisodePart)),
 			}, templates)
 		}
 		if renderErr != nil {
@@ -1129,14 +1357,30 @@ func parseExplicitEpisodeDetail(raw string) []int {
 	return out
 }
 
+var episodeTemplatePlaceholderRE = regexp.MustCompile(`\{([A-Za-z_]\w*)\}`)
+
+// compileEpisodeFormatRegex 同时支持 V2 完整模板（如 `{t1} - {ep}{t2}`、`{title} - {ep} [{res}].mkv`）
+// 与简写片段模板（如 ` - {ep}`）。
 func compileEpisodeFormatRegex(format string) *regexp.Regexp {
 	trimmed := strings.TrimSpace(format)
 	if trimmed == "" || !strings.Contains(trimmed, "{ep}") {
 		return nil
 	}
-	escaped := regexp.QuoteMeta(trimmed)
-	pattern := "(?i)" + strings.ReplaceAll(escaped, `\{ep\}`, `(\d{1,4})`)
-	re, err := regexp.Compile(pattern)
+	var b strings.Builder
+	b.WriteString("(?i)")
+	last := 0
+	for _, loc := range episodeTemplatePlaceholderRE.FindAllStringSubmatchIndex(trimmed, -1) {
+		b.WriteString(regexp.QuoteMeta(trimmed[last:loc[0]]))
+		name := trimmed[loc[2]:loc[3]]
+		if strings.EqualFold(name, "ep") {
+			b.WriteString(`(?:EP|E)?(\d{1,4})`)
+		} else {
+			b.WriteString(`.*?`)
+		}
+		last = loc[1]
+	}
+	b.WriteString(regexp.QuoteMeta(trimmed[last:]))
+	re, err := regexp.Compile(b.String())
 	if err != nil {
 		return nil
 	}

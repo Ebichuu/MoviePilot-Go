@@ -283,3 +283,86 @@ func TestManualTransferV2DialogPreviewAndModes(t *testing.T) {
 		t.Fatalf("overwrite_mode=size content = %q", string(gotBytes))
 	}
 }
+
+func TestTransferV2ParityFixes(t *testing.T) {
+	tmp := t.TempDir()
+	dlDir := filepath.Join(tmp, "dl")
+	libDir := filepath.Join(tmp, "lib")
+	if err := os.MkdirAll(dlDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srcFile := filepath.Join(dlDir, "Dune.2021.1080p.mkv")
+	if err := os.WriteFile(srcFile, []byte("movie-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgStore := &memoryUserConfigStore{values: map[string]any{
+		"Directories": []map[string]any{{
+			"name":          "default",
+			"storage":       "local",
+			"download_path": dlDir,
+			"library_path":  libDir,
+			"monitor_type":  "monitor",
+			"transfer_type": "copy",
+		}},
+	}}
+	deps := Dependencies{
+		UserConfigs:     cfgStore,
+		TransferTracker: NewTransferTracker(),
+	}
+
+	// 1. GET /transfer/now returns V2 Response{Success: true}
+	rec := httptest.NewRecorder()
+	deps.transferNowList(rec, httptest.NewRequest(http.MethodGet, "/transfer/now", nil))
+	if env := decodeResponseBody(t, rec.Body.Bytes()); !env.Success {
+		t.Fatalf("transferNowList = %+v", env)
+	}
+
+	// 2. POST /transfer/manual/target-path accepts V2 ManualTransferItem with fileitem
+	tpBody, _ := json.Marshal(map[string]any{
+		"fileitem": map[string]any{"storage": "local", "type": "file", "path": srcFile},
+	})
+	rec = httptest.NewRecorder()
+	deps.manualTransferTargetPath(rec, httptest.NewRequest(http.MethodPost, "/transfer/manual/target-path", strings.NewReader(string(tpBody))))
+	var tpResp struct {
+		Success bool           `json:"success"`
+		Data    map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &tpResp); err != nil || !tpResp.Success || tpResp.Data["target_path"] != libDir {
+		t.Fatalf("v2 manual target-path = %s err=%v", rec.Body.String(), err)
+	}
+
+	// 3. POST /transfer/manual rejects invalid type_name without mutating disk
+	badTypeBody, _ := json.Marshal(map[string]any{
+		"fileitem":  map[string]any{"storage": "local", "type": "file", "path": srcFile},
+		"type_name": "not_a_media_type",
+	})
+	rec = httptest.NewRecorder()
+	deps.manualTransfer(rec, manualTransferRequest(string(badTypeBody)))
+	if env := decodeResponseBody(t, rec.Body.Bytes()); env.Success || !strings.Contains(env.Message, "不支持的媒体类型") {
+		t.Fatalf("invalid type_name = %+v", env)
+	}
+
+	// 4. POST /transfer/manual honors episode_part and V2 full-template episode_format
+	partBody, _ := json.Marshal(map[string]any{
+		"fileitem":      map[string]any{"storage": "local", "type": "file", "path": srcFile},
+		"target_path":   libDir,
+		"transfer_type": "copy",
+		"type_name":     "电影",
+		"episode_part":  "part1",
+	})
+	rec = httptest.NewRecorder()
+	deps.manualTransfer(rec, manualTransferRequest(string(partBody)))
+	if env := decodeResponseBody(t, rec.Body.Bytes()); !env.Success {
+		t.Fatalf("episode_part transfer failed: %s", rec.Body.String())
+	}
+	wantPart := filepath.Join(libDir, "Dune (2021)", "Dune (2021)-part1 - 1080p.mkv")
+	if _, err := os.Stat(wantPart); err != nil {
+		t.Fatalf("expected part1 target %s, err=%v", wantPart, err)
+	}
+
+	re := compileEpisodeFormatRegex("{t1} - {ep} {t2}")
+	if eps := extractEpisodesWithRegex("[Sub] Breaking Bad - 04 [1080p].mkv", re); len(eps) != 1 || eps[0] != 4 {
+		t.Fatalf("V2 full template episode extraction = %v, want [4]", eps)
+	}
+}

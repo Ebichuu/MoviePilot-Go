@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -94,6 +95,38 @@ func (p *LocalProvider) List(
 	target, err := resolvePath(root, requested)
 	if err != nil {
 		return nil, err
+	}
+	targetInfo, statErr := os.Stat(target)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			return nil, fmt.Errorf("%w: %w", ErrOperationFailed, os.ErrNotExist)
+		}
+		return nil, ErrOperationFailed
+	}
+	if !targetInfo.IsDir() {
+		name := targetInfo.Name()
+		cleanRel := strings.Trim(strings.ReplaceAll(requested, `\`, "/"), "/")
+		if cleanRel == "" {
+			cleanRel = name
+		}
+		size := targetInfo.Size()
+		modified := float64(targetInfo.ModTime().Unix())
+		item := Item{
+			Type:       "file",
+			Name:       name,
+			Basename:   strings.TrimSuffix(name, filepath.Ext(name)),
+			Extension:  strings.TrimPrefix(filepath.Ext(name), "."),
+			Size:       &size,
+			ModifyTime: &modified,
+			Children:   []Item{},
+			FileID:     name,
+			Path:       cleanRel,
+			Storage:    strings.TrimSpace(storageName),
+		}
+		if kw := strings.TrimSpace(keyword); kw != "" && !globMatch(strings.ToLower(kw), strings.ToLower(item.Name)) {
+			return []Item{}, nil
+		}
+		return []Item{item}, nil
 	}
 	entries, err := os.ReadDir(target)
 	if err != nil {
@@ -207,7 +240,16 @@ func (p *LocalProvider) Rename(
 	if target == root {
 		return false, ErrPathRejected
 	}
+	if _, statErr := os.Stat(target); statErr != nil {
+		if os.IsNotExist(statErr) {
+			return false, fmt.Errorf("%w: %w", ErrOperationFailed, os.ErrNotExist)
+		}
+		return false, ErrOperationFailed
+	}
 	if err := os.Rename(target, filepath.Join(filepath.Dir(target), newName)); err != nil {
+		if os.IsNotExist(err) {
+			return false, fmt.Errorf("%w: %w", ErrOperationFailed, os.ErrNotExist)
+		}
 		return false, ErrOperationFailed
 	}
 	return true, nil

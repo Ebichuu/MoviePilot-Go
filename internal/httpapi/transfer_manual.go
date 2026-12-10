@@ -18,7 +18,7 @@ import (
 )
 
 // manualTransferHistory 对应 V2 `POST /transfer/manual/history`：
-// 1. 当请求体携带 V2 `fileitem` / `fileitems` 时，返回 `{success:true, data:{history_count, reorganize}}`；
+// 1. 当请求体携带 V2 `fileitem` / `fileitems` / `logid` / `logids` 时，返回 `{success:true, data:{history_count, reorganize}}`；
 // 2. 无请求体时兼容直接读取整理历史列表。
 func (d Dependencies) manualTransferHistory(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil {
@@ -26,7 +26,7 @@ func (d Dependencies) manualTransferHistory(w http.ResponseWriter, r *http.Reque
 		if trimmed := strings.TrimSpace(string(rawBody)); trimmed != "" {
 			var v2Req v2ManualHistoryRequest
 			if err := json.Unmarshal([]byte(trimmed), &v2Req); err == nil &&
-				(v2Req.FileItem != nil || len(v2Req.FileItems) > 0) {
+				(v2Req.FileItem != nil || len(v2Req.FileItems) > 0 || v2Req.LogID > 0 || len(v2Req.LogIDs) > 0) {
 				d.handleV2ManualTransferHistory(w, r, v2Req)
 				return
 			}
@@ -392,11 +392,27 @@ func parseManualTransferMode(raw string) (organizer.Mode, bool) {
 }
 
 // manualTransferTargetPath 对应 V2 `POST /transfer/manual/target-path`：
-// 使用配置的 `MOVIE_RENAME_FORMAT` / `TV_RENAME_FORMAT`（或请求指定的模板 / V2 默认模板）
-// 渲染目标相对路径，并在提供 target_root 时拼出完整目标路径。
+// 1. 当请求体携带 V2 `ManualTransferItem`（fileitem/fileitems/logid/logids）时，按 V2 目录配置匹配目的路径；
+// 2. 否则兼容传统 `source_path`/`filename` 命名模板目标路径计算。
 func (d Dependencies) manualTransferTargetPath(w http.ResponseWriter, r *http.Request) {
 	if r.Body == nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "请提供源文件路径（source_path 或 filename）"})
+		return
+	}
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "请提供有效的目标路径计算参数"})
+		return
+	}
+	trimmed := strings.TrimSpace(string(rawBody))
+	if trimmed == "" {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "请提供源文件路径（source_path 或 filename）"})
+		return
+	}
+	var v2Req v2ManualTargetPathRequest
+	if err := json.Unmarshal([]byte(trimmed), &v2Req); err == nil &&
+		(v2Req.FileItem != nil || len(v2Req.FileItems) > 0 || v2Req.LogID > 0 || len(v2Req.LogIDs) > 0) {
+		d.handleV2ManualTransferTargetPath(w, r, v2Req)
 		return
 	}
 	var body struct {
@@ -414,7 +430,7 @@ func (d Dependencies) manualTransferTargetPath(w http.ResponseWriter, r *http.Re
 		MediaID    dtFlexString `json:"media_id"`
 		Template   dtFlexString `json:"template"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.Unmarshal([]byte(trimmed), &body); err != nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "请提供有效的目标路径计算参数"})
 		return
 	}
