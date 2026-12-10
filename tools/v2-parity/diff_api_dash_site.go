@@ -1322,6 +1322,20 @@ func dashSiteDiffRunPythonProbe(repoRoot, v2Root, pythonPath string, input dashS
 	return resp, resolvedPy, nil
 }
 
+func dashSiteDiffLocation() *time.Location {
+	for _, key := range []string{"MOVIEPILOT_TIMEZONE", "TZ"} {
+		if name := strings.TrimSpace(os.Getenv(key)); name != "" {
+			if loc, err := time.LoadLocation(name); err == nil {
+				return loc
+			}
+		}
+	}
+	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil {
+		return loc
+	}
+	return time.FixedZone("Asia/Shanghai", 8*3600)
+}
+
 func dashSiteDiffRunGoProbe(input dashSiteDiffProbeInput, qbURL string) (dashSiteDiffProbeOutput, error) {
 	authSvc := auth.NewService(nil, "dash-site-diff-jwt-secret", "dash-site-diff-res-secret", time.Hour)
 	adminUser := auth.User{ID: 1, Username: "admin", SuperUser: true}
@@ -1338,7 +1352,7 @@ func dashSiteDiffRunGoProbe(input dashSiteDiffProbeInput, qbURL string) (dashSit
 			BootstrapUsername: "admin",
 			MaxRequestBody:    4 << 20,
 			RequestTimeout:    15 * time.Second,
-			Location:          time.Local,
+			Location:          dashSiteDiffLocation(),
 		},
 	}
 
