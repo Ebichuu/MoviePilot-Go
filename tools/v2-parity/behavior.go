@@ -380,9 +380,8 @@ func checkPlatformBehavior(
 	router.ServeHTTP(recBad, httptest.NewRequest(http.MethodGet, "/api/v1/system/ping?token=wrong", nil))
 	recNoAuth := httptest.NewRecorder()
 	router.ServeHTTP(recNoAuth, httptest.NewRequest(http.MethodGet, "/api/v1/system/ping", nil))
-	// V2 app/core/security.py returns 401 for invalid ?token=; exact status parity is enforced by live diff_api.
-	badTokenRejected := recBad.Code == http.StatusUnauthorized || recBad.Code == http.StatusForbidden
-	tokenAuthOK := recOK.Code == http.StatusOK && badTokenRejected && recNoAuth.Code == http.StatusUnauthorized
+	// V2 app/core/security.py returns exact 401 for invalid ?token= and missing auth.
+	tokenAuthOK := recOK.Code == http.StatusOK && recBad.Code == http.StatusUnauthorized && recNoAuth.Code == http.StatusUnauthorized
 	addResult("behavior_platform", "regular_api_query_token_auth", tokenAuthOK,
 		fmt.Sprintf("ok=%d bad=%d noauth=%d", recOK.Code, recBad.Code, recNoAuth.Code))
 
@@ -420,10 +419,9 @@ func checkPlatformBehavior(
 	router.ServeHTTP(arrMovies, httptest.NewRequest(http.MethodGet, "/api/v3/movie?apikey=parity-secret-token", nil))
 	arrSeries := httptest.NewRecorder()
 	router.ServeHTTP(arrSeries, httptest.NewRequest(http.MethodGet, "/api/v3/series?apikey=parity-secret-token", nil))
-	// V2 verify_apikey returns 401 for missing X-Api-Key; exact status parity is enforced by live diff_api.
-	arrNoKeyRejected := arrNoKey.Code == http.StatusUnauthorized || arrNoKey.Code == http.StatusForbidden
+	// V2 verify_apikey returns exact 401 for missing X-Api-Key.
 	arrOK := arrRec.Code == http.StatusOK && strings.Contains(arrRec.Body.String(), `"MoviePilot"`) &&
-		arrNoKeyRejected && arrMovies.Code == http.StatusOK && arrSeries.Code == http.StatusOK
+		arrNoKey.Code == http.StatusUnauthorized && arrMovies.Code == http.StatusOK && arrSeries.Code == http.StatusOK
 	addResult("behavior_platform", "radarr_sonarr_v3_api", arrOK,
 		fmt.Sprintf("status=%d nokey=%d movie=%d series=%d", arrRec.Code, arrNoKey.Code, arrMovies.Code, arrSeries.Code))
 

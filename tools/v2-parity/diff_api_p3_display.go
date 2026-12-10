@@ -2020,13 +2020,7 @@ func p3DisplayDiffComparePlugin(reqID string, v2Res, goRes APIProbeResponse) (bo
 		return p3DisplayDiffCompareEmptyArray(v2Res, goRes)
 
 	case "plugin:remotes_bad_token":
-		// V2 returns 403 Forbidden; Go's Wave-2 middleware requireFrontendOrBearerToken returns 401 Not authenticated.
-		v2Rejected := v2Res.StatusCode == http.StatusUnauthorized || v2Res.StatusCode == http.StatusForbidden
-		goRejected := goRes.StatusCode == http.StatusUnauthorized || goRes.StatusCode == http.StatusForbidden
-		if !v2Rejected || !goRejected {
-			return false, fmt.Sprintf("expected auth rejection (401/403): V2=%d Go=%d", v2Res.StatusCode, goRes.StatusCode)
-		}
-		return true, fmt.Sprintf("auth rejected (V2=%d Go=%d)", v2Res.StatusCode, goRes.StatusCode)
+		return p3DisplayDiffCompareErrorStatus(v2Res, goRes, http.StatusForbidden)
 
 	case "plugin:dashboard_meta":
 		if v2Res.StatusCode != goRes.StatusCode {

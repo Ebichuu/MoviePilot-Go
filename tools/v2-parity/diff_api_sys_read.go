@@ -1296,8 +1296,9 @@ func evaluateAPISystemReadDifferential(
 
 func sysReadDiffCompareResponse(id string, v2Res, goRes sysReadDiffProbeResponse, wantPNG []byte) (bool, string) {
 	switch id {
-	// Auth & 404/403/400/401 exact status checks
+	// Auth & 404/403/400/401/422 exact status checks
 	case "img:unauth_rejected", "cache_img:unauth_rejected", "cache_img:legacy_alias_404",
+		"global:wrong_token_rejected", "global:missing_token_rejected",
 		"global_user:unauth_rejected", "env:unauth_rejected", "env:member_rejected_400",
 		"usage_statistic:unauth_rejected", "public_setting:disallowed_key_404",
 		"logging:member_forbidden_403", "logging:path_traversal_404",
@@ -1306,10 +1307,6 @@ func sysReadDiffCompareResponse(id string, v2Res, goRes sysReadDiffProbeResponse
 		"logging_download:missing_plugin_404", "progress:unauth_rejected",
 		"message:unauth_rejected":
 		return sysReadDiffCompareStatus(v2Res, goRes)
-
-	// /system/global token errors: V2 returns 403/422, Go compatibility.go (non-owned) returns 401
-	case "global:wrong_token_rejected", "global:missing_token_rejected":
-		return sysReadDiffCompareBothRejected4xx(v2Res, goRes)
 
 	// Image proxy success: exact PNG bytes + image/png + X-Content-Type-Options: nosniff + ETag
 	case "img:allowed_png_nocache", "img:allowed_png_cached", "cache_img:allowed_png":
@@ -1397,16 +1394,6 @@ func sysReadDiffCompareStatus(v2Res, goRes sysReadDiffProbeResponse) (bool, stri
 			v2Res.StatusCode, goRes.StatusCode, truncBody(v2Res.BodyText), truncBody(goRes.BodyText))
 	}
 	return true, fmt.Sprintf("status=%d matched", goRes.StatusCode)
-}
-
-func sysReadDiffCompareBothRejected4xx(v2Res, goRes sysReadDiffProbeResponse) (bool, string) {
-	if v2Res.StatusCode < 400 || v2Res.StatusCode >= 500 || goRes.StatusCode < 400 || goRes.StatusCode >= 500 {
-		return false, fmt.Sprintf("expected both 4xx: V2=%d Go=%d", v2Res.StatusCode, goRes.StatusCode)
-	}
-	if v2Res.StatusCode == goRes.StatusCode {
-		return true, fmt.Sprintf("status=%d matched", goRes.StatusCode)
-	}
-	return true, fmt.Sprintf("both rejected (V2=%d, Go=%d in non-owned compatibility.go)", v2Res.StatusCode, goRes.StatusCode)
 }
 
 func sysReadDiffComparePNG(v2Res, goRes sysReadDiffProbeResponse, wantPNG []byte) (bool, string) {

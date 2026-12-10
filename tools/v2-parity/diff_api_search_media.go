@@ -1788,8 +1788,8 @@ func searchMediaDiffCompareAuthRejected(v2Res, goRes APIProbeResponse) (bool, st
 		return false, fmt.Sprintf("status: V2=%d vs Go=%d | V2=%s vs Go=%s",
 			v2Res.StatusCode, goRes.StatusCode, truncBody(v2Res.BodyText), truncBody(goRes.BodyText))
 	}
-	if goRes.StatusCode != http.StatusUnauthorized && goRes.StatusCode != http.StatusForbidden {
-		return false, fmt.Sprintf("expected 401/403, got %d", goRes.StatusCode)
+	if goRes.StatusCode != http.StatusForbidden {
+		return false, fmt.Sprintf("expected 403, got %d", goRes.StatusCode)
 	}
 	return true, fmt.Sprintf("status=%d unauthorized stream rejected identically", goRes.StatusCode)
 }
