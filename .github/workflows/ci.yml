@@ -118,3 +118,61 @@ jobs:
             COMMIT=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  v2-differential-parity:
+    name: V2 differential parity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Check out upstream MoviePilot v2.15.6
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "${{ runner.temp }}/moviepilot_v2"
+          git clone --depth 1 --branch v2.15.6 https://github.com/jxxghp/MoviePilot.git "${{ runner.temp }}/moviepilot_v2"
+          test -f "${{ runner.temp }}/moviepilot_v2/app/schemas/types.py"
+          git -C "${{ runner.temp }}/moviepilot_v2" rev-parse HEAD
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 1.26.x
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: tools/v2-parity/requirements-v2-probe.txt
+
+      - name: Install V2 probe Python dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r tools/v2-parity/requirements-v2-probe.txt
+
+      - name: Download Go dependencies
+        run: go mod download
+
+      - name: Run live V2-vs-Go differential parity CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          go run ./tools/v2-parity \
+            -v2-root "${{ runner.temp }}/moviepilot_v2" \
+            -v2-python "$(which python3)" \
+            -require-v2
+
+      - name: Run V2 differential parity Go tests
+        shell: bash
+        env:
+          V2_PARITY_ROOT: ${{ runner.temp }}/moviepilot_v2
+          V2_PARITY_REQUIRE: "1"
+        run: |
+          set -euo pipefail
+          V2_PARITY_PYTHON="$(which python3)" go test -v -count=1 ./tools/v2-parity/...
