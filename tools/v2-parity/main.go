@@ -1,0 +1,284 @@
+// Command v2-parity compares MoviePilot Go against the V2.15.6 parity manifest
+// (and optionally cross-checks the manifest directly against a local V2 source tree).
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+type Manifest struct {
+	SchemaVersion  int                  `json:"schema_version"`
+	V2Version      string               `json:"v2_version"`
+	WorkflowEvents []WorkflowEventSpec  `json:"workflow_events"`
+	WorkflowAction []WorkflowActionSpec `json:"workflow_actions"`
+	ScheduledTasks []ScheduledTaskSpec  `json:"scheduled_tasks"`
+	SystemSettings []SystemSettingSpec  `json:"system_settings"`
+	SiteSchemas    []string             `json:"site_schemas"`
+}
+
+type WorkflowEventSpec struct {
+	Name       string `json:"name"`
+	Value      string `json:"value"`
+	Title      string `json:"title"`
+	AIExcluded bool   `json:"ai_excluded"`
+}
+
+type WorkflowActionSpec struct {
+	Type   string   `json:"type"`
+	Params []string `json:"params"`
+}
+
+type ScheduledTaskSpec struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type SystemSettingSpec struct {
+	Key       string   `json:"key"`
+	Kind      string   `json:"kind"`
+	Consumers []string `json:"consumers"`
+}
+
+type Gap struct {
+	Domain string `json:"domain"`
+	Item   string `json:"item"`
+	Detail string `json:"detail"`
+}
+
+type Report struct {
+	TotalChecks int            `json:"total_checks"`
+	Passed      int            `json:"passed"`
+	Failed      int            `json:"failed"`
+	ByDomain    map[string]int `json:"gaps_by_domain"`
+	Gaps        []Gap          `json:"gaps"`
+}
+
+func main() {
+	repoRoot := flag.String("repo", ".", "Go repository root")
+	manifestPath := flag.String("manifest", "tools/v2-parity/v2.15.6-parity-manifest.json", "Parity manifest JSON")
+	v2Root := flag.String("v2-root", "", "Optional local moviepilot_v2 checkout for manifest drift check")
+	reportOut := flag.String("report", "", "Optional output JSON report path")
+	flag.Parse()
+
+	manifest, err := loadManifest(*manifestPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "load manifest: %v\n", err)
+		os.Exit(2)
+	}
+	report, err := Evaluate(*repoRoot, manifest, *v2Root)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "evaluate parity: %v\n", err)
+		os.Exit(2)
+	}
+	if *reportOut != "" {
+		raw, _ := json.MarshalIndent(report, "", "  ")
+		_ = os.WriteFile(*reportOut, raw, 0o644)
+	}
+
+	fmt.Printf("V2.15.6 Parity Audit: %d/%d checks passed (%d gaps)\n", report.Passed, report.TotalChecks, report.Failed)
+	domains := make([]string, 0, len(report.ByDomain))
+	for d := range report.ByDomain {
+		domains = append(domains, d)
+	}
+	sort.Strings(domains)
+	for _, d := range domains {
+		fmt.Printf("  %-24s %d gaps\n", d, report.ByDomain[d])
+	}
+	for _, g := range report.Gaps {
+		fmt.Printf("  [GAP] [%s] %s: %s\n", g.Domain, g.Item, g.Detail)
+	}
+	if report.Failed > 0 {
+		os.Exit(1)
+	}
+}
+
+func loadManifest(path string) (Manifest, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return Manifest{}, err
+	}
+	var m Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return Manifest{}, err
+	}
+	return m, nil
+}
+
+func Evaluate(repoRoot string, manifest Manifest, v2Root string) (Report, error) {
+	rep := Report{ByDomain: make(map[string]int)}
+	addResult := func(domain, item string, ok bool, detail string) {
+		rep.TotalChecks++
+		if ok {
+			rep.Passed++
+			return
+		}
+		rep.Failed++
+		rep.ByDomain[domain]++
+		rep.Gaps = append(rep.Gaps, Gap{Domain: domain, Item: item, Detail: detail})
+	}
+
+	allProdSrc, err := readProductionGoFiles(filepath.Join(repoRoot, "internal"))
+	if err != nil {
+		return rep, err
+	}
+	pkgSrc := func(relDir string) string {
+		prefix := filepath.ToSlash(relDir) + "/"
+		var b strings.Builder
+		for rel, content := range allProdSrc {
+			if strings.HasPrefix(rel, prefix) {
+				b.WriteString(content)
+				b.WriteByte('\n')
+			}
+		}
+		return b.String()
+	}
+
+	// Optional V2 source drift verification
+	if strings.TrimSpace(v2Root) != "" {
+		if typesBytes, err := os.ReadFile(filepath.Join(v2Root, "app/schemas/types.py")); err == nil {
+			typesText := string(typesBytes)
+			for _, ev := range manifest.WorkflowEvents {
+				found := strings.Contains(typesText, `"`+ev.Value+`"`)
+				addResult("v2_manifest_drift", "event:"+ev.Value, found, "event value not found in V2 types.py")
+			}
+		}
+	}
+
+	// 1. Workflow Events: exposed in /workflow/event_types AND emitted in production code
+	httpWorkflowSrc := allProdSrc["internal/httpapi/workflow.go"]
+	eventsPkgSrc := pkgSrc("internal/events")
+	nonEventsProdSrc := strings.Builder{}
+	for rel, content := range allProdSrc {
+		if strings.HasPrefix(rel, "internal/events/") || rel == "internal/httpapi/workflow.go" {
+			continue
+		}
+		nonEventsProdSrc.WriteString(content)
+		nonEventsProdSrc.WriteByte('\n')
+	}
+	emitCorpus := nonEventsProdSrc.String()
+	for _, ev := range manifest.WorkflowEvents {
+		if ev.AIExcluded {
+			continue
+		}
+		exposed := strings.Contains(httpWorkflowSrc, `"`+ev.Value+`"`)
+		addResult("workflow_events_exposed", ev.Value, exposed, "missing from defaultWorkflowEventTypes in internal/httpapi/workflow.go")
+
+		constName := "Type" + ev.Name
+		hasConst := strings.Contains(eventsPkgSrc, `"`+ev.Value+`"`)
+		emitted := strings.Contains(emitCorpus, `"`+ev.Value+`"`) || (hasConst && strings.Contains(emitCorpus, "events."+constName))
+		// Allow canonical aliases documented in workflowEventAliases
+		if !emitted && ev.Value == "transfer.complete" {
+			emitted = strings.Contains(emitCorpus, "events.TypeOrganizationCompleted") || strings.Contains(emitCorpus, `"organization.completed"`)
+		}
+		if !emitted && ev.Value == "subscribe.complete" {
+			emitted = strings.Contains(emitCorpus, "events.TypeSubscribeCompleted") || strings.Contains(emitCorpus, `"subscribe.completed"`)
+		}
+		addResult("workflow_events_emitted", ev.Value, emitted, "event is never emitted in Go production code")
+	}
+
+	// 2. Workflow Actions & Parameters
+	wfSrc := pkgSrc("internal/workflow") + "\n" + allProdSrc["internal/app/workflow_runtime.go"] + "\n" + allProdSrc["internal/app/workflow_actions_extra.go"]
+	for _, act := range manifest.WorkflowAction {
+		addResult("workflow_actions", act.Type, strings.Contains(wfSrc, `"`+act.Type+`"`), "action type not registered")
+		for _, param := range act.Params {
+			// Check that the parameter is actually read via Param* or Action.Data["<param>"] (not just declared in default data map)
+			readPat := regexp.MustCompile(`(?:ParamString|ParamFloat|ParamInt|ParamBool|ParamStringSlice|ParamIntSlice|Action\.Data\[)\s*\(\s*"` + regexp.QuoteMeta(param) + `"` + `|Action\.Data\["` + regexp.QuoteMeta(param) + `"\]`)
+			wired := readPat.MatchString(wfSrc)
+			// Special runtime wiring check for FilterTorrentsAction.rule_groups: FilterTorrentRuleGroups must also be set in workflow_runtime.go
+			if act.Type == "FilterTorrentsAction" && param == "rule_groups" {
+				wired = wired && strings.Contains(allProdSrc["internal/app/workflow_runtime.go"]+"\n"+allProdSrc["internal/app/workflow_actions_extra.go"], "FilterTorrentRuleGroups:")
+			}
+			addResult("workflow_action_params", act.Type+"."+param, wired, "action parameter is not read/wired in workflow execution")
+		}
+	}
+
+	// 3. Scheduled Tasks
+	schedSrc := allProdSrc["internal/app/scheduler_runtime.go"] + "\n" + allProdSrc["internal/app/app.go"]
+	for _, task := range manifest.ScheduledTasks {
+		present := strings.Contains(schedSrc, `"`+task.ID+`"`)
+		addResult("scheduled_tasks", task.ID, present, "scheduled task "+task.Name+" not registered in scheduler_runtime.go")
+	}
+
+	// 4. System Settings: defined in config/env.go AND consumed by target packages (excluding system_env.go schema declarations)
+	envSrc := pkgSrc("internal/config")
+	httpConsumerSrc := strings.Builder{}
+	for rel, content := range allProdSrc {
+		if strings.HasPrefix(rel, "internal/httpapi/") && rel != "internal/httpapi/system_env.go" {
+			httpConsumerSrc.WriteString(content)
+			httpConsumerSrc.WriteByte('\n')
+		}
+	}
+	httpConsumerText := httpConsumerSrc.String()
+	pkgConsumerSrc := func(dir string) string {
+		if dir == "internal/httpapi" {
+			return httpConsumerText
+		}
+		return pkgSrc(dir)
+	}
+	for _, setting := range manifest.SystemSettings {
+		defined := strings.Contains(envSrc, `"`+setting.Key+`"`)
+		addResult("system_settings_schema", setting.Key, defined, "setting key missing from internal/config")
+
+		consumed := false
+		for _, dir := range setting.Consumers {
+			if strings.Contains(pkgConsumerSrc(dir), setting.Key) {
+				consumed = true
+				break
+			}
+		}
+		addResult("system_settings_consumed", setting.Key, consumed, "setting key not consumed in runtime packages "+strings.Join(setting.Consumers, ","))
+	}
+
+	// 5. Organizer, Scraping, Site Sign-In, Built-in Site Catalog & 20 Site Schemas
+	orgAndAppSrc := pkgSrc("internal/organization") + "\n" + pkgSrc("internal/organizationflow") + "\n" + pkgSrc("internal/app") + "\n" + pkgSrc("internal/httpapi")
+	addResult("organizer_and_scrape", "parent_dir_media_recognition", strings.Contains(pkgSrc("internal/media"), "ParsePath("), "media.ParsePath parent-directory recognition missing")
+	addResult("organizer_and_scrape", "bluray_disc_recognition", strings.Contains(orgAndAppSrc, "BDMV"), "BluRay BDMV disc detection/organization missing")
+	addResult("organizer_and_scrape", "companion_subtitle_audio_transfer", strings.Contains(orgAndAppSrc, "Companion") || strings.Contains(orgAndAppSrc, "SubtitleTransferComplete"), "companion subtitle/audio transfer missing")
+	addResult("organizer_and_scrape", "best_version_delete_old_file", strings.Contains(orgAndAppSrc, "DeleteReplacedFiles") || strings.Contains(orgAndAppSrc, "removePreviousVersion"), "best-version upgrade old file deletion missing")
+	addResult("organizer_and_scrape", "cloud_storage_scraping", strings.Contains(allProdSrc["internal/app/workflow_actions_extra.go"]+allProdSrc["internal/app/directory_monitor.go"], "ScrapeRemote") || strings.Contains(pkgSrc("internal/scraper"), "StorageWriter"), "cloud/remote storage scraping missing in workflow/monitor/scrapeflow")
+
+	signinSrc := allProdSrc["internal/app/site_signin.go"] + "\n" + pkgSrc("internal/indexer")
+	addResult("site_signin", "real_pt_attendance_signin", strings.Contains(signinSrc, "attendance.php") && strings.Contains(allProdSrc["internal/app/site_signin.go"], "SignInSite"), "site sign-in only refreshes cookies and lacks real PT attendance/sign-in")
+
+	indexerSrc := pkgSrc("internal/indexer")
+	addResult("site_definitions", "builtin_site_catalog", strings.Contains(indexerSrc, "BuiltinSiteCatalog"), "built-in V2 site catalog missing from internal/indexer")
+	for _, schema := range manifest.SiteSchemas {
+		lower := strings.ToLower(schema)
+		matched := strings.Contains(strings.ToLower(indexerSrc), `"`+lower+`"`) || strings.Contains(indexerSrc, "Schema"+schema)
+		addResult("site_schemas", schema, matched, "site schema parser "+schema+" missing from internal/indexer")
+	}
+
+	return rep, nil
+}
+
+func readProductionGoFiles(root string) (map[string]string, error) {
+	files := make(map[string]string)
+	parent := filepath.Dir(root)
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return nil
+		}
+		if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+			return nil
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(parent, p)
+		if err != nil {
+			return err
+		}
+		files[filepath.ToSlash(rel)] = string(raw)
+		return nil
+	})
+	return files, err
+}
