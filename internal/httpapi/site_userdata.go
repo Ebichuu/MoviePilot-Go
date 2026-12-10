@@ -75,23 +75,7 @@ type siteUserDataRefreshResponse struct {
 }
 
 func (d Dependencies) requireSiteUserDataManage(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user, ok := d.authorizedUser(r)
-		if !ok {
-			writeError(w, http.StatusBadRequest, "用户权限不足")
-			return
-		}
-		if user.SuperUser {
-			next.ServeHTTP(w, r)
-			return
-		}
-		manage, _ := user.Permissions["manage"].(bool)
-		if !manage {
-			writeError(w, http.StatusBadRequest, "用户权限不足")
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+	return d.requireManage(next)
 }
 
 func (d Dependencies) latestSiteUserData(w http.ResponseWriter, r *http.Request) {

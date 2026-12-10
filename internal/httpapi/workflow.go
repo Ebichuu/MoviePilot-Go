@@ -96,35 +96,10 @@ func mountWorkflowRoutes(router chi.Router, d Dependencies) {
 	})
 }
 
-// requireWorkflowManage 严格对齐 V2 `get_current_active_manage_user`（`app/core/security.py`）：
-// 非 superuser 且 `permissions["manage"] != true` 时返回 HTTP 400 `{"detail":"用户权限不足"}`。
+// requireWorkflowManage 严格对齐 V2 `get_current_active_manage_user`（`app/db/user_oper.py:73-89`）：
+// 用户不存在/未激活返回 403，数据库故障返回 500，非 superuser 且 `permissions["manage"] != true` 返回 HTTP 400 "用户权限不足"。
 func (d Dependencies) requireWorkflowManage(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if d.userLookup() == nil {
-			// 无 Store/Users 注入的纯路由单测兜底检查 JWT claims.SuperUser。
-			if claims, hasClaims := claimsFromContext(r.Context()); hasClaims && claims.SuperUser {
-				next.ServeHTTP(w, r)
-				return
-			}
-			writeError(w, http.StatusBadRequest, "用户权限不足")
-			return
-		}
-		user, ok := d.authorizedUser(r)
-		if !ok {
-			writeError(w, http.StatusForbidden, "用户不存在")
-			return
-		}
-		if user.SuperUser {
-			next.ServeHTTP(w, r)
-			return
-		}
-		manage, _ := user.Permissions["manage"].(bool)
-		if !manage {
-			writeError(w, http.StatusBadRequest, "用户权限不足")
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+	return d.requireManage(next)
 }
 
 func (d Dependencies) listWorkflows(w http.ResponseWriter, r *http.Request) {

@@ -292,7 +292,7 @@ func (d Dependencies) v2Router() http.Handler {
 
 func (d Dependencies) registerProtected(router chi.Router) {
 	d.registerProtectedCompatibility(router)
-	router.Get("/user/current", d.currentUser)
+	router.With(d.requireActiveUser).Get("/user/current", d.currentUser)
 	router.With(d.requireAdmin).Get("/user", d.listUsersV2)
 	router.With(d.requireAdmin).Get("/user/", d.listUsersV2)
 	router.With(d.requireAdmin).Post("/user", d.createUserV2)
@@ -302,9 +302,9 @@ func (d Dependencies) registerProtected(router chi.Router) {
 	router.With(d.requireAdmin).Put("/user/{username}", d.updateUserV2)
 	router.With(d.requireAdmin).Delete("/user/id/{user_id}", d.deleteUserByID)
 	router.With(d.requireAdmin).Delete("/user/name/{user_name}", d.deleteUserByName)
-	router.Get("/user/{username}", d.getUserV2)
-	router.Post("/user/avatar/{user_id}", d.uploadUserAvatar)
-	router.Get("/system/ping", func(w http.ResponseWriter, _ *http.Request) {
+	router.With(d.requireActiveUser).Get("/user/{username}", d.getUserV2)
+	router.With(d.requireActiveUser).Post("/user/avatar/{user_id}", d.uploadUserAvatar)
+	router.With(d.requireActiveUser).Get("/system/ping", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"success":      true,
 			"message":      nil,
@@ -338,9 +338,9 @@ func (d Dependencies) registerProtected(router chi.Router) {
 	router.Get("/download/paths", d.downloadPaths)
 	router.Get("/download", d.listDownloads)
 	router.Get("/download/", d.listDownloads)
-	router.Post("/download", d.submitDownload)
-	router.Post("/download/", d.submitDownload)
-	router.Post("/download/add", d.submitDownload)
+	router.With(d.requireActiveUser).Post("/download", d.submitDownload)
+	router.With(d.requireActiveUser).Post("/download/", d.submitDownload)
+	router.With(d.requireActiveUser).Post("/download/add", d.submitDownload)
 	// V2 的任务控制入口：暂停 / 续传 / 删除，只对带 MoviePilot 标签的任务生效。
 	router.Get("/download/start/{hashString}", d.startDownload)
 	router.Get("/download/stop/{hashString}", d.stopDownload)
@@ -367,7 +367,7 @@ func (d Dependencies) registerProtected(router chi.Router) {
 	router.With(d.requireManage).Put("/site/{siteid}", d.updateSite)
 	router.With(d.requireManage).Delete("/site/{siteid}", d.deleteSite)
 	router.Get("/media/recognize", d.recognizeMedia)
-	router.Get("/media/category/config", d.getCategoryConfig)
+	router.With(d.requireActiveUser).Get("/media/category/config", d.getCategoryConfig)
 	router.With(d.requireAdmin).Post("/media/category/config", d.saveCategoryConfig)
 	router.Get("/media/category", d.listMediaCategories)
 	router.Get("/media/search", d.mediaSearch)
@@ -376,21 +376,21 @@ func (d Dependencies) registerProtected(router chi.Router) {
 	router.Get("/media/groups/{tmdbid}", d.mediaGroups)
 	router.Get("/media/group/seasons/{episode_group}", d.mediaGroupSeasons)
 	router.Get("/media/{mediaid}", d.mediaDetail)
-	router.Get("/subscribe/", d.listSubscriptions)
-	router.Get("/subscribe", d.listSubscriptions)
-	router.Get("/subscribe/history/{mtype}", d.listSubscriptionHistory)
-	router.Get("/subscribe/media/{mediaid}", d.subscriptionByMedia)
-	router.Get("/subscribe/user/{username}", d.listUserSubscriptions)
-	router.Post("/subscribe/", d.createSubscription)
-	router.Post("/subscribe", d.createSubscription)
-	router.Put("/subscribe/", d.updateSubscription)
-	router.Put("/subscribe", d.updateSubscription)
-	router.Get("/subscribe/reset/{subid}", d.resetSubscription)
-	router.Put("/subscribe/status/{subid}", d.updateSubscriptionStatus)
-	router.Delete("/subscribe/history/{history_id}", d.deleteSubscriptionHistory)
-	router.Delete("/subscribe/media/{mediaid}", d.deleteSubscriptionByMedia)
-	router.Delete("/subscribe/{subid}", d.deleteSubscription)
-	router.Get("/subscribe/{subscribe_id}", d.getSubscription)
+	router.With(d.requireActiveUser).Get("/subscribe/", d.listSubscriptions)
+	router.With(d.requireActiveUser).Get("/subscribe", d.listSubscriptions)
+	router.With(d.requireActiveUser).Get("/subscribe/history/{mtype}", d.listSubscriptionHistory)
+	router.With(d.requireActiveUser).Get("/subscribe/media/{mediaid}", d.subscriptionByMedia)
+	router.With(d.requireActiveUser).Get("/subscribe/user/{username}", d.listUserSubscriptions)
+	router.With(d.requireActiveUser).Post("/subscribe/", d.createSubscription)
+	router.With(d.requireActiveUser).Post("/subscribe", d.createSubscription)
+	router.With(d.requireActiveUser).Put("/subscribe/", d.updateSubscription)
+	router.With(d.requireActiveUser).Put("/subscribe", d.updateSubscription)
+	router.With(d.requireActiveUser).Get("/subscribe/reset/{subid}", d.resetSubscription)
+	router.With(d.requireActiveUser).Put("/subscribe/status/{subid}", d.updateSubscriptionStatus)
+	router.With(d.requireActiveUser).Delete("/subscribe/history/{history_id}", d.deleteSubscriptionHistory)
+	router.With(d.requireActiveUser).Delete("/subscribe/media/{mediaid}", d.deleteSubscriptionByMedia)
+	router.With(d.requireActiveUser).Delete("/subscribe/{subid}", d.deleteSubscription)
+	router.With(d.requireActiveUser).Get("/subscribe/{subscribe_id}", d.getSubscription)
 }
 
 func (d Dependencies) login(w http.ResponseWriter, r *http.Request) {
@@ -509,16 +509,24 @@ func defaultUserSettingsMap() map[string]any {
 	}
 }
 
-func (d Dependencies) loadUserProfileMeta(ctx context.Context, userID int64) userProfileMeta {
+func (d Dependencies) loadUserProfileMetaChecked(ctx context.Context, userID int64) (userProfileMeta, error) {
 	var meta userProfileMeta
 	if userID <= 0 {
-		return meta
+		return meta, nil
 	}
 	store := d.userConfigStore()
 	if store == nil {
-		return meta
+		return meta, nil
 	}
-	_, _ = store.GetSetting(ctx, userProfileMetaKeyPrefix+strconv.FormatInt(userID, 10), &meta)
+	_, err := store.GetSetting(ctx, userProfileMetaKeyPrefix+strconv.FormatInt(userID, 10), &meta)
+	if err != nil {
+		return userProfileMeta{}, err
+	}
+	return meta, nil
+}
+
+func (d Dependencies) loadUserProfileMeta(ctx context.Context, userID int64) userProfileMeta {
+	meta, _ := d.loadUserProfileMetaChecked(ctx, userID)
 	return meta
 }
 

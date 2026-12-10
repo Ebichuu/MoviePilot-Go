@@ -58,6 +58,20 @@ func TestAPIAuthHarnessSelfConsistent(t *testing.T) {
 			expectReject: false,
 		},
 		{
+			name:         "v1 nettest targets verify_token deleted user allowed",
+			ep:           authDiffEndpoint{Method: "GET", Path: "/api/v1/system/nettest/targets", NormalizedPath: "/api/v1/system/nettest/targets", AuthTier: "verify_token"},
+			id:           authDiffIDDeletedUser,
+			expectReject: false,
+			wantStatus:   200,
+		},
+		{
+			name:         "v1 nettest targets verify_token inactive user allowed",
+			ep:           authDiffEndpoint{Method: "GET", Path: "/api/v1/system/nettest/targets", NormalizedPath: "/api/v1/system/nettest/targets", AuthTier: "verify_token"},
+			id:           authDiffIDInactiveUser,
+			expectReject: false,
+			wantStatus:   200,
+		},
+		{
 			name:         "v1 system global missing token 422",
 			ep:           authDiffEndpoint{Method: "GET", Path: "/api/v1/system/global", NormalizedPath: "/api/v1/system/global", AuthTier: "public_static_token"},
 			id:           authDiffIDAnonymous,

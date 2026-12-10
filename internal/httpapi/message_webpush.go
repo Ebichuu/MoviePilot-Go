@@ -29,10 +29,14 @@ type WebPushDispatcher interface {
 
 // subscribeWebPush 复刻 V2 `/message/webpush/subscribe`（app/api/endpoints/message.py:285–299）。
 func (d Dependencies) subscribeWebPush(w http.ResponseWriter, r *http.Request) {
-	user, ok := d.authorizedUser(r)
+	claims, ok := claimsFromContext(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "未认证")
 		return
+	}
+	username := strings.TrimSpace(claims.Username)
+	if user, found := d.authorizedUser(r); found && strings.TrimSpace(user.Username) != "" {
+		username = strings.TrimSpace(user.Username)
 	}
 	var writer webPushSubscriptionWriter
 	if wStore, ok := any(d.WebPush).(webPushSubscriptionWriter); ok && wStore != nil {
@@ -57,7 +61,7 @@ func (d Dependencies) subscribeWebPush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := writer.UpsertWebPushSubscription(r.Context(), database.WebPushSubscription{
-		Endpoint: endpoint, Username: user.Username,
+		Endpoint: endpoint, Username: username,
 		P256dh: input.Keys.P256dh, Auth: input.Keys.Auth, UserAgent: input.UserAgent,
 	}); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "WebPush 订阅保存失败")
@@ -75,7 +79,7 @@ type webPushSendRequest struct {
 // sendWebPush 复刻 V2 `/message/webpush/send`（app/api/endpoints/message.py:302–326）：
 // 单条失败不改变整体成功响应，失效订阅在发送端移除。
 func (d Dependencies) sendWebPush(w http.ResponseWriter, r *http.Request) {
-	if _, ok := d.authorizedUser(r); !ok {
+	if _, ok := claimsFromContext(r.Context()); !ok {
 		writeError(w, http.StatusUnauthorized, "未认证")
 		return
 	}

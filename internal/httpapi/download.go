@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/moviepilot-go/moviepilot-go/internal/auth"
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
@@ -355,10 +356,19 @@ type downloadTorrentView struct {
 }
 
 func (d Dependencies) listDownloads(w http.ResponseWriter, r *http.Request) {
-	user, ok := d.authorizedUser(r)
+	claims, ok := claimsFromContext(r.Context())
 	if !ok {
 		writeError(w, http.StatusForbidden, "用户身份无效")
 		return
+	}
+	user, found := d.authorizedUser(r)
+	if !found {
+		id, _ := strconv.ParseInt(claims.Subject, 10, 64)
+		user = auth.User{
+			ID:        id,
+			Username:  claims.Username,
+			SuperUser: claims.SuperUser,
+		}
 	}
 	if d.DownloadTasks == nil {
 		writeError(w, http.StatusInternalServerError, "下载任务查询暂不可用")

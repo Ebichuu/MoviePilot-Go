@@ -357,7 +357,7 @@ func TestRequireSiteUserDataManage(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	Dependencies{}.requireSiteUserDataManage(next).
 		ServeHTTP(recorder, siteUserDataRequest("/api/v2/site/userdata/refresh", "", nil))
-	if recorder.Code != http.StatusBadRequest || reached != 0 {
+	if recorder.Code != http.StatusUnauthorized || reached != 0 {
 		t.Fatalf("无登录态 = %d（reached=%d）", recorder.Code, reached)
 	}
 

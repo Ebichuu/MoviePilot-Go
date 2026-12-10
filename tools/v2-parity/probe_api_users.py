@@ -339,7 +339,7 @@ def _build_v2_users_app() -> Any:
     from fastapi import APIRouter
 
     from app.api.apiv2_utils import API_V2_STR
-    from app.api.endpoints import auth, login, mfa, user
+    from app.api.endpoints import auth, login, mfa, system, user
     from app.core.config import settings
     from app.factory import create_app
 
@@ -349,6 +349,7 @@ def _build_v2_users_app() -> Any:
     subset_v1.include_router(auth.router, prefix="/auth", tags=["auth"])
     subset_v1.include_router(user.router, prefix="/user", tags=["user"])
     subset_v1.include_router(mfa.router, prefix="/mfa", tags=["user"])
+    subset_v1.include_router(system.router, prefix="/system", tags=["system"])
 
     target_app.include_router(subset_v1, prefix=settings.API_V1_STR)
     target_app.include_router(subset_v1, prefix=API_V2_STR)

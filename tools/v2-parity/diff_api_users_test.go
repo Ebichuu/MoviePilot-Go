@@ -49,6 +49,16 @@ func TestAPIUsersMFADifferentialGoFixturesSelfConsistent(t *testing.T) {
 			got.Results["mfa:passkey_auth_finish_live"].StatusCode,
 			got.Results["mfa:passkey_auth_finish_live"].BodyText)
 	}
+	for _, id := range []string{"user:disabled_jwt_verify_token", "user:deleted_jwt_verify_token"} {
+		if got.Results[id].StatusCode != http.StatusOK {
+			t.Errorf("%s status = %d, want 200 (%s)", id, got.Results[id].StatusCode, got.Results[id].BodyText)
+		}
+	}
+	if got.Results["user:disabled_jwt_list_admin"].StatusCode != http.StatusBadRequest {
+		t.Errorf("user:disabled_jwt_list_admin status = %d, want 400 (%s)",
+			got.Results["user:disabled_jwt_list_admin"].StatusCode,
+			got.Results["user:disabled_jwt_list_admin"].BodyText)
+	}
 	if len(got.DBSnapshot.Users) != 4 {
 		t.Errorf("final DB user count = %d, want 4 (%+v)", len(got.DBSnapshot.Users), got.DBSnapshot.Users)
 	}

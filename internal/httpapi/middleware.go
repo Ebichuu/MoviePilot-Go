@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"context"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/auth"
@@ -254,18 +257,9 @@ func (d Dependencies) authenticate(next http.Handler) http.Handler {
 				writeError(w, http.StatusForbidden, "token校验不通过")
 				return
 			}
-			if userID, parseErr := strconv.ParseInt(claims.Subject, 10, 64); parseErr == nil && userID > 0 {
-				if lookup := d.userLookup(); lookup != nil {
-					if _, userErr := lookup.UserByID(r.Context(), userID); userErr != nil {
-						writeError(w, http.StatusForbidden, "用户不存在")
-						return
-					}
-				}
-				if meta := d.loadUserProfileMeta(r.Context(), userID); meta.IsActive != nil && !*meta.IsActive {
-					writeError(w, http.StatusForbidden, "用户未激活")
-					return
-				}
-			}
+			// 对齐 V2 `verify_token`（app/core/security.py:254-281）：
+			// 仅校验 JWT 签名/用途并刷新资源 Cookie，不查用户表；
+			// 用户存在性与激活态检查按 V2 依赖层级下沉到 requireActiveUser / requireManage / requireAdmin。
 			refreshResourceCookie(d.Auth, w, r, claims)
 			ctx := context.WithValue(r.Context(), claimsContextKey, claims)
 			next.ServeHTTP(w, r.WithContext(ctx))
@@ -498,19 +492,81 @@ func (d Dependencies) requireAPITokenOrBearer(next http.Handler) http.Handler {
 	})
 }
 
-func (d Dependencies) requireAdmin(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if d.userLookup() == nil {
-			if claims, ok := claimsFromContext(r.Context()); ok && claims.SuperUser {
-				next.ServeHTTP(w, r)
-				return
+// isUserNotFoundError 严格区分「用户确实不存在」与「数据库临时故障」，
+// 避免数据库查询报错被误判为 403 用户不存在而把正常用户踢回登录页。
+func isUserNotFoundError(err error) bool {
+	return errors.Is(err, pgx.ErrNoRows) || errors.Is(err, os.ErrNotExist)
+}
+
+// resolveCurrentUser 对齐 V2 `get_current_user`（checkActive=false）与 `get_current_active_user`（checkActive=true）：
+//   - 用户不存在 -> HTTP 403 "用户不存在"
+//   - 数据库/存储查询异常 -> HTTP 500（不踢出登录）
+//   - checkActive=true 且 is_active=false -> HTTP 403 "用户未激活"
+func (d Dependencies) resolveCurrentUser(w http.ResponseWriter, r *http.Request, checkActive bool) (auth.User, bool) {
+	claims, ok := claimsFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "Not authenticated")
+		return auth.User{}, false
+	}
+	lookup := d.userLookup()
+	if lookup == nil {
+		id, _ := strconv.ParseInt(claims.Subject, 10, 64)
+		return auth.User{
+			ID:        id,
+			Username:  claims.Username,
+			SuperUser: claims.SuperUser,
+		}, true
+	}
+	id, err := strconv.ParseInt(claims.Subject, 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusForbidden, "用户不存在")
+		return auth.User{}, false
+	}
+	user, err := lookup.UserByID(r.Context(), id)
+	if err != nil {
+		if isUserNotFoundError(err) {
+			writeError(w, http.StatusForbidden, "用户不存在")
+			return auth.User{}, false
+		}
+		if d.Logger != nil {
+			d.Logger.Error("查询当前用户失败", "user_id", id, "error", err)
+		}
+		writeError(w, http.StatusInternalServerError, "查询当前用户失败")
+		return auth.User{}, false
+	}
+	if checkActive {
+		meta, metaErr := d.loadUserProfileMetaChecked(r.Context(), user.ID)
+		if metaErr != nil {
+			if d.Logger != nil {
+				d.Logger.Error("读取用户激活状态失败", "user_id", user.ID, "error", metaErr)
 			}
-			writeError(w, http.StatusBadRequest, "用户权限不足")
+			writeError(w, http.StatusInternalServerError, "读取用户状态失败")
+			return auth.User{}, false
+		}
+		if meta.IsActive != nil && !*meta.IsActive {
+			writeError(w, http.StatusForbidden, "用户未激活")
+			return auth.User{}, false
+		}
+	}
+	return user, true
+}
+
+// requireActiveUser 对齐 V2 `get_current_active_user`（app/db/user_oper.py:39-58）。
+func (d Dependencies) requireActiveUser(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := d.resolveCurrentUser(w, r, true); !ok {
 			return
 		}
-		user, ok := d.authorizedUser(r)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// requireAdmin 对齐 V2 `get_current_active_superuser`（app/db/user_oper.py:91-115）：
+// 依赖 get_current_user（不存在 -> 403；数据库故障 -> 500），再校验 is_superuser（非超管 -> 400 "用户权限不足"）。
+func (d Dependencies) requireAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, ok := d.resolveCurrentUser(w, r, false)
 		if !ok {
-			writeError(w, http.StatusForbidden, "用户不存在")
 			return
 		}
 		if !user.SuperUser {
@@ -521,19 +577,12 @@ func (d Dependencies) requireAdmin(next http.Handler) http.Handler {
 	})
 }
 
+// requireManage 对齐 V2 `get_current_active_manage_user`（app/db/user_oper.py:73-89）：
+// 依赖 get_current_active_user（不存在/未激活 -> 403；数据库故障 -> 500），再校验超管或 manage 权限（不足 -> 400）。
 func (d Dependencies) requireManage(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if d.userLookup() == nil {
-			if claims, ok := claimsFromContext(r.Context()); ok && claims.SuperUser {
-				next.ServeHTTP(w, r)
-				return
-			}
-			writeError(w, http.StatusBadRequest, "用户权限不足")
-			return
-		}
-		user, ok := d.authorizedUser(r)
+		user, ok := d.resolveCurrentUser(w, r, true)
 		if !ok {
-			writeError(w, http.StatusForbidden, "用户不存在")
 			return
 		}
 		if user.SuperUser {

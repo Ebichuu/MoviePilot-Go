@@ -129,12 +129,16 @@ func TestListDownloadsBranches(t *testing.T) {
 		t.Fatalf("超管视图 = %s", body)
 	}
 
-	// 用户查询失败：403。
+	// 对齐 V2 `verify_token`（download.py:49）：仅校验 JWT 令牌本身，用户已删除或查询不可用时
+	// 回落到 JWT claims（保持普通用户视角），不返回 403 踢出登录。
 	deps.Users = downloadUserLookupFake{err: errors.New("boom")}
 	recorder = httptest.NewRecorder()
 	deps.listDownloads(recorder, downloadHTTPRequest("", "alice"))
-	if recorder.Code != http.StatusForbidden {
-		t.Fatalf("用户查询失败 = %d", recorder.Code)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("verify_token 回落 claims = %d, want 200", recorder.Code)
+	}
+	if body = recorder.Body.String(); !strings.Contains(body, "爱丽丝的剧.S01E01") || strings.Contains(body, "鲍勃的剧.S01E01") {
+		t.Fatalf("verify_token 回落 claims 视图异常 = %s", body)
 	}
 }
 

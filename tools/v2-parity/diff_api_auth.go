@@ -762,11 +762,14 @@ func authDiffExpectationsForTier(tier string) ([]authDiffExpectation, error) {
 		}, nil
 
 	case "verify_token":
+		// V2 `verify_token` (app/core/security.py:254-281) only decodes and validates the JWT
+		// signature/purpose without querying the users table, so valid non-expired tokens of
+		// deleted or disabled users are still allowed on verify_token-only endpoints.
 		return []authDiffExpectation{
 			{Identity: authDiffIDAnonymous, ExpectReject: true, ExpectedStatus: http.StatusUnauthorized},
 			{Identity: authDiffIDInvalidToken, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
-			{Identity: authDiffIDDeletedUser, ExpectReject: true, ExpectedStatus: http.StatusForbidden, ExpectedBodyContains: "用户不存在"},
-			{Identity: authDiffIDInactiveUser, ExpectReject: true, ExpectedStatus: http.StatusForbidden, ExpectedBodyContains: "用户未激活"},
+			{Identity: authDiffIDDeletedUser, ExpectReject: false},
+			{Identity: authDiffIDInactiveUser, ExpectReject: false},
 			{Identity: authDiffIDRegularUser, ExpectReject: false},
 			{Identity: authDiffIDManageUser, ExpectReject: false},
 			{Identity: authDiffIDSuperuser, ExpectReject: false},
@@ -798,11 +801,14 @@ func authDiffExpectationsForTier(tier string) ([]authDiffExpectation, error) {
 		}, nil
 
 	case "get_current_active_superuser":
+		// V2 `get_current_active_superuser` (app/db/user_oper.py:91-115) depends on `get_current_user`
+		// (not `get_current_active_user`), so a deleted user returns 403 "用户不存在" while a disabled
+		// non-superuser returns 400 "用户权限不足".
 		return []authDiffExpectation{
 			{Identity: authDiffIDAnonymous, ExpectReject: true, ExpectedStatus: http.StatusUnauthorized},
 			{Identity: authDiffIDInvalidToken, ExpectReject: true, ExpectedStatus: http.StatusForbidden},
 			{Identity: authDiffIDDeletedUser, ExpectReject: true, ExpectedStatus: http.StatusForbidden, ExpectedBodyContains: "用户不存在"},
-			{Identity: authDiffIDInactiveUser, ExpectReject: true, ExpectedStatus: http.StatusForbidden, ExpectedBodyContains: "用户未激活"},
+			{Identity: authDiffIDInactiveUser, ExpectReject: true, ExpectedStatus: http.StatusBadRequest, ExpectedBodyContains: "用户权限不足"},
 			{Identity: authDiffIDRegularUser, ExpectReject: true, ExpectedStatus: http.StatusBadRequest, ExpectedBodyContains: "用户权限不足"},
 			{Identity: authDiffIDManageUser, ExpectReject: true, ExpectedStatus: http.StatusBadRequest, ExpectedBodyContains: "用户权限不足"},
 			{Identity: authDiffIDSuperuser, ExpectReject: false},

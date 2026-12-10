@@ -582,6 +582,18 @@ func usersDiffDefaultInput(customizeWallpaperURL string) usersDiffProbeInput {
 				Headers: map[string]string{"Authorization": "Bearer {{charlie_token}}"},
 			},
 			{
+				ID:      "user:disabled_jwt_list_admin",
+				Method:  http.MethodGet,
+				Path:    "/api/v1/user/",
+				Headers: map[string]string{"Authorization": "Bearer {{charlie_token}}"},
+			},
+			{
+				ID:      "user:disabled_jwt_verify_token",
+				Method:  http.MethodGet,
+				Path:    "/api/v1/system/nettest/targets",
+				Headers: map[string]string{"Authorization": "Bearer {{charlie_token}}"},
+			},
+			{
 				ID:      "user:delete_by_name_valid",
 				Method:  http.MethodDelete,
 				Path:    "/api/v1/user/name/charlie",
@@ -597,6 +609,12 @@ func usersDiffDefaultInput(customizeWallpaperURL string) usersDiffProbeInput {
 				ID:      "user:deleted_jwt_list_admin",
 				Method:  http.MethodGet,
 				Path:    "/api/v1/user/",
+				Headers: map[string]string{"Authorization": "Bearer {{charlie_token}}"},
+			},
+			{
+				ID:      "user:deleted_jwt_verify_token",
+				Method:  http.MethodGet,
+				Path:    "/api/v1/system/nettest/targets",
 				Headers: map[string]string{"Authorization": "Bearer {{charlie_token}}"},
 			},
 
@@ -1913,7 +1931,8 @@ func usersDiffCompareResponse(id string, v2Res, goRes usersDiffResponse) (bool, 
 		"user:create_non_superuser",
 		"user:update_non_superuser_other",
 		"user:delete_by_id_non_superuser",
-		"user:avatar_upload_non_superuser_other":
+		"user:avatar_upload_non_superuser_other",
+		"user:disabled_jwt_list_admin":
 		return usersDiffCompareInsufficientPermission400(v2Res, goRes)
 
 	// Wallpapers
@@ -1922,6 +1941,10 @@ func usersDiffCompareResponse(id string, v2Res, goRes usersDiffResponse) (bool, 
 		"auth:providers_no_passkey",
 		"auth:providers_with_passkey":
 		return usersDiffCompareExactJSON(v2Res, goRes)
+
+	case "user:disabled_jwt_verify_token",
+		"user:deleted_jwt_verify_token":
+		return usersDiffCompareResponseDataExact(v2Res, goRes, true)
 
 	case "login:wallpaper_disabled":
 		return usersDiffCompareResponseSuccess(v2Res, goRes, false, false)
