@@ -216,3 +216,34 @@ func TestEnvironmentSettingsPreservesTypesAcrossReload(t *testing.T) {
 		t.Fatalf("reloaded MOVIEPILOT_AUTO_UPDATE = %#v, want release", snap["MOVIEPILOT_AUTO_UPDATE"])
 	}
 }
+
+func TestEnvironmentSettingsInvalidIntResetsToV2Default(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Config{
+		ConfigDir: dir,
+		Location:  time.UTC,
+	}
+	settings := NewEnvironmentSettings(cfg, nil)
+
+	results, err := settings.Update(context.Background(), map[string]any{
+		"TRANSFER_THREADS": "not-an-int",
+	})
+	if err != nil {
+		t.Fatalf("Update() error = %v", err)
+	}
+	res := results["TRANSFER_THREADS"]
+	if res.Failed || !res.Changed {
+		t.Fatalf("TRANSFER_THREADS result = %#v, want Changed=true Failed=false", res)
+	}
+	wantMsg := "配置项 'TRANSFER_THREADS' 的值 'not-an-int' 无效，已替换为 '1'"
+	if res.Message != wantMsg {
+		t.Fatalf("TRANSFER_THREADS message = %q, want %q", res.Message, wantMsg)
+	}
+	if got := settings.Snapshot()["TRANSFER_THREADS"]; got != int64(1) {
+		t.Fatalf("snapshot TRANSFER_THREADS = %#v, want int64(1)", got)
+	}
+	reloaded := NewEnvironmentSettings(cfg, nil)
+	if got := reloaded.Snapshot()["TRANSFER_THREADS"]; got != int64(1) {
+		t.Fatalf("reloaded TRANSFER_THREADS = %#v, want int64(1)", got)
+	}
+}

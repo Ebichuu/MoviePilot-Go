@@ -1912,9 +1912,8 @@ func sysReadDiffCompareProgressSSE(id string, v2Res, goRes sysReadDiffProbeRespo
 			}
 		}
 	} else {
-		// Idle progress: V2 emits `null` when key never started; Go emits `{enable:false, value:0, text:"", data:{}}`.
-		if goM, ok := goObj.(map[string]any); !ok || goM["enable"] != false {
-			diffs = append(diffs, fmt.Sprintf("go idle progress: %#v (want enable=false)", goObj))
+		if v2Obj != nil || goObj != nil {
+			diffs = append(diffs, fmt.Sprintf("idle progress: V2=%#v Go=%#v (want both null)", v2Obj, goObj))
 		}
 	}
 	if len(diffs) == 0 {

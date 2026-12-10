@@ -1355,6 +1355,7 @@ func opsDiffSystemWriteInput() opsDiffProbeInput {
 			"TORRENT_TAG",
 			"SEARCH_RESOURCE_PAGES",
 			"GLOBAL_IMAGE_CACHE",
+			"TRANSFER_THREADS",
 		},
 		Requests: []APIProbeRequest{
 			{
@@ -2082,17 +2083,6 @@ func opsDiffCompareSystemWriteResponse(id string, v2Res, goRes APIProbeResponse)
 			return false, fmt.Sprintf("Go success=%v (want false)", goMap["success"])
 		}
 		return true, "status=401 envelope matched"
-	case "system_write:runscheduler_unknown_jobid":
-		// V2 Scheduler.start silently no-ops unknown job IDs and returns 200 success=true.
-		// Go (mediaserver_play.go) intentionally rejects unknown job IDs with 200 success=false ("后台服务不存在").
-		if v2Res.StatusCode != http.StatusOK || goRes.StatusCode != http.StatusOK {
-			return false, fmt.Sprintf("status: V2=%d vs Go=%d", v2Res.StatusCode, goRes.StatusCode)
-		}
-		goMap, _ := goRes.JSON.(map[string]any)
-		if goMap["success"] != false {
-			return false, fmt.Sprintf("Go unknown jobid success=%v (want false)", goMap["success"])
-		}
-		return true, "Go=200 success=false (explicit unknown job rejection in mediaserver_play.go); V2=200 success=true (silent no-op)"
 	case "system_write:env_get_persisted":
 		var diffs []string
 		if v2Res.StatusCode != goRes.StatusCode {
@@ -2135,18 +2125,7 @@ func opsDiffCompareSystemWriteResponse(id string, v2Res, goRes APIProbeResponse)
 			return true, fmt.Sprintf("status=%d setting value matched", goRes.StatusCode)
 		}
 		return false, strings.Join(diffs, "; ")
-	case "system_write:env_post_invalid_int":
-		// V2 generic_type_converter resets invalid integer strings to default with a warning (success=true),
-		// whereas Go config.EnvironmentSettings strictly rejects non-integer strings (success=false) without overwriting.
-		if v2Res.StatusCode != http.StatusOK || goRes.StatusCode != http.StatusOK {
-			return false, fmt.Sprintf("status: V2=%d vs Go=%d", v2Res.StatusCode, goRes.StatusCode)
-		}
-		goMap, _ := goRes.JSON.(map[string]any)
-		if goMap["success"] != false {
-			return false, fmt.Sprintf("Go invalid int success=%v (want false)", goMap["success"])
-		}
-		return true, "Go=200 success=false (strict int validation); V2=200 success=true (fallback to default with warning)"
-	case "system_write:env_post_valid", "system_write:env_post_noop":
+	case "system_write:env_post_valid", "system_write:env_post_noop", "system_write:env_post_invalid_int":
 		var diffs []string
 		if v2Res.StatusCode != goRes.StatusCode {
 			diffs = append(diffs, fmt.Sprintf("status: V2=%d vs Go=%d", v2Res.StatusCode, goRes.StatusCode))
@@ -2163,8 +2142,8 @@ func opsDiffCompareSystemWriteResponse(id string, v2Res, goRes APIProbeResponse)
 		goData, _ := goMap["data"].(map[string]any)
 		v2Succ, _ := v2Data["success_updates"].(map[string]any)
 		goSucc, _ := goData["success_updates"].(map[string]any)
-		if !reflect.DeepEqual(sortedMapKeys(v2Succ), sortedMapKeys(goSucc)) {
-			diffs = append(diffs, fmt.Sprintf("success_updates keys: V2=%v vs Go=%v", sortedMapKeys(v2Succ), sortedMapKeys(goSucc)))
+		if !reflect.DeepEqual(v2Succ, goSucc) {
+			diffs = append(diffs, fmt.Sprintf("success_updates: V2=%#v vs Go=%#v", v2Succ, goSucc))
 		}
 		if len(diffs) == 0 {
 			return true, fmt.Sprintf("status=%d env update matched (%d keys)", goRes.StatusCode, len(goSucc))

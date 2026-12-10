@@ -32,7 +32,7 @@ func (d Dependencies) requireSystemEnvSuperuser(next http.Handler) http.Handler 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, ok := d.authorizedUser(r)
 		if !ok {
-			writeError(w, http.StatusForbidden, "用户权限不足")
+			writeError(w, http.StatusBadRequest, "用户权限不足")
 			return
 		}
 		if !user.SuperUser {

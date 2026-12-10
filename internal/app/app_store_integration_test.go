@@ -419,6 +419,24 @@ func TestSiteUserDataRefresherIntegration(t *testing.T) {
 	if _, ok, err := refresher.RefreshSiteUserData(ctx, batchSite); err == nil || ok {
 		t.Fatalf("抓取失败 = (ok=%t, err=%v)", ok, err)
 	}
+	// Cookie 过期时对齐 V2：持久化一条带 err_msg、空用户名与零指标的快照记录。
+	expiredSiteID := mustUpsertAppSite(t, store, database.Site{
+		Name: "过期站", Domain: "expired.example", URL: "https://expired.example", Adapter: "rss", Enabled: true,
+		Config: map[string]any{"rss": "/feed"},
+	})
+	search.err = errors.New("站点 Cookie 已失效")
+	if _, ok, err := refresher.RefreshSiteUserData(ctx, siteflow.BatchSite{ID: expiredSiteID, Name: "过期站", Active: true}); err == nil || ok {
+		t.Fatalf("过期 Cookie 刷新 = (ok=%t, err=%v)", ok, err)
+	}
+	expiredRows, err := store.SiteUserDataByDomain(ctx, "expired.example", "")
+	if err != nil {
+		t.Fatalf("SiteUserDataByDomain(expired.example) error = %v", err)
+	}
+	if len(expiredRows) != 1 || expiredRows[0].ErrMsg == nil || *expiredRows[0].ErrMsg != "未检测到已登陆，请检查cookies是否过期" ||
+		(expiredRows[0].Username != nil && *expiredRows[0].Username != "") ||
+		(expiredRows[0].Upload != nil && *expiredRows[0].Upload != 0) {
+		t.Fatalf("过期站点落库快照 = %#v", expiredRows)
+	}
 	// 站点被删后报错（RuntimeSiteByID 找不到）。
 	if _, ok, err := refresher.RefreshSiteUserData(ctx, siteflow.BatchSite{ID: siteID + 999}); err == nil || ok {
 		t.Fatalf("未知站点 = (ok=%t, err=%v)", ok, err)

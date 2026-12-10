@@ -486,7 +486,7 @@ func (d Dependencies) removeTransferQueueItem(w http.ResponseWriter, r *http.Req
 
 func (d Dependencies) systemProgress(w http.ResponseWriter, r *http.Request) {
 	processType := strings.TrimSpace(chi.URLParam(r, "process_type"))
-	snapshot := func() map[string]any {
+	snapshot := func() any {
 		if d.TransferTracker != nil {
 			if pct, text, active := d.TransferTracker.Progress(processType); active {
 				return map[string]any{
@@ -497,12 +497,8 @@ func (d Dependencies) systemProgress(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		return map[string]any{
-			"enable": false,
-			"value":  0,
-			"text":   "",
-			"data":   map[string]any{},
-		}
+		// 对齐 V2 `ProgressHelper.get`：任务未启动/空闲时 SSE 帧输出 `data: null`。
+		return nil
 	}
 
 	if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream") {

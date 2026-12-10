@@ -110,6 +110,28 @@ var envIntKeys = map[string]struct{}{
 	"GLOBAL_IMAGE_CACHE_DAYS":            {},
 }
 
+// envIntDefaults 声明整型系统环境配置项的 V2 默认值，用于在收到非整数输入时
+// 按 V2 Settings.generic_type_converter 语义回退到默认值并附带警告文案。
+var envIntDefaults = map[string]int64{
+	"SUBSCRIBE_RSS_INTERVAL":             30,
+	"SUBSCRIBE_SEARCH_INTERVAL":          24,
+	"COOKIECLOUD_INTERVAL":               1440,
+	"SITEDATA_REFRESH_INTERVAL":          6,
+	"SEARCH_RESOURCE_PAGES":              1,
+	"AI_AGENT_JOB_INTERVAL":              0,
+	"LLM_MAX_CONTEXT_TOKENS":             256,
+	"AI_RECOMMEND_MAX_ITEMS":             50,
+	"DATA_CLEANUP_MESSAGE_DAYS":          90,
+	"DATA_CLEANUP_DOWNLOAD_HISTORY_DAYS": 180,
+	"DATA_CLEANUP_SITE_USERDATA_DAYS":    180,
+	"DATA_CLEANUP_TRANSFER_HISTORY_DAYS": 1095,
+	"META_CACHE_EXPIRE":                  0,
+	"TRANSFER_THREADS":                   1,
+	"MEDIASERVER_SYNC_INTERVAL":          6,
+	"MAX_SEARCH_NAME_LIMIT":              3,
+	"GLOBAL_IMAGE_CACHE_DAYS":            7,
+}
+
 // envFloatKeys 声明浮点型系统环境配置项。
 var envFloatKeys = map[string]struct{}{
 	"LLM_TEMPERATURE": {},
@@ -578,9 +600,9 @@ func (s *EnvironmentSettings) Update(ctx context.Context, env map[string]any) (m
 			continue
 		}
 
-		normalized, ok, errMsg := normalizeEnvValue(key, rawVal)
+		normalized, ok, msg := normalizeEnvValue(key, rawVal)
 		if !ok {
-			results[key] = EnvironmentUpdateResult{Failed: true, Message: errMsg}
+			results[key] = EnvironmentUpdateResult{Failed: true, Message: msg}
 			continue
 		}
 
@@ -593,12 +615,12 @@ func (s *EnvironmentSettings) Update(ctx context.Context, env map[string]any) (m
 			pendingRSSInterval = &interval
 		}
 
-		if envValueEqual(staged[key], normalized) {
+		if msg == "" && envValueEqual(staged[key], normalized) {
 			results[key] = EnvironmentUpdateResult{}
 			continue
 		}
 		staged[key] = normalized
-		results[key] = EnvironmentUpdateResult{Changed: true}
+		results[key] = EnvironmentUpdateResult{Changed: true, Message: msg}
 		anyChanged = true
 	}
 
@@ -794,8 +816,16 @@ func normalizeEnvValue(key string, raw any) (any, bool, string) {
 		}
 	}
 	if _, isInt := envIntKeys[key]; isInt {
+		fallbackInt := func(raw any) (any, bool, string) {
+			defVal := envIntDefaults[key]
+			rawStr := formatEnvString(raw)
+			if s, ok := raw.(string); ok {
+				rawStr = strings.TrimSpace(s)
+			}
+			return defVal, true, fmt.Sprintf("配置项 '%s' 的值 '%s' 无效，已替换为 '%d'", key, rawStr, defVal)
+		}
 		if raw == nil {
-			return int64(0), true, ""
+			return envIntDefaults[key], true, ""
 		}
 		switch v := raw.(type) {
 		case int:
@@ -806,7 +836,7 @@ func normalizeEnvValue(key string, raw any) (any, bool, string) {
 			if v == float64(int64(v)) {
 				return int64(v), true, ""
 			}
-			return nil, false, key + " 必须为整数"
+			return fallbackInt(raw)
 		case json.Number:
 			if i, err := v.Int64(); err == nil {
 				return i, true, ""
@@ -814,14 +844,14 @@ func normalizeEnvValue(key string, raw any) (any, bool, string) {
 			if f, err := v.Float64(); err == nil && f == float64(int64(f)) {
 				return int64(f), true, ""
 			}
-			return nil, false, key + " 必须为整数"
+			return fallbackInt(raw)
 		case string:
 			if strings.ContainsAny(v, "\x00\r\n") {
 				return nil, false, fmt.Sprintf("配置项 %s 包含非法控制字符", key)
 			}
 			s := strings.TrimSpace(v)
 			if s == "" {
-				return int64(0), true, ""
+				return fallbackInt(raw)
 			}
 			if i, err := strconv.ParseInt(s, 10, 64); err == nil {
 				return i, true, ""
@@ -830,11 +860,10 @@ func normalizeEnvValue(key string, raw any) (any, bool, string) {
 				if dur, err := parseRSSInterval(s); err == nil {
 					return int64(dur / time.Minute), true, ""
 				}
-				return nil, false, "SUBSCRIBE_RSS_INTERVAL 无效"
 			}
-			return nil, false, key + " 必须为整数"
+			return fallbackInt(raw)
 		default:
-			return nil, false, key + " 必须为整数"
+			return fallbackInt(raw)
 		}
 	}
 	if _, isFloat := envFloatKeys[key]; isFloat {

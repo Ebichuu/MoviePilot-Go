@@ -1814,16 +1814,29 @@ func evaluateBGSiteSyncDifferential(
 		fmt.Sprintf("disabled.example persisted v2=%v go=%v (want false/false)", v2HasDisabled, goHasDisabled),
 	)
 
-	// 6. Verify expired site did NOT produce valid userdata in EITHER V2 or Go
-	//    (V2 persists an err_msg row with empty username; Go returns error & skips row).
+	// 6. Verify expired site persists an err_msg row with empty username and zero metrics in BOTH V2 and Go.
 	v2Exp, v2HasExp := v2DBByDomain["expired.example"]
 	goExp, goHasExp := goDBByDomain["expired.example"]
-	v2ExpFailed := !v2HasExp || (v2Exp.ErrMsg != "" && v2Exp.Username == "")
-	goExpFailed := !goHasExp || (goExp.ErrMsg != "" && goExp.Username == "")
+	var expDiffs []string
+	if !v2HasExp || !goHasExp {
+		expDiffs = append(expDiffs, fmt.Sprintf("persisted v2=%v go=%v (want true/true)", v2HasExp, goHasExp))
+	} else {
+		if v2Exp.ErrMsg == "" || goExp.ErrMsg == "" {
+			expDiffs = append(expDiffs, fmt.Sprintf("err_msg v2=%q go=%q (want non-empty)", v2Exp.ErrMsg, goExp.ErrMsg))
+		}
+		if v2Exp.Username != "" || goExp.Username != "" {
+			expDiffs = append(expDiffs, fmt.Sprintf("username v2=%q go=%q (want empty)", v2Exp.Username, goExp.Username))
+		}
+		expDiffs = append(expDiffs, bgSyncDiffCompareUserData(v2Exp, goExp)...)
+	}
+	expDetail := fmt.Sprintf("both V2 and Go persisted err_msg=%q with empty username and zero metrics", goExp.ErrMsg)
+	if len(expDiffs) > 0 {
+		expDetail = strings.Join(expDiffs, "; ")
+	}
 	record(
 		"userdata:expired_cookie_rejected",
-		v2ExpFailed && goExpFailed,
-		fmt.Sprintf("v2_err=%q go_persisted=%v", v2Exp.ErrMsg, goHasExp),
+		len(expDiffs) == 0,
+		expDetail,
 	)
 
 	// 7. Verify low-ratio warning & unread-message notifications fired on BOTH V2 and Go.

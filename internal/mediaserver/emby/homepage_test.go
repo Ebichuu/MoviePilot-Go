@@ -76,10 +76,14 @@ func TestClientHomepageLatestAndResume(t *testing.T) {
 	if err != nil || playURL != "https://emby.play.test/web/index.html#!/item?id=m-1&context=home&serverId=srv-1" {
 		t.Fatalf("PlayURLWithServer = %q err=%v", playURL, err)
 	}
+	nestedPlayURL, err := client.PlayURLWithServer("nested/item-99", "srv-1")
+	if err != nil || nestedPlayURL != "https://emby.play.test/web/index.html#!/item?id=nested/item-99&context=home&serverId=srv-1" {
+		t.Fatalf("PlayURLWithServer(nested) = %q err=%v", nestedPlayURL, err)
+	}
 	if img := client.PrimaryImageURL("m-1"); !strings.HasSuffix(img, "/Items/m-1/Images/Primary") {
 		t.Fatalf("PrimaryImageURL = %q", img)
 	}
-	if bg := client.BackdropImageURL("m-1", "bd-tag-1"); !strings.Contains(bg, "/Items/m-1/Images/Backdrop?") || !strings.Contains(bg, "tag=bd-tag-1") {
+	if bg := client.BackdropImageURL("m-1", "bd-tag-1"); !strings.HasSuffix(bg, "/Items/m-1/Images/Backdrop?tag=bd-tag-1&api_key=emby-tok") {
 		t.Fatalf("BackdropImageURL = %q", bg)
 	}
 	if libURL := client.LibraryURL("lib-1", "srv-1"); libURL != "https://emby.play.test/web/index.html#!/videos?serverId=srv-1&parentId=lib-1" {

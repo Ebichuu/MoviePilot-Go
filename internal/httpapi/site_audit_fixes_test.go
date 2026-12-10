@@ -611,6 +611,9 @@ func TestResourceCookieSSERoutesForProgressAndSubtitles(t *testing.T) {
 		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
 			t.Fatalf("SSE %s Content-Type = %q, want text/event-stream", ssePath, ct)
 		}
+		if ssePath == "/api/v1/system/progress/batchrename" && !strings.Contains(rec.Body.String(), "data: null\n\n") {
+			t.Fatalf("idle SSE /system/progress body = %q, want data: null", rec.Body.String())
+		}
 	}
 }
 

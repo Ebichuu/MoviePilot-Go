@@ -3,6 +3,9 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -430,6 +433,7 @@ func (d Dependencies) mediaServerLatest(w http.ResponseWriter, r *http.Request) 
 	for i := range result {
 		result[i].Link = rewriteContainerBrowserURL(result[i].Link, r)
 		result[i].URL = rewriteContainerBrowserURL(result[i].URL, r)
+		result[i].Image = signMediaServerImageURL(result[i].Image, d.Config.ResourceSecret)
 	}
 	writeJSON(w, http.StatusOK, result)
 }
@@ -462,6 +466,7 @@ func (d Dependencies) mediaServerPlaying(w http.ResponseWriter, r *http.Request)
 	for i := range result {
 		result[i].Link = rewriteContainerBrowserURL(result[i].Link, r)
 		result[i].URL = rewriteContainerBrowserURL(result[i].URL, r)
+		result[i].Image = signMediaServerImageURL(result[i].Image, d.Config.ResourceSecret)
 	}
 	writeJSON(w, http.StatusOK, result)
 }
@@ -507,8 +512,31 @@ func (d Dependencies) mediaServerLibrary(w http.ResponseWriter, r *http.Request)
 	}
 	for i := range result {
 		result[i].Link = rewriteContainerBrowserURL(result[i].Link, r)
+		result[i].Image = signMediaServerImageURL(result[i].Image, d.Config.ResourceSecret)
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+const mediaServerImageProxyPurpose = "image-proxy"
+
+// signMediaServerImageURL 对齐 V2 `MediaServerChain._sign_image_url`（app/utils/security.py:429-502）：
+// 当配置了 ResourceSecret 时，为 http/https 图片地址追加确定性 HMAC-SHA256 fragment 签名
+// `#mp_sig=<hex>&mp_purpose=image-proxy`，确保与 V2 返回的图片地址逐字节一致。
+func signMediaServerImageURL(rawURL, resourceSecret string) string {
+	if rawURL == "" || resourceSecret == "" {
+		return rawURL
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return rawURL
+	}
+	parsed.Fragment = ""
+	cleanURL := parsed.String()
+	mac := hmac.New(sha256.New, []byte(resourceSecret))
+	mac.Write([]byte(mediaServerImageProxyPurpose + "\n" + cleanURL))
+	sig := hex.EncodeToString(mac.Sum(nil))
+	parsed.Fragment = "mp_sig=" + sig + "&mp_purpose=" + mediaServerImageProxyPurpose
+	return parsed.String()
 }
 
 // rewriteContainerBrowserURL 在未显式配置外部 play_host 时，把形如 `http://emby:8096/...`

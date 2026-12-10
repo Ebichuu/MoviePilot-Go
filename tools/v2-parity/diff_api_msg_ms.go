@@ -41,6 +41,7 @@ import (
 
 const (
 	msgMsDiffAPIToken       = "parity-msg-ms-api-token-2026"
+	msgMsDiffResourceSecret = "msg-ms-diff-resource-secret"
 	msgMsDiffEmbyAPIKey     = "parity-emby-api-key-2026"
 	msgMsDiffEmbyServerName = "HomeEmby"
 	msgMsDiffEmbyServerID   = "emby-srv-01"
@@ -79,6 +80,7 @@ type msgMsDiffSeedMSItem struct {
 type msgMsDiffProbeInput struct {
 	Module                 string                 `json:"module"`
 	APIToken               string                 `json:"api_token"`
+	ResourceSecret         string                 `json:"resource_secret,omitempty"`
 	EmbyHost               string                 `json:"emby_host,omitempty"`
 	JellyfinHost           string                 `json:"jellyfin_host,omitempty"`
 	PlexHost               string                 `json:"plex_host,omitempty"`
@@ -1429,9 +1431,10 @@ func msgMsDiffMediaServerInput(embyHost string) msgMsDiffProbeInput {
 	jsonHeaders := map[string]string{"X-API-KEY": msgMsDiffAPIToken, "Content-Type": "application/json"}
 
 	return msgMsDiffProbeInput{
-		Module:   "mediaserver",
-		APIToken: msgMsDiffAPIToken,
-		EmbyHost: embyHost,
+		Module:         "mediaserver",
+		APIToken:       msgMsDiffAPIToken,
+		ResourceSecret: msgMsDiffResourceSecret,
+		EmbyHost:       embyHost,
 		SeedSettings: map[string]any{
 			"MediaServers": []map[string]any{
 				{
@@ -1833,7 +1836,7 @@ func msgMsDiffRunGoProbe(
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	authSvc := auth.NewService(nil, "msg-ms-diff-jwt-secret", "msg-ms-diff-resource-secret", time.Hour)
+	authSvc := auth.NewService(nil, "msg-ms-diff-jwt-secret", msgMsDiffResourceSecret, time.Hour)
 
 	var (
 		eventsMu         sync.Mutex
@@ -1850,6 +1853,7 @@ func msgMsDiffRunGoProbe(
 		LocalMediaIndex:      store,
 		Config: config.Config{
 			APIToken:          input.APIToken,
+			ResourceSecret:    input.ResourceSecret,
 			BootstrapUsername: "admin",
 			ConfigDir:         store.tmpDir,
 			MaxRequestBody:    4 << 20,
@@ -2330,37 +2334,10 @@ func msgMsDiffComparePlaySuccess(v2Res, goRes APIProbeResponse) (bool, string) {
 	}
 	v2URL, _ := v2Data["url"].(string)
 	goURL, _ := goData["url"].(string)
-	if msgMsDiffNormalizePlayURL(v2URL) != msgMsDiffNormalizePlayURL(goURL) {
+	if v2URL != goURL {
 		return false, fmt.Sprintf("data.url: V2=%q vs Go=%q", v2URL, goURL)
 	}
 	return true, fmt.Sprintf("status=%d play payload matched (%s)", goRes.StatusCode, goData["item_id"])
-}
-
-func msgMsDiffNormalizePlayURL(raw string) string {
-	// Normalize URL-escaped slash in item id (`nested/item-99` vs `nested%2Fitem-99`) while
-	// keeping host, path, fragment route, and all query params strictly checked.
-	unesc, err := url.QueryUnescape(raw)
-	if err != nil {
-		return raw
-	}
-	return unesc
-}
-
-func msgMsDiffStripImageSig(raw string) string {
-	// V2 MediaServerChain._sign_image_url appends `#mp_sig=...&mp_purpose=image_proxy`
-	// to local image URLs; strip only the fragment signature and normalize query param
-	// ordering for cross-runtime comparison.
-	if idx := strings.Index(raw, "#mp_sig="); idx >= 0 {
-		raw = raw[:idx]
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil {
-		return raw
-	}
-	if parsed.RawQuery != "" {
-		parsed.RawQuery = parsed.Query().Encode()
-	}
-	return parsed.String()
 }
 
 // msgMsDiffCompareExistsLocalTVSeasonHit handles GET /mediaserver/exists?tmdbid=83867&season=1.
@@ -2410,8 +2387,8 @@ func msgMsDiffCompareLibraries(v2Res, goRes APIProbeResponse) (bool, string) {
 				return false, fmt.Sprintf("library[%d].%s: V2=%#v vs Go=%#v", i, field, v2Item[field], goItem[field])
 			}
 		}
-		v2Img := msgMsDiffStripImageSig(fmt.Sprint(v2Item["image"]))
-		goImg := msgMsDiffStripImageSig(fmt.Sprint(goItem["image"]))
+		v2Img := fmt.Sprint(v2Item["image"])
+		goImg := fmt.Sprint(goItem["image"])
 		if v2Img != goImg {
 			return false, fmt.Sprintf("library[%d].image: V2=%q vs Go=%q", i, v2Img, goImg)
 		}
@@ -2439,8 +2416,8 @@ func msgMsDiffComparePlayItems(v2Res, goRes APIProbeResponse) (bool, string) {
 				return false, fmt.Sprintf("item[%d].%s: V2=%#v vs Go=%#v", i, field, v2Item[field], goItem[field])
 			}
 		}
-		v2Img := msgMsDiffStripImageSig(fmt.Sprint(v2Item["image"]))
-		goImg := msgMsDiffStripImageSig(fmt.Sprint(goItem["image"]))
+		v2Img := fmt.Sprint(v2Item["image"])
+		goImg := fmt.Sprint(goItem["image"])
 		if v2Img != goImg {
 			return false, fmt.Sprintf("item[%d].image: V2=%q vs Go=%q", i, v2Img, goImg)
 		}

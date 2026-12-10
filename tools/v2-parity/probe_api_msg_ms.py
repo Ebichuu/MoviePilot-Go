@@ -251,6 +251,8 @@ def _bootstrap_v2_env(
 
     SystemUtils.is_docker = staticmethod(lambda: False)
     settings.API_TOKEN = api_token
+    if payload.get("resource_secret"):
+        settings.RESOURCE_SECRET_KEY = str(payload["resource_secret"])
     settings.COOKIECLOUD_ENABLE_LOCAL = False
     if payload.get("webpush_vapid_private_key"):
         settings.VAPID["privateKey"] = str(payload["webpush_vapid_private_key"])

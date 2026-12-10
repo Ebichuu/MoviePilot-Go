@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/events"
@@ -118,6 +120,22 @@ func (r *siteUserDataRefresher) RefreshSiteUserData(
 		if r.logger != nil {
 			r.logger.Warn("刷新站点用户数据失败", "site_id", runtimeSite.ID, "domain", runtimeSite.Domain, "error", err)
 		}
+		if ctx.Err() == nil && isSiteCookieExpiredError(err) {
+			errMsg := "未检测到已登陆，请检查cookies是否过期"
+			now := time.Now()
+			updatedTime := now.Format("15:04:05")
+			failedData := indexer.SiteUserData{
+				Domain:                runtimeSite.Domain,
+				SeedingInfo:           [][]int64{},
+				MessageUnreadContents: [][]any{},
+				ErrMsg:                &errMsg,
+				UpdatedDay:            now.Format("2006-01-02"),
+				UpdatedTime:           &updatedTime,
+			}
+			if saveErr := r.store.SaveSiteUserData(ctx, runtimeSite.Domain, runtimeSite.Name, databaseSiteUserData(failedData)); saveErr != nil && r.logger != nil {
+				r.logger.Warn("保存站点用户数据错误记录失败", "site_id", runtimeSite.ID, "domain", runtimeSite.Domain, "error", saveErr)
+			}
+		}
 		return indexer.SiteUserData{}, false, err
 	}
 	if err := r.store.SaveSiteUserData(ctx, runtimeSite.Domain, runtimeSite.Name, databaseSiteUserData(userData)); err != nil {
@@ -151,6 +169,16 @@ func (r *siteUserDataRefresher) HandleSiteUserDataRefresh(ctx context.Context) e
 	}
 	_, err = batch.RefreshAll(ctx, nil)
 	return err
+}
+
+func isSiteCookieExpiredError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(err.Error()))
+	return strings.Contains(msg, "cookie") ||
+		strings.Contains(msg, "未登录") ||
+		strings.Contains(msg, "未检测到已登陆")
 }
 
 func databaseSiteUserData(data indexer.SiteUserData) database.SiteUserData {

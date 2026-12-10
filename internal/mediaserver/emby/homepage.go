@@ -115,12 +115,11 @@ func (c *Client) BackdropImageURL(itemID, imageTag string) string {
 	if c == nil || c.baseURL == nil || itemID == "" || imageTag == "" {
 		return ""
 	}
-	params := url.Values{}
-	params.Set("tag", imageTag)
+	query := "tag=" + url.QueryEscape(imageTag)
 	if c.token != "" {
-		params.Set("api_key", c.token)
+		query += "&api_key=" + url.QueryEscape(c.token)
 	}
-	return strings.TrimRight(c.baseURL.String(), "/") + "/Items/" + url.PathEscape(itemID) + "/Images/Backdrop?" + params.Encode()
+	return strings.TrimRight(c.baseURL.String(), "/") + "/Items/" + url.PathEscape(itemID) + "/Images/Backdrop?" + query
 }
 
 // PlayURLWithServer 按 V2 `get_play_url` 拼装带 serverId 的条目播放链接。
@@ -131,14 +130,15 @@ func (c *Client) PlayURLWithServer(itemID, serverID string) (string, error) {
 		return "", newError(ErrorCodeInvalidArgument, 0, nil)
 	}
 	base := strings.TrimRight(c.playHost.String(), "/")
+	escapedItemID := strings.ReplaceAll(url.QueryEscape(itemID), "%2F", "/")
 	if c.serverType == "jellyfin" {
-		query := "id=" + url.QueryEscape(itemID)
+		query := "id=" + escapedItemID
 		if serverID != "" {
 			query += "&serverId=" + url.QueryEscape(serverID)
 		}
 		return base + "/web/index.html#!/details?" + query, nil
 	}
-	query := "id=" + url.QueryEscape(itemID) + "&context=home"
+	query := "id=" + escapedItemID + "&context=home"
 	if serverID != "" {
 		query += "&serverId=" + url.QueryEscape(serverID)
 	}

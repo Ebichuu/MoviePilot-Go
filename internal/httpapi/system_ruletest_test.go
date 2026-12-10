@@ -125,19 +125,25 @@ func TestSystemRunScheduler(t *testing.T) {
 		t.Fatalf("无调度器 = %+v", body)
 	}
 
-	// 调度器不认识该服务 / 执行失败都是同一文案。
-	for _, runner := range []*fakeSchedulerRunner{
-		{triggered: false},
-		{triggered: true, err: errors.New("boom")},
-	} {
-		recorder = httptest.NewRecorder()
-		Dependencies{Scheduler: runner}.systemRunScheduler(recorder, httptest.NewRequest(http.MethodGet, "/system/runscheduler?jobid=rss", nil))
-		if body := decodeResponseBody(t, recorder.Body.Bytes()); body.Success || body.Message != "后台服务不存在" {
-			t.Fatalf("调度失败 = %+v", body)
-		}
-		if len(runner.jobs) != 1 || runner.jobs[0] != "rss" {
-			t.Fatalf("jobid 未透传: %v", runner.jobs)
-		}
+	// 调度器不认识该服务时对齐 V2 返回 success=true（静默 no-op）；执行报错返回 success=false。
+	unknownRunner := &fakeSchedulerRunner{triggered: false}
+	recorder = httptest.NewRecorder()
+	Dependencies{Scheduler: unknownRunner}.systemRunScheduler(recorder, httptest.NewRequest(http.MethodGet, "/system/runscheduler?jobid=unknown", nil))
+	if body := decodeResponseBody(t, recorder.Body.Bytes()); !body.Success {
+		t.Fatalf("未知 jobid = %+v, want success=true", body)
+	}
+	if len(unknownRunner.jobs) != 1 || unknownRunner.jobs[0] != "unknown" {
+		t.Fatalf("jobid 未透传: %v", unknownRunner.jobs)
+	}
+
+	errRunner := &fakeSchedulerRunner{triggered: true, err: errors.New("boom")}
+	recorder = httptest.NewRecorder()
+	Dependencies{Scheduler: errRunner}.systemRunScheduler(recorder, httptest.NewRequest(http.MethodGet, "/system/runscheduler?jobid=rss", nil))
+	if body := decodeResponseBody(t, recorder.Body.Bytes()); body.Success || body.Message != "后台服务不存在" {
+		t.Fatalf("调度失败 = %+v", body)
+	}
+	if len(errRunner.jobs) != 1 || errRunner.jobs[0] != "rss" {
+		t.Fatalf("jobid 未透传: %v", errRunner.jobs)
 	}
 
 	// 成功触发。

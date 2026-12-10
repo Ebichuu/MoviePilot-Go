@@ -43,10 +43,10 @@ func (d Dependencies) systemRunScheduler(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "后台服务不可用"})
 		return
 	}
-	triggered, err := d.Scheduler.RunScheduler(r.Context(), jobID)
-	if err != nil || !triggered {
+	if _, err := d.Scheduler.RunScheduler(r.Context(), jobID); err != nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "后台服务不存在"})
 		return
 	}
+	// 对齐 V2 `system.py:run_scheduler`：未知 jobid 静默 no-op 并返回 200 success=true。
 	writeJSON(w, http.StatusOK, Response{Success: true})
 }
