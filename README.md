@@ -69,7 +69,7 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
 
 > **对齐判定规则**：只有经过上游 Python V2（`v2.15.6`）与 Go 后端**双边实测**且 **100% 通过**的模块才标记为 `ALIGNED`（已对齐）；静态清单检查与 Go 单侧行为测试仅作为覆盖清单，统一标记为 `UNVERIFIED_INVENTORY`，**不计入已对齐**。凡对比器存在安全加固、上游 V2 缺陷、闭源替身、有意兼容差异或字段归一化的域，均在 `条件/说明` 列与下方清单中显式标注（并在 `go run ./tools/v2-parity` 报告与单元测试中强制校验）。
 
-当前实测汇总（`go run ./tools/v2-parity -v2-root <moviepilot_v2> -require-v2`）：**30/30** 个双边实测域全部 `ALIGNED`（**1,263/1,263** 用例通过，0 未记录偏差；其中 **11** 个域为 `0` 条件严格一致，**19** 个域含共 **36** 项显式登记的条件放行，详见下方清单）；另有 16 个静态/Go 单侧检查域（`273/273`）保持 `UNVERIFIED_INVENTORY`。
+当前实测汇总（`go run ./tools/v2-parity -v2-root <moviepilot_v2> -require-v2`）：**30/30** 个双边实测域全部 `ALIGNED`（**1,282/1,282** 用例通过，0 未记录偏差；其中 **11** 个域为 `0` 条件严格一致，**19** 个域含共 **36** 项显式登记的条件放行，详见下方清单）；另有 16 个静态/Go 单侧检查域（`273/273`）保持 `UNVERIFIED_INVENTORY`。
 
 | 域 / 模块 | 分级 | 状态 | 双边实测用例 | 条件/说明 | 覆盖范围 |
 | --- | --- | --- | --- | --- | --- |
@@ -98,9 +98,9 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
 | `api_torrent_cache` | Priority-3 | `ALIGNED` | `12/12` | `0`（严格一致） | `/torrent/*` 种子缓存查询、重识别、刷新与清理接口 |
 | `api_plugin` | Priority-3 | `ALIGNED` | `38/38` | `1 项条件` | Go 原生 `/plugin/*`（22 个在范围内插件列表/配置/数据/表单/页面/远程组件/图标/状态接口） |
 | `api_system_read` | Priority-3 | `ALIGNED` | `70/70` | `3 项条件` | 剩余 `/system/*` 只读、诊断、网络测试、图片代理（含 ETag/SSRF 防护）、日志下载与实时日志/进度 SSE 接口 |
-| `bg_download_transfer` | Background | `ALIGNED` | `14/14` | `0`（严格一致） | 生产运行时 `downloadflow`/`organizationflow`（qBittorrent + Transmission）下载完成扫描、标签流转、自动入库文件树与整理历史落库闭环 |
-| `bg_subscribe_refresh_rss` | Background | `ALIGNED` | `11/11` | `1 项条件` | 生产运行时 `subscriptionflow.RSSHandler` + `downloadflow` 订阅 RSS 轮询、自动匹配、洗版梯度升级、下载提交与状态收敛闭环 |
-| `bg_delete_linkage` | Background | `ALIGNED` | `9/9` | `0`（严格一致） | `app.go` 生产装配 `DownloadDeleteLinkage` 整理历史删除 → 源文件/下载任务联动清理（含 `move` 模式删种判定与下载中删除联动） |
+| `bg_download_transfer` | Background | `ALIGNED` | `22/22` | `0`（严格一致） | 生产运行时 `downloadflow`/`organizationflow`（qBittorrent + Transmission）下载完成扫描、标签流转、自动入库文件树与整理历史落库闭环 |
+| `bg_subscribe_refresh_rss` | Background | `ALIGNED` | `13/13` | `1 项条件` | 生产运行时 `subscriptionflow.RSSHandler` + `downloadflow` 订阅 RSS 轮询、自动匹配、洗版梯度升级、下载提交与状态收敛闭环 |
+| `bg_delete_linkage` | Background | `ALIGNED` | `18/18` | `0`（严格一致） | `app.go` 生产装配 `DownloadDeleteLinkage`（qBittorrent + Transmission）整理历史删除 → 源文件/下载任务联动清理（含 `move` 模式删种判定与下载中删除联动） |
 | `bg_site_sync` | Background | `ALIGNED` | `13/13` | `2 项条件` | 生产运行时 `site_signin` 与 `site_userdata_refresh` 站点连通性/签到检测、NexusPHP 用户数据解析落库、统计更新及低分享率/未读消息通知副作用 |
 | `bg_mediaserver_sync` | Background | `ALIGNED` | `38/38` | `0`（严格一致） | 生产运行时 `mediaserver_sync` Emby / Jellyfin 媒体库全量同步、增量入库更新与下架条目清理闭环 |
 
