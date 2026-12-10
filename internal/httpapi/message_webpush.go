@@ -34,8 +34,15 @@ func (d Dependencies) subscribeWebPush(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "未认证")
 		return
 	}
-	writer, ok := any(d.Store).(webPushSubscriptionWriter)
-	if !ok {
+	var writer webPushSubscriptionWriter
+	if wStore, ok := any(d.WebPush).(webPushSubscriptionWriter); ok && wStore != nil {
+		writer = wStore
+	} else if d.Store != nil {
+		if wStore, ok := any(d.Store).(webPushSubscriptionWriter); ok && wStore != nil {
+			writer = wStore
+		}
+	}
+	if writer == nil {
 		writeError(w, http.StatusServiceUnavailable, "WebPush 订阅存储未初始化")
 		return
 	}

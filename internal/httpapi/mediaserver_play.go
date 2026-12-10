@@ -19,6 +19,10 @@ func (d Dependencies) mediaServerPlay(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "未配置媒体服务器"})
 		return
 	}
+	if d.MediaServerClients != nil && len(d.MediaServerClients.ListMediaServerClients(r.Context())) == 0 {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "未配置媒体服务器"})
+		return
+	}
 	playback, found, err := d.MediaServerPlayback.PlayMediaServerItem(r.Context(), itemID)
 	if err != nil || !found || strings.TrimSpace(playback.URL) == "" {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "未找到播放地址"})

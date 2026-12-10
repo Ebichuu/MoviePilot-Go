@@ -95,13 +95,15 @@ type LocalMediaIndexSource interface {
 }
 
 type RemoteMediaInfo struct {
-	Title        string `json:"title"`
-	Type         string `json:"type"`
-	Year         string `json:"year"`
-	TMDBID       int64  `json:"tmdbid"`
-	Season       *int   `json:"season"`
-	TotalEpisode int    `json:"total_episode"`
-	Path         string `json:"path"`
+	Title        string        `json:"title"`
+	Type         string        `json:"type"`
+	Year         string        `json:"year"`
+	TMDBID       int64         `json:"tmdb_id"`
+	LegacyTMDBID int64         `json:"tmdbid,omitempty"`
+	Season       *int          `json:"season"`
+	Seasons      map[int][]int `json:"seasons,omitempty"`
+	TotalEpisode int           `json:"total_episode"`
+	Path         string        `json:"path"`
 }
 
 type RemoteMediaSource interface {
@@ -280,7 +282,11 @@ func (d Dependencies) mediaServerClients(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusOK, []MediaServerClient{})
 		return
 	}
-	writeJSON(w, http.StatusOK, d.MediaServerClients.ListMediaServerClients(r.Context()))
+	clients := d.MediaServerClients.ListMediaServerClients(r.Context())
+	if clients == nil {
+		clients = []MediaServerClient{}
+	}
+	writeJSON(w, http.StatusOK, clients)
 }
 
 func (d Dependencies) mediaServerExists(w http.ResponseWriter, r *http.Request) {
@@ -288,12 +294,20 @@ func (d Dependencies) mediaServerExists(w http.ResponseWriter, r *http.Request) 
 		Title: r.URL.Query().Get("title"), Year: r.URL.Query().Get("year"), Type: r.URL.Query().Get("mtype"),
 	}
 	if raw := strings.TrimSpace(r.URL.Query().Get("tmdbid")); raw != "" {
-		query.TMDBID, _ = strconv.ParseInt(raw, 10, 64)
+		parsed, parseErr := strconv.ParseInt(raw, 10, 64)
+		if parseErr != nil {
+			writeError(w, http.StatusUnprocessableEntity, "tmdbid 参数无效")
+			return
+		}
+		query.TMDBID = parsed
 	}
 	if raw := strings.TrimSpace(r.URL.Query().Get("season")); raw != "" {
-		if season, parseErr := strconv.Atoi(raw); parseErr == nil {
-			query.Season = &season
+		season, parseErr := strconv.Atoi(raw)
+		if parseErr != nil {
+			writeError(w, http.StatusUnprocessableEntity, "season 参数无效")
+			return
 		}
+		query.Season = &season
 	}
 	if d.LocalMediaIndex == nil {
 		writeError(w, http.StatusOK, "未找到媒体")
@@ -323,6 +337,18 @@ func (d Dependencies) mediaServerExistsRemote(w http.ResponseWriter, r *http.Req
 			writeError(w, http.StatusBadGateway, "媒体服务器请求失败")
 			return
 		}
+		if len(result) == 0 {
+			writeJSON(w, http.StatusOK, map[int][]int{})
+			return
+		}
+		if input.Season != nil {
+			eps := result[*input.Season]
+			if eps == nil {
+				eps = []int{}
+			}
+			writeJSON(w, http.StatusOK, map[int][]int{*input.Season: eps})
+			return
+		}
 		writeJSON(w, http.StatusOK, result)
 		return
 	}
@@ -340,6 +366,9 @@ func (d Dependencies) mediaServerNotExists(w http.ResponseWriter, r *http.Reques
 		if err != nil {
 			writeError(w, http.StatusBadGateway, "媒体服务器请求失败")
 			return
+		}
+		if result == nil {
+			result = []map[string]any{}
 		}
 		writeJSON(w, http.StatusOK, result)
 		return
@@ -367,21 +396,36 @@ func readRemoteMediaInfoRequest(r *http.Request, maxBytes int64) (RemoteMediaInf
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return RemoteMediaInfo{}, errors.New("invalid media server request")
 	}
+	if input.TMDBID == 0 && input.LegacyTMDBID != 0 {
+		input.TMDBID = input.LegacyTMDBID
+	}
 	return input, nil
 }
 
 func (d Dependencies) mediaServerLatest(w http.ResponseWriter, r *http.Request) {
-	if d.MediaServerLibraries == nil {
-		writeJSON(w, http.StatusOK, []MediaServerPlayItem{})
+	server := strings.TrimSpace(r.URL.Query().Get("server"))
+	if server == "" {
+		writeError(w, http.StatusUnprocessableEntity, "缺少媒体服务器名称")
 		return
 	}
-	count := mediaServerCount(r, 20, 100)
+	count, err := mediaServerStrictCount(r, 20, 100)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "count 参数无效")
+		return
+	}
+	if d.MediaServerLibraries == nil {
+		writeError(w, http.StatusBadGateway, "媒体服务器请求失败")
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), mediaServerLibraryTimeout)
 	defer cancel()
-	result, err := d.MediaServerLibraries.ListMediaServerLatest(ctx, r.URL.Query().Get("server"), count)
+	result, err := d.MediaServerLibraries.ListMediaServerLatest(ctx, server, count)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "媒体服务器请求失败")
 		return
+	}
+	if result == nil {
+		result = []MediaServerPlayItem{}
 	}
 	for i := range result {
 		result[i].Link = rewriteContainerBrowserURL(result[i].Link, r)
@@ -391,17 +435,29 @@ func (d Dependencies) mediaServerLatest(w http.ResponseWriter, r *http.Request) 
 }
 
 func (d Dependencies) mediaServerPlaying(w http.ResponseWriter, r *http.Request) {
-	if d.MediaServerLibraries == nil {
-		writeJSON(w, http.StatusOK, []MediaServerPlayItem{})
+	server := strings.TrimSpace(r.URL.Query().Get("server"))
+	if server == "" {
+		writeError(w, http.StatusUnprocessableEntity, "缺少媒体服务器名称")
 		return
 	}
-	count := mediaServerCount(r, 12, 100)
+	count, err := mediaServerStrictCount(r, 12, 100)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, "count 参数无效")
+		return
+	}
+	if d.MediaServerLibraries == nil {
+		writeError(w, http.StatusBadGateway, "媒体服务器请求失败")
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), mediaServerLibraryTimeout)
 	defer cancel()
-	result, err := d.MediaServerLibraries.ListMediaServerPlaying(ctx, r.URL.Query().Get("server"), count)
+	result, err := d.MediaServerLibraries.ListMediaServerPlaying(ctx, server, count)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "媒体服务器请求失败")
 		return
+	}
+	if result == nil {
+		result = []MediaServerPlayItem{}
 	}
 	for i := range result {
 		result[i].Link = rewriteContainerBrowserURL(result[i].Link, r)
@@ -414,8 +470,13 @@ func (d Dependencies) mediaServerPlaying(w http.ResponseWriter, r *http.Request)
 const mediaServerLibraryTimeout = 10 * time.Second
 
 func (d Dependencies) mediaServerLibrary(w http.ResponseWriter, r *http.Request) {
+	server := strings.TrimSpace(r.URL.Query().Get("server"))
+	if server == "" {
+		writeError(w, http.StatusUnprocessableEntity, "缺少媒体服务器名称")
+		return
+	}
 	if d.MediaServerLibraries == nil {
-		writeJSON(w, http.StatusOK, []MediaServerLibrary{})
+		writeError(w, http.StatusBadGateway, "媒体服务器请求失败")
 		return
 	}
 	hidden := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("hidden")), "true")
@@ -423,10 +484,13 @@ func (d Dependencies) mediaServerLibrary(w http.ResponseWriter, r *http.Request)
 	// 这里给整次调用一个上限，快速返回如实的失败信息，而不是把前端挂住。
 	ctx, cancel := context.WithTimeout(r.Context(), mediaServerLibraryTimeout)
 	defer cancel()
-	result, err := d.MediaServerLibraries.ListMediaServerLibraries(ctx, r.URL.Query().Get("server"), hidden)
+	result, err := d.MediaServerLibraries.ListMediaServerLibraries(ctx, server, hidden)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "媒体服务器请求失败")
 		return
+	}
+	if result == nil {
+		result = []MediaServerLibrary{}
 	}
 	if d.Store != nil {
 		for i := range result {
@@ -489,4 +553,26 @@ func mediaServerCount(r *http.Request, fallback, max int) int {
 		return max
 	}
 	return count
+}
+
+func mediaServerStrictCount(r *http.Request, fallback, max int) (int, error) {
+	values, exists := r.URL.Query()["count"]
+	if !exists || len(values) == 0 {
+		return fallback, nil
+	}
+	raw := strings.TrimSpace(values[len(values)-1])
+	if raw == "" {
+		return 0, errors.New("empty count")
+	}
+	count, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, err
+	}
+	if count < 1 {
+		return fallback, nil
+	}
+	if count > max {
+		return max, nil
+	}
+	return count, nil
 }

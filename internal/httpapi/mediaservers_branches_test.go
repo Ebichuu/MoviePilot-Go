@@ -238,9 +238,12 @@ func TestMediaServerRoutesWithoutRuntime(t *testing.T) {
 		status                   int
 	}{
 		{http.MethodGet, "/api/v1/mediaserver/clients", "", `[]`, http.StatusOK},
-		{http.MethodGet, "/api/v1/mediaserver/library", "", `[]`, http.StatusOK},
-		{http.MethodGet, "/api/v1/mediaserver/latest", "", `[]`, http.StatusOK},
-		{http.MethodGet, "/api/v1/mediaserver/playing", "", `[]`, http.StatusOK},
+		{http.MethodGet, "/api/v1/mediaserver/library", "", `{"success":false,"message":"缺少媒体服务器名称","data":{}}`, http.StatusUnprocessableEntity},
+		{http.MethodGet, "/api/v1/mediaserver/latest", "", `{"success":false,"message":"缺少媒体服务器名称","data":{}}`, http.StatusUnprocessableEntity},
+		{http.MethodGet, "/api/v1/mediaserver/playing", "", `{"success":false,"message":"缺少媒体服务器名称","data":{}}`, http.StatusUnprocessableEntity},
+		{http.MethodGet, "/api/v1/mediaserver/library?server=home", "", `{"success":false,"message":"媒体服务器请求失败","data":{}}`, http.StatusBadGateway},
+		{http.MethodGet, "/api/v1/mediaserver/latest?server=home", "", `{"success":false,"message":"媒体服务器请求失败","data":{}}`, http.StatusBadGateway},
+		{http.MethodGet, "/api/v1/mediaserver/playing?server=home", "", `{"success":false,"message":"媒体服务器请求失败","data":{}}`, http.StatusBadGateway},
 		{http.MethodPost, "/api/v1/mediaserver/exists_remote", `{"title":"Show"}`, `{}`, http.StatusOK},
 		{http.MethodPost, "/api/v1/mediaserver/notexists", `{"title":"Show"}`, `[]`, http.StatusOK},
 	}
@@ -280,9 +283,9 @@ func TestMediaServerRouteErrorsFromRuntime(t *testing.T) {
 	cases := []struct {
 		method, path, body string
 	}{
-		{http.MethodGet, "/api/v1/mediaserver/library", ""},
-		{http.MethodGet, "/api/v1/mediaserver/latest", ""},
-		{http.MethodGet, "/api/v1/mediaserver/playing", ""},
+		{http.MethodGet, "/api/v1/mediaserver/library?server=home", ""},
+		{http.MethodGet, "/api/v1/mediaserver/latest?server=home", ""},
+		{http.MethodGet, "/api/v1/mediaserver/playing?server=home", ""},
 		{http.MethodGet, "/api/v1/mediaserver/exists?title=Show", ""},
 		{http.MethodPost, "/api/v1/mediaserver/exists_remote", `{"title":"Show"}`},
 		{http.MethodPost, "/api/v1/mediaserver/notexists", `{"title":"Show"}`},

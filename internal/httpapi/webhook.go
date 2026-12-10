@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -30,23 +32,27 @@ type WebhookNotifier interface {
 	NotifyWebhook(ctx context.Context, event WebhookEvent) error
 }
 
-// handleWebhook 对应 V2 `POST /api/v1/webhook/`（兼容 Emby / Jellyfin JSON 及 Plex multipart payload）。
+// handleWebhook 对应 V2 `POST /api/v1/webhook/`（兼容 Emby / Jellyfin JSON/Form 及 Plex multipart payload）。
 func (d Dependencies) handleWebhook(w http.ResponseWriter, r *http.Request) {
-	sourceHint := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("source")))
+	rawSource := strings.TrimSpace(r.URL.Query().Get("source"))
+	sourceHint := strings.ToLower(rawSource)
 	payload, err := readWebhookPayload(r, maxWebhookBodyBytes)
 	if err != nil {
-		writeJSON(w, http.StatusOK, Response{Success: false, Message: "读取 Webhook 报文失败"})
+		writeJSON(w, http.StatusOK, Response{Success: true})
 		return
 	}
 	if len(payload) == 0 {
-		writeJSON(w, http.StatusOK, Response{Success: false, Message: "Webhook 报文内容为空"})
+		writeJSON(w, http.StatusOK, Response{Success: true})
 		return
 	}
 
 	event, ok := parseWebhookPayload(payload, sourceHint)
 	if !ok {
-		writeJSON(w, http.StatusOK, Response{Success: false, Message: "无法识别的 Webhook 报文格式"})
+		writeJSON(w, http.StatusOK, Response{Success: true})
 		return
+	}
+	if rawSource != "" {
+		event.ServerName = rawSource
 	}
 
 	if d.Logger != nil {
@@ -105,6 +111,9 @@ func readWebhookPayload(r *http.Request, limit int64) ([]byte, error) {
 		if raw := strings.TrimSpace(r.FormValue("payload")); raw != "" {
 			return []byte(raw), nil
 		}
+		if raw := strings.TrimSpace(r.FormValue("data")); raw != "" {
+			return []byte(raw), nil
+		}
 		return nil, nil
 	}
 	if strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
@@ -112,6 +121,9 @@ func readWebhookPayload(r *http.Request, limit int64) ([]byte, error) {
 			return nil, err
 		}
 		if raw := strings.TrimSpace(r.FormValue("payload")); raw != "" {
+			return []byte(raw), nil
+		}
+		if raw := strings.TrimSpace(r.FormValue("data")); raw != "" {
 			return []byte(raw), nil
 		}
 		return nil, nil
@@ -361,11 +373,23 @@ func stringField(m map[string]any, key string) string {
 	if !ok || v == nil {
 		return ""
 	}
-	s, ok := v.(string)
-	if ok {
-		return strings.TrimSpace(s)
+	switch typed := v.(type) {
+	case string:
+		return strings.TrimSpace(typed)
+	case json.Number:
+		return strings.TrimSpace(typed.String())
+	case float64:
+		if !math.IsNaN(typed) && !math.IsInf(typed, 0) && typed == math.Trunc(typed) {
+			return strconv.FormatInt(int64(typed), 10)
+		}
+		return strconv.FormatFloat(typed, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(typed)
+	case int64:
+		return strconv.FormatInt(typed, 10)
+	default:
+		return strings.TrimSpace(fmt.Sprint(v))
 	}
-	return strings.TrimSpace(fmt.Sprint(v))
 }
 
 func intField(m map[string]any, key string) int {
