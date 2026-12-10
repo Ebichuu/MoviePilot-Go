@@ -18,7 +18,6 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
-	"github.com/moviepilot-go/moviepilot-go/internal/organizer"
 	"github.com/moviepilot-go/moviepilot-go/internal/storage"
 )
 
@@ -130,6 +129,7 @@ type plannedManualItem struct {
 	target             string
 	mode               string
 	overwriteMode      string
+	isBluRay           bool
 	scrape             bool
 	refreshMediaServer bool
 	mediaType          string
@@ -359,8 +359,27 @@ func (d Dependencies) buildV2ManualTransferPlans(ctx context.Context, req v2Manu
 			resolved := d.resolveLocalStoragePath(itemPath)
 			info, statErr := os.Stat(resolved)
 			if statErr == nil && info.IsDir() {
+				if organization.IsBluRayDir(resolved) {
+					key := st + ":" + resolved
+					if _, dup := seen[key]; !dup {
+						seen[key] = struct{}{}
+						expanded = append(expanded, expandedFile{storageName: st, filePath: resolved})
+					}
+					continue
+				}
 				_ = filepath.WalkDir(resolved, func(walkPath string, entry fs.DirEntry, wErr error) error {
-					if wErr != nil || entry.IsDir() {
+					if wErr != nil {
+						return nil
+					}
+					if entry.IsDir() {
+						if walkPath != resolved && organization.IsBluRayDir(walkPath) {
+							key := st + ":" + walkPath
+							if _, dup := seen[key]; !dup {
+								seen[key] = struct{}{}
+								expanded = append(expanded, expandedFile{storageName: st, filePath: walkPath})
+							}
+							return filepath.SkipDir
+						}
 						return nil
 					}
 					if strings.HasPrefix(entry.Name(), ".") || !organization.IsVideoFilename(entry.Name()) {
@@ -618,12 +637,14 @@ func (d Dependencies) buildV2ManualTransferPlans(ctx context.Context, req v2Manu
 			category = strings.TrimSpace(historyEntry.Category)
 		}
 
+		isBluRay := strings.EqualFold(file.storageName, "local") && organization.IsBluRayDir(file.filePath)
 		plan := plannedManualItem{
 			srcStorage:         file.storageName,
 			dstStorage:         dstStorage,
 			source:             file.filePath,
 			mode:               modeStr,
 			overwriteMode:      overwriteMode,
+			isBluRay:           isBluRay,
 			scrape:             scrape,
 			refreshMediaServer: refreshMS,
 			mediaType:          itemMediaType,
@@ -642,16 +663,24 @@ func (d Dependencies) buildV2ManualTransferPlans(ctx context.Context, req v2Manu
 			continue
 		}
 
-		rel, renderErr := organization.RenderRelativeTarget(organization.NamingInput{
-			SourcePath: file.filePath,
-			MediaType:  itemMediaType,
-			Title:      title,
-			Year:       year,
-			Category:   category,
-			Season:     season,
-			Episodes:   episodes,
-			TMDBID:     mediaIDStr,
-		}, templates)
+		var (
+			rel       string
+			renderErr error
+		)
+		if isBluRay {
+			rel, renderErr = organization.RenderBluRayTargetDir(file.filePath, templates)
+		} else {
+			rel, renderErr = organization.RenderRelativeTarget(organization.NamingInput{
+				SourcePath: file.filePath,
+				MediaType:  itemMediaType,
+				Title:      title,
+				Year:       year,
+				Category:   category,
+				Season:     season,
+				Episodes:   episodes,
+				TMDBID:     mediaIDStr,
+			}, templates)
+		}
 		if renderErr != nil {
 			plan.planErr = "计算目标路径失败：" + renderErr.Error()
 			plans = append(plans, plan)
@@ -693,7 +722,7 @@ func (d Dependencies) executeV2ManualPlans(
 			}
 			continue
 		}
-		err := d.executeSingleManualPlan(ctx, p)
+		err := d.executeSingleManualPlan(ctx, username, p)
 		if err != nil {
 			failed++
 			if firstErr == "" {
@@ -701,6 +730,15 @@ func (d Dependencies) executeV2ManualPlans(
 			}
 			if d.Store != nil {
 				_ = d.Store.RecordFailedOrganization(ctx, p.source, p.target, p.mode, err.Error())
+			}
+			if !(strings.EqualFold(p.srcStorage, "local") && strings.EqualFold(p.dstStorage, "local")) && d.PublishEvent != nil {
+				d.PublishEvent("transfer.failed", username, map[string]any{
+					"source":      "manual_transfer_v2",
+					"source_path": p.source,
+					"target_path": p.target,
+					"mode":        p.mode,
+					"error":       err.Error(),
+				})
 			}
 			continue
 		}
@@ -735,7 +773,7 @@ func (d Dependencies) executeV2ManualPlans(
 	return succeeded, failed, firstErr
 }
 
-func (d Dependencies) executeSingleManualPlan(ctx context.Context, p plannedManualItem) error {
+func (d Dependencies) executeSingleManualPlan(ctx context.Context, username string, p plannedManualItem) error {
 	if !strings.EqualFold(p.srcStorage, p.dstStorage) {
 		return d.executeCrossStorageTransfer(ctx, p.srcStorage, p.dstStorage, p.source, p.target, p.mode)
 	}
@@ -744,20 +782,9 @@ func (d Dependencies) executeSingleManualPlan(ctx context.Context, p plannedManu
 		if !ok {
 			return fmt.Errorf("不支持的本地整理方式: %s", p.mode)
 		}
-		size, sum, fpErr := organizer.FingerprintFile(ctx, p.source)
-		if fpErr != nil {
-			return fpErr
-		}
-		plan, planErr := organizer.BuildPlan(filepath.Dir(p.target), []organizer.Operation{{
-			Source:         p.source,
-			Target:         p.target,
-			Mode:           orgMode,
-			OverwriteMode:  p.overwriteMode,
-			ExpectedSize:   size,
-			ExpectedSHA256: sum,
-		}})
-		if planErr != nil {
-			return planErr
+		var size int64
+		if info, statErr := os.Stat(p.source); statErr == nil && info.Mode().IsRegular() {
+			size = info.Size()
 		}
 		taskCtx, cancel := context.WithCancel(ctx)
 		taskID := d.TransferTracker.Start(p.source, p.target, p.srcStorage, p.dstStorage, string(orgMode), size, cancel)
@@ -782,11 +809,24 @@ func (d Dependencies) executeSingleManualPlan(ctx context.Context, p plannedManu
 			cancel()
 			d.TransferTracker.Finish(taskID)
 		}()
-		if execErr := organizer.ExecuteWithinSourceRoot(taskCtx, filepath.Dir(p.source), plan); execErr != nil {
-			return execErr
+		var emit organization.TransferEventEmitter
+		if d.PublishEvent != nil {
+			emit = func(eventType string, payload map[string]any) {
+				d.PublishEvent(eventType, username, payload)
+			}
 		}
-		d.TransferTracker.UpdateBytes(taskID, size)
-		return nil
+		_, execErr := organization.ExecuteLocalTransfer(taskCtx, organization.TransferRequest{
+			EntryPoint:    "manual_transfer_v2",
+			SourcePath:    p.source,
+			TargetPath:    p.target,
+			Mode:          orgMode,
+			OverwriteMode: p.overwriteMode,
+			EmitEvent:     emit,
+			OnProgress: func(n int64) {
+				d.TransferTracker.UpdateBytes(taskID, n)
+			},
+		})
+		return execErr
 	}
 
 	// 同远端存储（例如 u115→u115 / alipan→alipan）：优先使用 FileTransferer.Move / Copy。

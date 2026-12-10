@@ -59,12 +59,24 @@ func requestContext(next http.Handler) http.Handler {
 	})
 }
 
-func recoverer(logger *slog.Logger) func(http.Handler) http.Handler {
+func recoverer(logger *slog.Logger, publishEvent func(eventType, username string, payload map[string]any)) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if recovered := recover(); recovered != nil {
-					logger.Error("HTTP 处理发生 panic", "request_id", requestID(r.Context()), "error", fmt.Sprint(recovered))
+					reqID := requestID(r.Context())
+					if logger != nil {
+						logger.Error("HTTP 处理发生 panic", "request_id", reqID, "error", fmt.Sprint(recovered))
+					}
+					if publishEvent != nil {
+						publishEvent("system.error", "", map[string]any{
+							"type":       "http_panic",
+							"request_id": reqID,
+							"path":       r.URL.Path,
+							"method":     r.Method,
+							"error":      fmt.Sprint(recovered),
+						})
+					}
 					writeError(w, http.StatusInternalServerError, "服务器内部错误")
 				}
 			}()
@@ -255,6 +267,25 @@ func (d Dependencies) authenticate(next http.Handler) http.Handler {
 				return
 			}
 			writeError(w, http.StatusForbidden, "API_TOKEN 校验失败")
+			return
+		}
+		if r.URL != nil && r.URL.Query().Has("token") {
+			queryToken := strings.TrimSpace(r.URL.Query().Get("token"))
+			if d.matchesAPIToken(queryToken) {
+				claims := d.resolveAPITokenClaims(r.Context())
+				ctx := context.WithValue(r.Context(), claimsContextKey, claims)
+				next.ServeHTTP(w, r.WithContext(ctx))
+				return
+			}
+			if d.Auth != nil && queryToken != "" {
+				if claims, err := d.Auth.VerifyAccessToken(queryToken); err == nil {
+					refreshResourceCookie(d.Auth, w, r, claims)
+					ctx := context.WithValue(r.Context(), claimsContextKey, claims)
+					next.ServeHTTP(w, r.WithContext(ctx))
+					return
+				}
+			}
+			writeError(w, http.StatusForbidden, "token校验不通过")
 			return
 		}
 		w.Header().Set("WWW-Authenticate", "Bearer")

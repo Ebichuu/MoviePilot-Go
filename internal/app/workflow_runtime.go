@@ -52,7 +52,7 @@ type workflowStore interface {
 type workflowActionServices struct {
 	Downloads       *downloadRuntime
 	Subscriptions   *database.Store
-	Notifications   *notification.Registry
+	Notifications   notification.Sender
 	Discover        *metadata.Discover
 	Metadata        *metadata.Coordinator
 	Scraper         httpapi.ManualScraper
@@ -611,10 +611,10 @@ func (r *workflowRuntime) tickTimerWorkflows(ctx context.Context, now time.Time)
 		if r.bus != nil {
 			r.bus.Publish(events.Event{
 				Type:    events.TypeWorkflowExecute,
-				Payload: map[string]any{"workflow_id": wfID},
+				Payload: map[string]any{"workflow_id": wfID, "from_begin": true},
 			})
 		} else {
-			go r.RunWorkflow(context.Background(), wfID, false)
+			go r.RunWorkflow(context.Background(), wfID, true)
 		}
 	}
 }
@@ -664,7 +664,11 @@ func (r *workflowRuntime) onEvent(ctx context.Context, ev events.Event) {
 	if ev.Type == events.TypeWorkflowExecute {
 		if rawID, ok := ev.Payload["workflow_id"]; ok {
 			if id, ok := anyToInt(rawID); ok && id > 0 {
-				go r.RunWorkflow(context.Background(), id, false)
+				fromBegin := true
+				if rawFB, ok := ev.Payload["from_begin"].(bool); ok {
+					fromBegin = rawFB
+				}
+				go r.RunWorkflow(context.Background(), id, fromBegin)
 			}
 		}
 		return
@@ -692,10 +696,10 @@ func (r *workflowRuntime) onEvent(ctx context.Context, ev events.Event) {
 		if r.bus != nil {
 			r.bus.Publish(events.Event{
 				Type:    events.TypeWorkflowExecute,
-				Payload: map[string]any{"workflow_id": id},
+				Payload: map[string]any{"workflow_id": id, "from_begin": true},
 			})
 		} else {
-			go r.RunWorkflow(context.Background(), id, false)
+			go r.RunWorkflow(context.Background(), id, true)
 		}
 	}
 }
@@ -808,6 +812,14 @@ func (r *workflowRuntime) RunWorkflow(ctx context.Context, id int, fromBegin boo
 	}
 	if !found {
 		return false, "工作流不存在"
+	}
+	// 上一轮已成功执行完成时，即使调用方未传 fromBegin=true，也应自动清空残留执行态从头开始，
+	// 避免 WorkflowExecutor.restore() 把全部节点视为已完成而空跑。
+	if !fromBegin && wf.State == workflow.StateSuccess && (wf.CurrentAction != "" || len(wf.ExecutionState) > 0) {
+		_ = r.store.ResetWorkflow(ctx, id, false)
+		if reloaded, ok, reloadErr := r.store.GetWorkflow(ctx, id); reloadErr == nil && ok {
+			wf = reloaded
+		}
 	}
 	if len(wf.Actions) == 0 {
 		return false, "工作流无动作"

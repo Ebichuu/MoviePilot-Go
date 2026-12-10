@@ -105,6 +105,8 @@ func newRunIntegrationFixture(t *testing.T, mutate func(*config.Config)) runInte
 		}
 	})
 
+	t.Setenv("MOVIEPILOT_ENV", "development")
+	t.Setenv("CONFIG_DIR", t.TempDir())
 	cfg, err := config.Load()
 	if err != nil {
 		t.Fatalf("加载配置默认值: %v", err)

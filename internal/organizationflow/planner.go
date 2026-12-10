@@ -323,7 +323,15 @@ func buildOperations(
 			targetRelative = filepath.Join(targetRelative, relativeToContent)
 		}
 		hasCustomTemplate := strings.TrimSpace(templates.Movie) != "" || strings.TrimSpace(templates.TV) != ""
-		if (rule.renaming || hasCustomTemplate) && organization.IsVideoFilename(source) {
+		if discRoot, isBDMV := organization.FindBluRayRoot(source); isBDMV {
+			if rule.renaming || hasCustomTemplate {
+				if relDiscDir, renderErr := renderPlannedBluRayTargetDir(discRoot, successInput, rule, templates); renderErr == nil && relDiscDir != "" {
+					if relInDisc, relErr := filepath.Rel(discRoot, source); relErr == nil && !filepath.IsAbs(relInDisc) && !relativeEscapes(relInDisc) {
+						targetRelative = filepath.Join(filepath.FromSlash(relDiscDir), relInDisc)
+					}
+				}
+			}
+		} else if (rule.renaming || hasCustomTemplate) && organization.IsVideoFilename(source) {
 			if rendered, renderErr := renderPlannedTargetRelative(source, successInput, rule, templates); renderErr == nil && rendered != "" {
 				targetRelative = filepath.FromSlash(rendered)
 			}
@@ -475,6 +483,29 @@ func renderPlannedTargetRelative(
 		rel = path.Join(append(prefix, rel)...)
 	}
 	return rel, nil
+}
+
+func renderPlannedBluRayTargetDir(
+	discRoot string,
+	successInput organization.SuccessInput,
+	rule localRule,
+	templates organization.NamingTemplates,
+) (string, error) {
+	relDir, err := organization.RenderBluRayTargetDir(discRoot, templates)
+	if err != nil {
+		return "", err
+	}
+	prefix := make([]string, 0, 2)
+	if rule.libraryTypeFolder && strings.TrimSpace(successInput.Media.MediaType) != "" {
+		prefix = append(prefix, strings.TrimSpace(successInput.Media.MediaType))
+	}
+	if rule.libraryCategoryFolder && strings.TrimSpace(successInput.Media.Category) != "" {
+		prefix = append(prefix, strings.TrimSpace(successInput.Media.Category))
+	}
+	if len(prefix) > 0 {
+		relDir = path.Join(append(prefix, relDir)...)
+	}
+	return relDir, nil
 }
 
 func splitPlanTitleYear(value string) (string, string) {

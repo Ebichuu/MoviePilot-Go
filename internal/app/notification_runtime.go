@@ -29,8 +29,35 @@ type notificationRuntime struct {
 	store    notificationRuntimeStore
 	registry *notification.Registry
 	logger   *slog.Logger
+	proxyURL string
 	// snapshot 是最近一次成功发布的配置副本，供入站机器人读取 Token。
 	snapshot notificationconfig.Snapshot
+}
+
+// SetProxy 更新 Telegram 通知与入站轮询使用的代理地址，并即时重建现有发送器。
+func (r *notificationRuntime) SetProxy(proxyURL string) error {
+	if r == nil {
+		return nil
+	}
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
+	if r.registry != nil {
+		if err := r.registry.SetProxy(proxyURL); err != nil {
+			return err
+		}
+	}
+	r.proxyURL = strings.TrimSpace(proxyURL)
+	return nil
+}
+
+// ProxyURL 返回当前通知运行态生效的代理地址（供 Telegram 入站轮询使用）。
+func (r *notificationRuntime) ProxyURL() string {
+	if r == nil {
+		return ""
+	}
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
+	return r.proxyURL
 }
 
 // Telegrams 返回最近一次成功发布的 Telegram 通道配置。

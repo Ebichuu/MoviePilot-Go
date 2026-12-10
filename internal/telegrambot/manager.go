@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,11 +20,12 @@ const (
 
 // Config is one enabled Telegram channel as far as the bot cares.
 type Config struct {
-	Name    string
-	Token   string
-	ChatID  string
-	APIURL  string
-	Enabled bool
+	Name     string
+	Token    string
+	ChatID   string
+	APIURL   string
+	ProxyURL string
+	Enabled  bool
 }
 
 // Poller long-polls one bot token and dispatches updates through the router.
@@ -36,10 +38,20 @@ type Poller struct {
 	pollTime time.Duration
 }
 
+func newTelegramBotHTTPClient(proxyURL string, timeout time.Duration) *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if trimmed := strings.TrimSpace(proxyURL); trimmed != "" {
+		if parsed, err := url.Parse(trimmed); err == nil && parsed.Scheme != "" && parsed.Host != "" {
+			transport.Proxy = http.ProxyURL(parsed)
+		}
+	}
+	return &http.Client{Timeout: timeout, Transport: transport}
+}
+
 func newPoller(cfg Config, router *Router, logger *slog.Logger) *Poller {
 	allowed, allowAny := parseAllowedChats(cfg.ChatID)
 	return &Poller{
-		api:      newAPIClient(cfg.APIURL, cfg.Token, &http.Client{Timeout: defaultPollTime + 30*time.Second}),
+		api:      newAPIClient(cfg.APIURL, cfg.Token, newTelegramBotHTTPClient(cfg.ProxyURL, defaultPollTime+30*time.Second)),
 		router:   router,
 		logger:   logger,
 		allowed:  allowed,
@@ -277,5 +289,8 @@ func (m *Manager) Stop() {
 
 func pollerKey(cfg Config) string {
 	parts := []string{strings.TrimSpace(cfg.Token), strings.TrimSpace(cfg.APIURL), strings.TrimSpace(cfg.ChatID)}
+	if proxy := strings.TrimSpace(cfg.ProxyURL); proxy != "" {
+		parts = append(parts, proxy)
+	}
 	return strings.Join(parts, "\x00")
 }

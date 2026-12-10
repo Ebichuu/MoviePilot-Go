@@ -410,48 +410,52 @@ func (r *workflowRuntime) transferWorkflowFiles(ctx context.Context, env *workfl
 		}
 
 		parsed := media.ParsePath(srcPath, media.Options{})
-		rel, err := organization.RenderRelativeTarget(organization.NamingInput{
-			SourcePath: srcPath,
-			MediaType:  string(parsed.Type),
-		}, templates)
-		if err != nil {
-			continue
-		}
-		if matched.LibraryTypeFolder != nil && *matched.LibraryTypeFolder && parsed.Type != "" && parsed.Type != media.TypeUnknown {
-			rel = path.Join(string(parsed.Type), rel)
-		}
+		isLocalPair := strings.EqualFold(srcStorage, "local") && strings.EqualFold(dstStorage, "local")
+		isBluRay := isLocalPair && (organization.IsBluRayDir(srcPath) || func() bool { _, ok := organization.FindBluRayRoot(srcPath); return ok }())
+
 		var targetPath string
-		if strings.EqualFold(dstStorage, "local") {
-			targetPath = filepath.Clean(filepath.Join(targetRoot, filepath.FromSlash(rel)))
-		} else {
-			targetPath = path.Join(strings.TrimRight(strings.ReplaceAll(targetRoot, `\`, "/"), "/"), rel)
+		if !isBluRay {
+			rel, err := organization.RenderRelativeTarget(organization.NamingInput{
+				SourcePath: srcPath,
+				MediaType:  string(parsed.Type),
+			}, templates)
+			if err != nil {
+				continue
+			}
+			if matched.LibraryTypeFolder != nil && *matched.LibraryTypeFolder && parsed.Type != "" && parsed.Type != media.TypeUnknown {
+				rel = path.Join(string(parsed.Type), rel)
+			}
+			if strings.EqualFold(dstStorage, "local") {
+				targetPath = filepath.Clean(filepath.Join(targetRoot, filepath.FromSlash(rel)))
+			} else {
+				targetPath = path.Join(strings.TrimRight(strings.ReplaceAll(targetRoot, `\`, "/"), "/"), rel)
+			}
 		}
 
 		var execErr error
-		if strings.EqualFold(srcStorage, "local") && strings.EqualFold(dstStorage, "local") {
-			orgMode := organizer.Move
-			switch modeStr {
-			case "copy":
-				orgMode = organizer.Copy
-			case "link", "hardlink":
-				orgMode = organizer.Hardlink
-			case "softlink", "symlink":
-				orgMode = organizer.Symlink
+		localHandledFailureEvent := false
+		if isLocalPair {
+			orgMode, ok := organization.ParseTransferMode(modeStr)
+			if !ok {
+				orgMode = organizer.Move
 			}
-			size, sum, fpErr := organizer.FingerprintFile(ctx, srcPath)
-			if fpErr != nil {
-				execErr = fpErr
-			} else if plan, perr := organizer.BuildPlan(filepath.Dir(targetPath), []organizer.Operation{{
-				Source:         srcPath,
-				Target:         targetPath,
+			var res organization.TransferResult
+			res, execErr = organization.ExecuteLocalTransfer(ctx, organization.TransferRequest{
+				EntryPoint:     "workflow",
+				SourcePath:     srcPath,
+				TargetPath:     targetPath,
+				TargetRoot:     targetRoot,
 				Mode:           orgMode,
 				OverwriteMode:  overwriteMode,
-				ExpectedSize:   size,
-				ExpectedSHA256: sum,
-			}}); perr != nil {
-				execErr = perr
-			} else {
-				execErr = organizer.ExecuteWithinSourceRoot(ctx, filepath.Dir(srcPath), plan)
+				Templates:      templates,
+				MediaType:      string(parsed.Type),
+				TypeFolder:     matched.LibraryTypeFolder != nil && *matched.LibraryTypeFolder,
+				CategoryFolder: matched.LibraryCategoryFolder != nil && *matched.LibraryCategoryFolder,
+				EmitEvent:      organization.EventBusEmitter(r.bus),
+			})
+			localHandledFailureEvent = true
+			if res.TargetPath != "" {
+				targetPath = res.TargetPath
 			}
 		} else if r.services.Storage != nil {
 			if strings.EqualFold(srcStorage, dstStorage) {
@@ -500,14 +504,15 @@ func (r *workflowRuntime) transferWorkflowFiles(ctx context.Context, env *workfl
 		}
 		if execErr != nil {
 			_ = r.services.Subscriptions.RecordFailedOrganization(ctx, srcPath, targetPath, modeStr, execErr.Error())
-			if r.bus != nil {
+			if !localHandledFailureEvent && r.bus != nil {
 				r.bus.Publish(events.Event{
 					Type: events.TypeTransferFailed,
 					Payload: map[string]any{
-						"source": srcPath,
-						"target": targetPath,
-						"mode":   modeStr,
-						"error":  execErr.Error(),
+						"source":      "workflow",
+						"source_path": srcPath,
+						"target_path": targetPath,
+						"mode":        modeStr,
+						"error":       execErr.Error(),
 					},
 				})
 			}

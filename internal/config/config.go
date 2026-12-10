@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	defaultEnvironment         = "development"
+	defaultEnvironment         = "production"
 	defaultHTTPAddr            = ":3000"
 	defaultDatabaseURLDev      = "postgres://moviepilot:moviepilot@127.0.0.1:5432/moviepilot?sslmode=disable"
 	defaultPostgresMaxConns    = 16
@@ -25,7 +25,6 @@ const (
 	defaultAccessTokenLifetime = 24 * time.Hour
 	defaultBootstrapUsername   = "admin"
 	defaultBootstrapPassword   = "moviepilot-dev"
-	defaultDevMasterKey        = "moviepilot-dev-master-key-change-me"
 	defaultFrontendDir         = "web/dist"
 	defaultConfigDir           = "config"
 	defaultTimezone            = "Asia/Shanghai"
@@ -460,7 +459,11 @@ func Load() (Config, error) {
 			cfg.ResourceSecret = secret
 		}
 		if cfg.MasterKey == "" {
-			cfg.MasterKey = defaultDevMasterKey
+			key, genErr := loadOrGenerateDevMasterKey(cfg.ConfigDir)
+			if genErr != nil {
+				return Config{}, fmt.Errorf("生成临时加密主密钥: %w", genErr)
+			}
+			cfg.MasterKey = key
 		}
 		if cfg.BootstrapPassword == "" {
 			cfg.BootstrapPassword = defaultBootstrapPassword
@@ -479,6 +482,29 @@ func loadEnvFile(path string) (map[string]string, error) {
 		return nil, err
 	}
 	return values, nil
+}
+
+// loadOrGenerateDevMasterKey 仅用于显式开启 MOVIEPILOT_ENV=development 且未指定
+// MOVIEPILOT_MASTER_KEY 时：避免源码写死公开主密钥，优先复用配置目录下的随机密钥文件。
+func loadOrGenerateDevMasterKey(configDir string) (string, error) {
+	dir := strings.TrimSpace(configDir)
+	if dir != "" {
+		keyPath := filepath.Join(dir, ".dev_master_key")
+		if raw, err := os.ReadFile(keyPath); err == nil {
+			if existing := strings.TrimSpace(string(raw)); len(existing) >= 32 {
+				return existing, nil
+			}
+		}
+		secret, err := randomHexSecret(32)
+		if err != nil {
+			return "", err
+		}
+		if mkErr := os.MkdirAll(dir, 0o700); mkErr == nil {
+			_ = os.WriteFile(keyPath, []byte(secret+"\n"), 0o600)
+		}
+		return secret, nil
+	}
+	return randomHexSecret(32)
 }
 
 func resolveTMDBBaseURL(explicit, domain string) string {

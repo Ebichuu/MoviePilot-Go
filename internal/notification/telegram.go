@@ -41,6 +41,23 @@ type TelegramConfig struct {
 	ChatID    string
 	APIUrl    string // Optional custom API URL, defaults to https://api.telegram.org
 	ParseMode string // "MarkdownV2" or "HTML", defaults to MarkdownV2
+	ProxyURL  string // Optional HTTP/HTTPS/SOCKS5 proxy URL (e.g. from PROXY_HOST)
+}
+
+func newTelegramHTTPClient(proxyURL string, timeout time.Duration) (*http.Client, error) {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	trimmed := strings.TrimSpace(proxyURL)
+	if trimmed != "" {
+		parsed, err := url.Parse(trimmed)
+		if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+			return nil, fmt.Errorf("invalid telegram proxy URL")
+		}
+		transport.Proxy = http.ProxyURL(parsed)
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+	}, nil
 }
 
 // NewTelegramSender creates a Telegram notification channel.
@@ -57,6 +74,11 @@ func NewTelegramSender(logger *slog.Logger, cfg TelegramConfig) (*TelegramSender
 		apiURL = "https://api.telegram.org"
 	}
 
+	client, err := newTelegramHTTPClient(cfg.ProxyURL, 15*time.Second)
+	if err != nil {
+		return nil, err
+	}
+
 	parseMode := normalizeTelegramParseMode(cfg.ParseMode, "MarkdownV2")
 
 	return &TelegramSender{
@@ -64,7 +86,7 @@ func NewTelegramSender(logger *slog.Logger, cfg TelegramConfig) (*TelegramSender
 		botToken:  cfg.BotToken,
 		chatID:    cfg.ChatID,
 		apiURL:    strings.TrimSuffix(apiURL, "/"),
-		client:    &http.Client{Timeout: 15 * time.Second},
+		client:    client,
 		parseMode: parseMode,
 		retryWait: waitTelegramRetry,
 	}, nil

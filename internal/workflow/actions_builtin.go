@@ -737,24 +737,24 @@ func matchRegexOrSubstring(pattern, text string) bool {
 	return strings.Contains(strings.ToLower(text), strings.ToLower(pattern))
 }
 
-// matchSizeSpec 对齐 V2 TorrentHelper 大小过滤：支持 "min-max"（单位 GB 或 MB）、">N"、"<N"（默认按 GB，
-// 数值含 MB/GB 后缀时按后缀解析；项内 size 单位为字节）。
+// matchSizeSpec 对齐 V2 TorrentHelper._parse_filter_size_range 大小过滤：
+// 支持 "min-max"、">N"、"<N"、">=N"、"<=N"（无单位数字默认按 MB，对齐原版 _SIZE_UNIT=1024*1024；
+// 数值显式含 KB/MB/GB/TB 后缀时按后缀解析；项内 size 单位为字节）。
 func matchSizeSpec(item any, spec string) bool {
 	rawSize, ok := readFloatField(item, "size", "size_bytes")
 	if !ok {
 		return false
 	}
-	sizeGB := rawSize / (1024 * 1024 * 1024)
 	spec = strings.TrimSpace(spec)
 	if strings.Contains(spec, "-") {
 		parts := strings.SplitN(spec, "-", 2)
 		if loStr := strings.TrimSpace(parts[0]); loStr != "" {
-			if lo, ok := parseSizeGB(loStr); ok && sizeGB < lo {
+			if lo, ok := parseSizeBytes(loStr); ok && rawSize < lo {
 				return false
 			}
 		}
 		if hiStr := strings.TrimSpace(parts[1]); hiStr != "" {
-			if hi, ok := parseSizeGB(hiStr); ok && sizeGB > hi {
+			if hi, ok := parseSizeBytes(hiStr); ok && rawSize > hi {
 				return false
 			}
 		}
@@ -762,41 +762,56 @@ func matchSizeSpec(item any, spec string) bool {
 	}
 	for _, prefix := range []string{">=", "<=", ">", "<"} {
 		if strings.HasPrefix(spec, prefix) {
-			bound, ok := parseSizeGB(strings.TrimSpace(spec[len(prefix):]))
+			bound, ok := parseSizeBytes(strings.TrimSpace(spec[len(prefix):]))
 			if !ok {
 				return true
 			}
 			switch prefix {
 			case ">=":
-				return sizeGB >= bound
+				return rawSize >= bound
 			case ">":
-				return sizeGB > bound
+				// 对齐 V2 TorrentHelper: ">" 使用 gte（size >= min）或严格大于；
+				// 原版 app/helper/torrent.py:554-557 为 torrent_info.size < size_min 则过滤（即 >=）。
+				return rawSize >= bound
 			case "<=":
-				return sizeGB <= bound
+				return rawSize <= bound
 			case "<":
-				return sizeGB < bound
+				// 原版 app/helper/torrent.py:558-561 为 torrent_info.size > size_max 则过滤（即 <=）。
+				return rawSize <= bound
 			}
 		}
 	}
-	if bound, ok := parseSizeGB(spec); ok {
-		return sizeGB >= bound
+	if bound, ok := parseSizeBytes(spec); ok {
+		return rawSize >= bound
 	}
 	return true
 }
 
-func parseSizeGB(raw string) (float64, bool) {
+func parseSizeBytes(raw string) (float64, bool) {
+	const (
+		unitKB = 1024.0
+		unitMB = 1024.0 * 1024.0
+		unitGB = 1024.0 * 1024.0 * 1024.0
+		unitTB = 1024.0 * 1024.0 * 1024.0 * 1024.0
+	)
 	s := strings.ToUpper(strings.TrimSpace(raw))
-	mult := 1.0
+	mult := unitMB // V2 默认单位为 MB
 	switch {
 	case strings.HasSuffix(s, "TB"):
-		mult = 1024
+		mult = unitTB
 		s = strings.TrimSuffix(s, "TB")
 	case strings.HasSuffix(s, "GB"):
-		mult = 1
+		mult = unitGB
 		s = strings.TrimSuffix(s, "GB")
 	case strings.HasSuffix(s, "MB"):
-		mult = 1.0 / 1024.0
+		mult = unitMB
 		s = strings.TrimSuffix(s, "MB")
+	case strings.HasSuffix(s, "KB"):
+		mult = unitKB
+		s = strings.TrimSuffix(s, "KB")
+	case strings.HasSuffix(s, "B"):
+		mult = 1.0
+		s = strings.TrimSuffix(s, "B")
 	}
 	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
 	if err != nil {

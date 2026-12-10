@@ -9,6 +9,7 @@ package events
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -122,6 +123,17 @@ func (b *Bus) run(sub *subscriber) {
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					b.logger.Error("事件消费者 panic", "subscriber", sub.name, "type", event.Type, "panic", recovered)
+					if event.Type != TypeSystemError {
+						b.Publish(Event{
+							Type: TypeSystemError,
+							Payload: map[string]any{
+								"type":       "event",
+								"subscriber": sub.name,
+								"event_type": event.Type,
+								"error":      fmt.Sprint(recovered),
+							},
+						})
+					}
 				}
 			}()
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

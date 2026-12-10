@@ -267,6 +267,24 @@ func (h *Handler) publishOrganizationCompleted(batch database.OrganizationBatch,
 	})
 }
 
+// publishOrganizationFailed 广播整理失败事件（transfer.failed）。
+func (h *Handler) publishOrganizationFailed(batch database.OrganizationBatch, file database.OrganizationFile, err error) {
+	if h == nil || h.eventBus == nil || err == nil {
+		return
+	}
+	h.eventBus.Publish(events.Event{
+		Type: events.TypeTransferFailed,
+		Payload: map[string]any{
+			"source":      "download_complete",
+			"batch_id":    batch.ID.String(),
+			"source_path": file.SourcePath,
+			"target_path": file.TargetPath,
+			"mode":        string(file.Mode),
+			"error":       err.Error(),
+		},
+	})
+}
+
 // SetDurableSideEffects enables the production completion path. Dependencies
 // are kept optional for compatibility with existing focused unit tests.
 func (h *Handler) SetDurableSideEffects(

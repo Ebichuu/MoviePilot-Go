@@ -761,51 +761,25 @@ func (m *directoryMonitor) organizeMonitoredFile(
 
 	targetPath := filepath.Clean(filepath.Join(libraryRoot, filepath.FromSlash(relTarget)))
 
-	expectedSize, expectedSHA256, err := organizer.FingerprintFile(ctx, sourcePath)
-	if err != nil {
-		_ = m.store.RecordFailedOrganization(ctx, sourcePath, targetPath, string(mode), fmt.Sprintf("计算文件指纹失败: %v", err))
-		return err
-	}
 	overwriteMode := ""
 	if dir.OverwriteMode != nil {
 		overwriteMode = strings.ToLower(strings.TrimSpace(*dir.OverwriteMode))
 	}
-	plan, err := organizer.BuildPlan(libraryRoot, []organizer.Operation{{
-		Source:         sourcePath,
-		Target:         targetPath,
-		Mode:           mode,
-		OverwriteMode:  overwriteMode,
-		ExpectedSize:   expectedSize,
-		ExpectedSHA256: expectedSHA256,
-	}})
+	res, err := organization.ExecuteLocalTransfer(ctx, organization.TransferRequest{
+		EntryPoint:    "directory_monitor",
+		SourcePath:    sourcePath,
+		SourceRoot:    downloadRoot,
+		TargetPath:    targetPath,
+		TargetRoot:    libraryRoot,
+		Mode:          mode,
+		OverwriteMode: overwriteMode,
+		EmitEvent:     organization.EventBusEmitter(m.eventBus),
+	})
 	if err != nil {
-		_ = m.store.RecordFailedOrganization(ctx, sourcePath, targetPath, string(mode), fmt.Sprintf("构建整理计划失败: %v", err))
-		return err
-	}
-	if err := organizer.ExecuteWithinSourceRoot(ctx, downloadRoot, plan); err != nil {
 		_ = m.store.RecordFailedOrganization(ctx, sourcePath, targetPath, string(mode), err.Error())
-		if m.eventBus != nil {
-			m.eventBus.Publish(events.Event{
-				Type: events.TypeTransferFailed,
-				Payload: map[string]any{
-					"source":      "directory_monitor",
-					"source_path": sourcePath,
-					"target_path": targetPath,
-					"mode":        string(mode),
-					"error":       err.Error(),
-				},
-			})
-		}
 		return err
 	}
-	// 洗版/覆盖模式下清理同目录被替代的旧版本文件
-	if overwriteMode == "always" || overwriteMode == "size" || overwriteMode == "latest" {
-		if _, delErr := organization.DeleteReplacedFiles(targetPath, nil); delErr != nil {
-			m.logger.Warn("清理旧版本文件失败", "target", targetPath, "error", delErr)
-		}
-	}
-	// 同步整理配套字幕（RMT_SUBEXT）与外挂音轨（RMT_AUDIOEXT）并广播标准事件
-	m.transferCompanionFiles(ctx, downloadRoot, libraryRoot, sourcePath, targetPath, mode, overwriteMode)
+	targetPath = res.TargetPath
 	if err := m.store.RecordManualOrganizationWithMode(ctx, sourcePath, targetPath, string(mode)); err != nil {
 		m.logger.Warn("目录监控记录整理成功历史失败", "source", sourcePath, "target", targetPath, "error", err)
 	}
@@ -906,56 +880,6 @@ func (m *directoryMonitor) scrapeMonitoredFile(
 	return true
 }
 
-func (m *directoryMonitor) transferCompanionFiles(
-	ctx context.Context,
-	downloadRoot, libraryRoot, videoSource, videoTarget string,
-	mode organizer.Mode,
-	overwriteMode string,
-) {
-	companions := organization.FindCompanionFiles(videoSource, videoTarget)
-	for _, comp := range companions {
-		size, sum, fpErr := organizer.FingerprintFile(ctx, comp.SourcePath)
-		var transferErr error
-		if fpErr != nil {
-			transferErr = fpErr
-		} else if plan, perr := organizer.BuildPlan(libraryRoot, []organizer.Operation{{
-			Source:         comp.SourcePath,
-			Target:         comp.TargetPath,
-			Mode:           mode,
-			OverwriteMode:  overwriteMode,
-			ExpectedSize:   size,
-			ExpectedSHA256: sum,
-		}}); perr != nil {
-			transferErr = perr
-		} else {
-			transferErr = organizer.ExecuteWithinSourceRoot(ctx, downloadRoot, plan)
-		}
-		if m.eventBus == nil {
-			continue
-		}
-		payload := map[string]any{
-			"source_path": comp.SourcePath,
-			"target_path": comp.TargetPath,
-			"kind":        string(comp.Kind),
-			"lang":        comp.LangTag,
-		}
-		if transferErr != nil {
-			payload["error"] = transferErr.Error()
-			if comp.Kind == organization.CompanionAudio {
-				m.eventBus.Publish(events.Event{Type: events.TypeAudioTransferFailed, Payload: payload})
-			} else {
-				m.eventBus.Publish(events.Event{Type: events.TypeSubtitleTransferFailed, Payload: payload})
-			}
-			continue
-		}
-		if comp.Kind == organization.CompanionAudio {
-			m.eventBus.Publish(events.Event{Type: events.TypeAudioTransferComplete, Payload: payload})
-		} else {
-			m.eventBus.Publish(events.Event{Type: events.TypeSubtitleTransferComplete, Payload: payload})
-		}
-	}
-}
-
 func (m *directoryMonitor) organizeBluRayDisc(
 	ctx context.Context,
 	dir downloadconfig.Directory,
@@ -963,58 +887,41 @@ func (m *directoryMonitor) organizeBluRayDisc(
 	mode organizer.Mode,
 	templates organization.NamingTemplates,
 ) error {
-	relDir, err := organization.RenderBluRayTargetDir(discSourceDir, templates)
-	if err != nil {
-		return err
-	}
 	parsed := media.ParsePath(discSourceDir, media.Options{})
 	mediaType := string(parsed.Type)
 	if dir.MediaType != nil && strings.TrimSpace(*dir.MediaType) != "" {
 		mediaType = strings.TrimSpace(*dir.MediaType)
 	}
-	if dir.LibraryTypeFolder != nil && *dir.LibraryTypeFolder && mediaType != "" && mediaType != string(media.TypeUnknown) {
-		relDir = path.Join(mediaType, relDir)
+	category := ""
+	if dir.MediaCategory != nil {
+		category = strings.TrimSpace(*dir.MediaCategory)
 	}
-	targetDiscDir := filepath.Clean(filepath.Join(libraryRoot, filepath.FromSlash(relDir)))
 	overwriteMode := ""
 	if dir.OverwriteMode != nil {
 		overwriteMode = strings.ToLower(strings.TrimSpace(*dir.OverwriteMode))
 	}
-	var ops []organizer.Operation
-	_ = filepath.WalkDir(discSourceDir, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || d.IsDir() {
-			return nil
-		}
-		rel, rerr := filepath.Rel(discSourceDir, p)
-		if rerr != nil {
-			return nil
-		}
-		sz, sum, fpErr := organizer.FingerprintFile(ctx, p)
-		if fpErr != nil {
-			return nil
-		}
-		ops = append(ops, organizer.Operation{
-			Source:         p,
-			Target:         filepath.Join(targetDiscDir, rel),
-			Mode:           mode,
-			OverwriteMode:  overwriteMode,
-			ExpectedSize:   sz,
-			ExpectedSHA256: sum,
-		})
-		return nil
+	res, err := organization.ExecuteLocalTransfer(ctx, organization.TransferRequest{
+		EntryPoint:     "directory_monitor_bluray",
+		SourcePath:     discSourceDir,
+		SourceRoot:     downloadRoot,
+		TargetRoot:     libraryRoot,
+		Mode:           mode,
+		OverwriteMode:  overwriteMode,
+		Templates:      templates,
+		MediaType:      mediaType,
+		Category:       category,
+		TypeFolder:     dir.LibraryTypeFolder != nil && *dir.LibraryTypeFolder,
+		CategoryFolder: dir.LibraryCategoryFolder != nil && *dir.LibraryCategoryFolder,
+		EmitEvent:      organization.EventBusEmitter(m.eventBus),
 	})
-	if len(ops) == 0 {
+	if err != nil {
+		_ = m.store.RecordFailedOrganization(ctx, discSourceDir, libraryRoot, string(mode), err.Error())
+		return err
+	}
+	if res.FilesTransferred == 0 {
 		return nil
 	}
-	plan, err := organizer.BuildPlan(libraryRoot, ops)
-	if err != nil {
-		_ = m.store.RecordFailedOrganization(ctx, discSourceDir, targetDiscDir, string(mode), err.Error())
-		return err
-	}
-	if err := organizer.ExecuteWithinSourceRoot(ctx, downloadRoot, plan); err != nil {
-		_ = m.store.RecordFailedOrganization(ctx, discSourceDir, targetDiscDir, string(mode), err.Error())
-		return err
-	}
+	targetDiscDir := res.TargetPath
 	_ = m.store.RecordManualOrganizationWithMode(ctx, discSourceDir, targetDiscDir, string(mode))
 	if m.eventBus != nil {
 		m.eventBus.Publish(events.Event{

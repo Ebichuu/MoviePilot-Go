@@ -598,6 +598,14 @@ func (s *schedulerRuntime) buildPluginScheduleInfo(
 
 // RunScheduler 将 V2 服务 ID（含别名、`mediaserver_sync:<Server>`、`plugin:<id>`、`workflow:<id>`）映射到真实执行逻辑。
 func (s *schedulerRuntime) RunScheduler(ctx context.Context, jobID string) (bool, error) {
+	ok, err := s.runSchedulerInner(ctx, jobID)
+	if err != nil {
+		s.emitSystemError(strings.TrimSpace(jobID), err)
+	}
+	return ok, err
+}
+
+func (s *schedulerRuntime) runSchedulerInner(ctx context.Context, jobID string) (bool, error) {
 	if s == nil {
 		return false, nil
 	}

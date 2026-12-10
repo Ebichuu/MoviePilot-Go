@@ -186,14 +186,16 @@ func startTelegramBotsWithMedia(
 	manager := telegrambot.NewManager(logger, router)
 	go manager.Run(ctx, func(ctx context.Context) []telegrambot.Config {
 		configs := runtime.Telegrams()
+		proxyURL := runtime.ProxyURL()
 		out := make([]telegrambot.Config, 0, len(configs))
 		for _, config := range configs {
 			out = append(out, telegrambot.Config{
-				Name:    config.Name,
-				Token:   config.BotToken,
-				ChatID:  config.ChatID,
-				APIURL:  config.APIURL,
-				Enabled: true,
+				Name:     config.Name,
+				Token:    config.BotToken,
+				ChatID:   config.ChatID,
+				APIURL:   config.APIURL,
+				ProxyURL: proxyURL,
+				Enabled:  true,
 			})
 		}
 		return out

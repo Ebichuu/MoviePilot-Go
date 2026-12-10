@@ -3,6 +3,8 @@ package organizationflow
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -86,6 +88,13 @@ func (h *Handler) HandleOrganization(ctx context.Context, args OrganizationArgs)
 	defer heartbeat.Stop()
 	workCtx := heartbeat.Context()
 
+	plannedSources := make(map[string]struct{}, len(batch.Plan.Operations))
+	overwriteByKey := make(map[string]string, len(batch.Plan.Operations))
+	for _, op := range batch.Plan.Operations {
+		plannedSources[strings.ToLower(filepath.Clean(op.Source))] = struct{}{}
+		overwriteByKey[strings.ToLower(filepath.Clean(op.Source))+"|"+strings.ToLower(filepath.Clean(op.Target))] = op.OverwriteMode
+	}
+
 	for {
 		files, err := h.store.ClaimOrganizationFiles(workCtx, batch.ID, batch.LeaseToken, h.fileClaimSize)
 		if err != nil {
@@ -104,6 +113,7 @@ func (h *Handler) HandleOrganization(ctx context.Context, args OrganizationArgs)
 			if file.BatchID != batch.ID || file.ID < 1 || file.State != OrganizationFileOrganizing {
 				return ErrOrganizationExecutionStorage
 			}
+			overwriteMode := overwriteByKey[strings.ToLower(filepath.Clean(file.SourcePath))+"|"+strings.ToLower(filepath.Clean(file.TargetPath))]
 			operationPlan := organizer.Plan{
 				ID:         batch.Plan.ID,
 				TargetRoot: batch.Plan.TargetRoot,
@@ -111,11 +121,13 @@ func (h *Handler) HandleOrganization(ctx context.Context, args OrganizationArgs)
 					Source:         file.SourcePath,
 					Target:         file.TargetPath,
 					Mode:           file.Mode,
+					OverwriteMode:  overwriteMode,
 					ExpectedSize:   file.ExpectedSize,
 					ExpectedSHA256: file.ExpectedSHA256,
 				}},
 			}
 			if err := h.execute(workCtx, batch.SourceRoot, operationPlan); err != nil {
+				h.publishOrganizationFailed(batch, file, err)
 				if h.terminalResultsEnabled() {
 					if workCtx.Err() != nil {
 						if handled, heartbeatErr := h.stopHeartbeatError(ctx, heartbeat); handled {
@@ -157,6 +169,21 @@ func (h *Handler) HandleOrganization(ctx context.Context, args OrganizationArgs)
 				settled, failureErr := h.recordOperationFailure(ctx, batch, file)
 				batchSettled = settled
 				return failureErr
+			}
+			if organization.IsVideoFilename(file.SourcePath) {
+				if _, isBDMV := organization.FindBluRayRoot(file.SourcePath); !isBDMV {
+					organization.FinalizeLocalVideoTransfer(workCtx, organization.FinalizeVideoRequest{
+						EntryPoint:     "download_complete",
+						SourcePath:     file.SourcePath,
+						SourceRoot:     batch.SourceRoot,
+						TargetPath:     file.TargetPath,
+						TargetRoot:     batch.Plan.TargetRoot,
+						Mode:           file.Mode,
+						OverwriteMode:  overwriteMode,
+						SkipCompanions: plannedSources,
+						EmitEvent:      organization.EventBusEmitter(h.eventBus),
+					})
+				}
 			}
 			if err := h.store.CompleteOrganizationFile(workCtx, batch.ID, batch.LeaseToken, file.ID); err != nil {
 				return h.heartbeatOrStoreError(ctx, heartbeat, err)

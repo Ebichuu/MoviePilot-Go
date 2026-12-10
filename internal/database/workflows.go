@@ -239,11 +239,13 @@ func (s *Store) StartWorkflow(ctx context.Context, id int) error {
 	return s.SetWorkflowState(ctx, id, workflow.StateRunning)
 }
 
-// SucceedWorkflow 标记工作流成功（S），递增 run_count 并记录 last_time；暂停态（P）不被覆盖。
+// SucceedWorkflow 标记工作流成功（S），递增 run_count、记录 last_time 并清空执行进度与上下文，
+// 保证定时/事件/手动下次触发可重新完整执行；暂停态（P）不被覆盖。
 func (s *Store) SucceedWorkflow(ctx context.Context, id int, result, lastTime string) error {
 	_, err := s.db.Pool.Exec(ctx, `
 		UPDATE workflow
-		SET state = $2, run_count = run_count + 1, result = $3, last_time = $4
+		SET state = $2, run_count = run_count + 1, result = $3, last_time = $4,
+			current_action = '', context = '{}'::jsonb, execution_state = '{}'::jsonb
 		WHERE id = $1 AND state <> $5`,
 		id, workflow.StateSuccess, result, lastTime, workflow.StatePaused,
 	)

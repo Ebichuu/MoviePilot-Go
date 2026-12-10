@@ -256,6 +256,9 @@ func Evaluate(repoRoot string, manifest Manifest, v2Root string) (Report, error)
 		addResult("site_schemas", schema, matched, "site schema parser "+schema+" missing from internal/indexer")
 	}
 
+	// 6. Behavioral Parity Verification (executes real Go transfer, workflow, auth, CookieCloud, Servarr, and Telegram proxy flows)
+	evaluateBehavioralParity(allProdSrc, addResult)
+
 	return rep, nil
 }
 

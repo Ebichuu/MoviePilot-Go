@@ -174,6 +174,9 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	if err != nil {
 		return fmt.Errorf("初始化通知运行时: %w", err)
 	}
+	if err := notificationRuntime.SetProxy(cfg.ProxyHost); err != nil {
+		logger.Warn("初始化通知代理失败，沿用直连配置", "error", err)
+	}
 	notificationRegistry := notificationRuntime.Registry()
 	notificationSchedule, err := newNotificationScheduleRuntime(
 		ctx, store, database.NotificationSendTimeSettingKey,
@@ -636,13 +639,16 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	syncAllRuntimeEnvSettings(ctx, environmentSettings, dirMonitor, cookieCloud, logger)
 	environmentSettings.SetOnChange(func(changeCtx context.Context, _ map[string]any) {
 		syncAllRuntimeEnvSettings(changeCtx, environmentSettings, dirMonitor, cookieCloud, logger)
+		if proxyHost := environmentSettings.GetString("PROXY_HOST", cfg.ProxyHost); notificationRuntime != nil {
+			_ = notificationRuntime.SetProxy(proxyHost)
+		}
 	})
 	workflowRT := newWorkflowRuntime(store, eventBus, searchCoordinator, siteRegistry, logger)
 	workflowRT.SetPluginRegistry(pluginRegistry)
 	workflowRT.SetActionServices(workflowActionServices{
 		Downloads:       downloadRuntime,
 		Subscriptions:   store,
-		Notifications:   notificationRegistry,
+		Notifications:   notificationSender,
 		Discover:        mediaDiscover,
 		Metadata:        metadataCoordinator,
 		Scraper:         manualScraper,
@@ -702,6 +708,9 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 			}
 			_ = wallpaperCache.SetProxy(refreshed.ProxyHost)
 			_ = siteAuthVerifier.SetProxy(refreshed.ProxyHost)
+			if notificationRuntime != nil {
+				_ = notificationRuntime.SetProxy(refreshed.ProxyHost)
+			}
 			if err := metadataCoordinator.SetProviders(metadataProviders(refreshed, metadataHTTP)); err != nil {
 				return err
 			}

@@ -110,12 +110,12 @@ func (d Dependencies) manualTransfer(w http.ResponseWriter, r *http.Request) {
 
 	if !strings.EqualFold(storageName, targetStorage) {
 		if err := d.executeCrossStorageTransfer(r.Context(), storageName, targetStorage, source, target, modeStr); err != nil {
-			d.recordManualTransferFailure(r, source, target, modeStr, err.Error())
+			d.recordManualTransferFailure(r, source, target, modeStr, err.Error(), true)
 			writeJSON(w, http.StatusOK, Response{Success: false, Message: "跨存储整理失败：" + err.Error()})
 			return
 		}
 	} else {
-		// 本地存储且显式指定 copy/hardlink/symlink（或未配 provider 但本地文件存在）时走不可变 organizer。
+		// 本地存储且源文件/蓝光原盘目录在本地磁盘存在时，统一走共享整理管线（含 BDMV、字幕音轨随迁、洗版删旧）。
 		useLocalOrganizer := false
 		resolvedSource := source
 		var orgMode organizer.Mode
@@ -123,34 +123,21 @@ func (d Dependencies) manualTransfer(w http.ResponseWriter, r *http.Request) {
 			if parsedMode, ok := parseManualTransferMode(modeStr); ok {
 				orgMode = parsedMode
 				candidateSource := d.resolveLocalStoragePath(source)
-				if info, statErr := os.Stat(candidateSource); statErr == nil && info.Mode().IsRegular() {
-					if modeStr != "move" || d.storageProvider() == nil {
-						useLocalOrganizer = true
-						resolvedSource = candidateSource
-					}
+				if info, statErr := os.Stat(candidateSource); statErr == nil && (info.Mode().IsRegular() || organization.IsBluRayDir(candidateSource)) {
+					useLocalOrganizer = true
+					resolvedSource = candidateSource
 				}
 			}
 		}
 
 		if useLocalOrganizer {
-			size, sum, fpErr := organizer.FingerprintFile(r.Context(), resolvedSource)
-			if fpErr != nil {
-				d.recordManualTransferFailure(r, source, target, string(orgMode), fpErr.Error())
-				writeJSON(w, http.StatusOK, Response{Success: false, Message: "整理失败：" + fpErr.Error()})
-				return
+			var size int64
+			if info, statErr := os.Stat(resolvedSource); statErr == nil && info.Mode().IsRegular() {
+				size = info.Size()
 			}
-			plan, planErr := organizer.BuildPlan(filepath.Dir(target), []organizer.Operation{{
-				Source:         resolvedSource,
-				Target:         target,
-				Mode:           orgMode,
-				OverwriteMode:  overwriteMode,
-				ExpectedSize:   size,
-				ExpectedSHA256: sum,
-			}})
-			if planErr != nil {
-				d.recordManualTransferFailure(r, source, target, string(orgMode), planErr.Error())
-				writeJSON(w, http.StatusOK, Response{Success: false, Message: "整理失败：" + planErr.Error()})
-				return
+			resolvedTarget := d.resolveLocalStoragePath(target)
+			if resolvedTarget == "" {
+				resolvedTarget = target
 			}
 			taskCtx, cancel := context.WithCancel(r.Context())
 			taskID := d.TransferTracker.Start(source, target, storageName, targetStorage, string(orgMode), size, cancel)
@@ -158,12 +145,32 @@ func (d Dependencies) manualTransfer(w http.ResponseWriter, r *http.Request) {
 				cancel()
 				d.TransferTracker.Finish(taskID)
 			}()
-			if execErr := organizer.ExecuteWithinSourceRoot(taskCtx, filepath.Dir(resolvedSource), plan); execErr != nil {
-				d.recordManualTransferFailure(r, source, target, string(orgMode), execErr.Error())
+			claims, _ := claimsFromContext(r.Context())
+			var emit organization.TransferEventEmitter
+			if d.PublishEvent != nil {
+				emit = func(eventType string, payload map[string]any) {
+					d.PublishEvent(eventType, claims.Username, payload)
+				}
+			}
+			res, execErr := organization.ExecuteLocalTransfer(taskCtx, organization.TransferRequest{
+				EntryPoint:    "manual_transfer",
+				SourcePath:    resolvedSource,
+				TargetPath:    resolvedTarget,
+				Mode:          orgMode,
+				OverwriteMode: overwriteMode,
+				EmitEvent:     emit,
+				OnProgress: func(n int64) {
+					d.TransferTracker.UpdateBytes(taskID, n)
+				},
+			})
+			if execErr != nil {
+				d.recordManualTransferFailure(r, source, target, string(orgMode), execErr.Error(), false)
 				writeJSON(w, http.StatusOK, Response{Success: false, Message: "整理失败：" + execErr.Error()})
 				return
 			}
-			d.TransferTracker.UpdateBytes(taskID, size)
+			if res.TargetPath != "" {
+				target = res.TargetPath
+			}
 			modeStr = string(orgMode)
 		} else {
 			provider := d.storageProvider()
@@ -185,12 +192,12 @@ func (d Dependencies) manualTransfer(w http.ResponseWriter, r *http.Request) {
 				done, err = provider.Rename(r.Context(), storageName, source, target, false)
 			}
 			if err != nil {
-				d.recordManualTransferFailure(r, source, target, modeStr, err.Error())
+				d.recordManualTransferFailure(r, source, target, modeStr, err.Error(), true)
 				writeJSON(w, http.StatusOK, Response{Success: false, Message: "整理失败：" + err.Error()})
 				return
 			}
 			if !done {
-				d.recordManualTransferFailure(r, source, target, modeStr, "存储未执行该操作")
+				d.recordManualTransferFailure(r, source, target, modeStr, "存储未执行该操作", true)
 				writeJSON(w, http.StatusOK, Response{Success: false, Message: "整理失败：存储未执行该操作"})
 				return
 			}
@@ -350,7 +357,17 @@ func (d Dependencies) normalizeLocalProviderPath(storageName, rawPath string) st
 	return trimmedPath
 }
 
-func (d Dependencies) recordManualTransferFailure(r *http.Request, source, target, mode, errMsg string) {
+func (d Dependencies) recordManualTransferFailure(r *http.Request, source, target, mode, errMsg string, emitEvent bool) {
+	if emitEvent && d.PublishEvent != nil {
+		claims, _ := claimsFromContext(r.Context())
+		d.PublishEvent("transfer.failed", claims.Username, map[string]any{
+			"source":      "manual_transfer",
+			"source_path": source,
+			"target_path": target,
+			"mode":        mode,
+			"error":       errMsg,
+		})
+	}
 	if d.Store == nil {
 		return
 	}

@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/url"
+	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/notificationconfig"
@@ -37,13 +40,70 @@ type Registry struct {
 	factory          telegramSenderFactory
 	current          atomic.Pointer[registryState]
 	webPushAvailable atomic.Bool
+	proxyMu          sync.RWMutex
+	proxyURL         string
 }
 
 var _ Sender = (*Registry)(nil)
 
 // NewRegistry creates an empty Telegram runtime registry.
 func NewRegistry(logger *slog.Logger) *Registry {
-	return newRegistryWithFactory(logger, buildTelegramSender)
+	reg := &Registry{logger: logger}
+	if reg.logger == nil {
+		reg.logger = slog.Default()
+	}
+	reg.factory = func(l *slog.Logger, config notificationconfig.Telegram) (ChannelSender, error) {
+		return NewTelegramSender(l, TelegramConfig{
+			BotToken: config.BotToken,
+			ChatID:   config.ChatID,
+			APIUrl:   config.APIURL,
+			ProxyURL: reg.ProxyURL(),
+		})
+	}
+	reg.current.Store(&registryState{
+		senders:  map[string]ChannelSender{},
+		channels: map[Channel]map[string]ChannelSender{},
+	})
+	return reg
+}
+
+// ProxyURL returns the currently configured proxy URL used by Telegram senders.
+func (r *Registry) ProxyURL() string {
+	if r == nil {
+		return ""
+	}
+	r.proxyMu.RLock()
+	defer r.proxyMu.RUnlock()
+	return r.proxyURL
+}
+
+// SetProxy updates the proxy URL for Telegram senders and rebuilds the current
+// snapshot atomically so proxy changes take effect without restarting.
+func (r *Registry) SetProxy(proxyURL string) error {
+	if r == nil {
+		return errRegistryUnavailable
+	}
+	trimmed := strings.TrimSpace(proxyURL)
+	if trimmed != "" {
+		parsed, err := url.Parse(trimmed)
+		if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+			return errors.New("invalid notification proxy URL")
+		}
+	}
+	r.proxyMu.Lock()
+	oldProxy := r.proxyURL
+	r.proxyURL = trimmed
+	r.proxyMu.Unlock()
+
+	if state := r.load(); state != nil && len(state.snapshot.Telegrams) > 0 {
+		if err := r.Replace(state.snapshot); err != nil {
+			r.proxyMu.Lock()
+			r.proxyURL = oldProxy
+			r.proxyMu.Unlock()
+			return err
+		}
+	}
+	return nil
 }
 
 func newRegistryWithFactory(logger *slog.Logger, factory telegramSenderFactory) *Registry {

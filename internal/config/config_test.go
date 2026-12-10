@@ -60,6 +60,47 @@ func TestLoadProductionRequiresSecrets(t *testing.T) {
 	}
 }
 
+func TestDefaultEnvironmentIsProductionAndDevMasterKeyIsNotHardcoded(t *testing.T) {
+	// Default (unset MOVIEPILOT_ENV) must be production and reject missing secrets.
+	t.Setenv("CONFIG_DIR", t.TempDir())
+	t.Setenv("MOVIEPILOT_ENV", "")
+	t.Setenv("MOVIEPILOT_DATABASE_URL", "")
+	t.Setenv("MOVIEPILOT_JWT_SECRET", "")
+	t.Setenv("MOVIEPILOT_RESOURCE_SECRET", "")
+	t.Setenv("MOVIEPILOT_MASTER_KEY", "")
+	t.Setenv("MOVIEPILOT_BOOTSTRAP_PASSWORD", "")
+
+	if _, err := Load(); err == nil {
+		t.Fatal("expected unset MOVIEPILOT_ENV to default to production and require secrets")
+	}
+
+	// Explicit development mode generates unique random keys per config dir (never a hardcoded constant).
+	dirA := t.TempDir()
+	t.Setenv("MOVIEPILOT_ENV", "development")
+	t.Setenv("CONFIG_DIR", dirA)
+	cfgA1, err := Load()
+	if err != nil {
+		t.Fatalf("Load dev A1: %v", err)
+	}
+	cfgA2, err := Load()
+	if err != nil {
+		t.Fatalf("Load dev A2: %v", err)
+	}
+	if cfgA1.MasterKey != cfgA2.MasterKey {
+		t.Fatalf("expected persisted dev master key across reloads in same dir")
+	}
+
+	dirB := t.TempDir()
+	t.Setenv("CONFIG_DIR", dirB)
+	cfgB, err := Load()
+	if err != nil {
+		t.Fatalf("Load dev B: %v", err)
+	}
+	if cfgA1.MasterKey == cfgB.MasterKey {
+		t.Fatalf("expected distinct random dev master keys across fresh config dirs, got identical %q", cfgA1.MasterKey)
+	}
+}
+
 func TestEnvironmentSettingsUpdateAndPersist(t *testing.T) {
 	dir := t.TempDir()
 	var gotRSS time.Duration

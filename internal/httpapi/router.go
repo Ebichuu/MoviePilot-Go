@@ -187,7 +187,7 @@ func NewRouter(deps Dependencies) http.Handler {
 	router := chi.NewRouter()
 	router.Use(middleware.RealIP)
 	router.Use(requestContext)
-	router.Use(recoverer(deps.Logger))
+	router.Use(recoverer(deps.Logger, deps.PublishEvent))
 	router.Use(limitBody(deps.Config.MaxRequestBody))
 	router.Use(observe(m))
 
@@ -213,6 +213,8 @@ func NewRouter(deps Dependencies) http.Handler {
 
 	router.Mount("/api/v1", deps.v1Router())
 	router.Mount("/api/v2", deps.v2Router())
+	router.Mount("/api/v3", deps.servarrRouter())
+	router.Mount("/cookiecloud", deps.cookieCloudRouter())
 	router.NotFound(notFoundHandler(deps.Config.FrontendDir).ServeHTTP)
 	router.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
 		if isAPIPath(r.URL.Path) {
