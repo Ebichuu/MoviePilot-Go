@@ -412,18 +412,29 @@ def _lookup_json_path(obj: Any, path: str) -> Any:
 _VAR_RE = re.compile(r"\{\{([a-zA-Z0-9_]+)\}\}")
 
 
+def _safe_totp_slot() -> int:
+    # V2's pyotp.TOTP.verify() uses valid_window=0 (exact 30s slot).
+    # Avoid generating a code in the final 3s of a slot so request handling cannot straddle a tick.
+    now = time.time()
+    rem = 30.0 - (now % 30.0)
+    if rem <= 3.0:
+        time.sleep(rem + 0.15)
+        now = time.time()
+    return int(now) // 30
+
+
 def _resolve_template(text: str, variables: Dict[str, Any]) -> str:
     def _sub(match: re.Match[str]) -> str:
         name = match.group(1)
         if name == "totp_prev":
             secret = str(variables.get("otp_secret") or "")
-            return _totp_at(secret, int(time.time()) // 30 - 1) if secret else ""
+            return _totp_at(secret, _safe_totp_slot() - 1) if secret else ""
         if name == "totp_now":
             secret = str(variables.get("otp_secret") or "")
-            return _totp_at(secret, int(time.time()) // 30) if secret else ""
+            return _totp_at(secret, _safe_totp_slot()) if secret else ""
         if name == "otp_user_totp_now":
             secret = str(variables.get("seed_otp_secret") or "")
-            return _totp_at(secret, int(time.time()) // 30) if secret else ""
+            return _totp_at(secret, _safe_totp_slot()) if secret else ""
         val = variables.get(name)
         return "" if val is None else str(val)
 

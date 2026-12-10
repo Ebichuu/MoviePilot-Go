@@ -1190,19 +1190,30 @@ func usersDiffTOTPAt(secret string, counter int64) string {
 
 var usersDiffVarRe = regexp.MustCompile(`\{\{([a-zA-Z0-9_]+)\}\}`)
 
+func usersDiffSafeTOTPSlot() int64 {
+	// Avoid straddling a 30s TOTP boundary during request execution.
+	now := time.Now()
+	remNs := int64(30*time.Second) - (now.UnixNano() % int64(30*time.Second))
+	if remNs <= int64(3*time.Second) {
+		time.Sleep(time.Duration(remNs) + 150*time.Millisecond)
+		now = time.Now()
+	}
+	return now.Unix() / 30
+}
+
 func usersDiffResolveTemplate(text string, vars map[string]any) string {
 	return usersDiffVarRe.ReplaceAllStringFunc(text, func(m string) string {
 		name := strings.TrimSuffix(strings.TrimPrefix(m, "{{"), "}}")
 		switch name {
 		case "totp_prev":
 			sec, _ := vars["otp_secret"].(string)
-			return usersDiffTOTPAt(sec, time.Now().Unix()/30-1)
+			return usersDiffTOTPAt(sec, usersDiffSafeTOTPSlot()-1)
 		case "totp_now":
 			sec, _ := vars["otp_secret"].(string)
-			return usersDiffTOTPAt(sec, time.Now().Unix()/30)
+			return usersDiffTOTPAt(sec, usersDiffSafeTOTPSlot())
 		case "otp_user_totp_now":
 			sec, _ := vars["seed_otp_secret"].(string)
-			return usersDiffTOTPAt(sec, time.Now().Unix()/30)
+			return usersDiffTOTPAt(sec, usersDiffSafeTOTPSlot())
 		}
 		v, ok := vars[name]
 		if !ok || v == nil {
