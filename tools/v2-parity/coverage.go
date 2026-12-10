@@ -108,6 +108,51 @@ var registeredLiveDiffDomains = []LiveDiffDomainSpec{
 			}
 		},
 	},
+	{
+		Domain:      "subscription",
+		CheckDomain: "diff_subscription",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "subscription",
+				CheckDomain:   "diff_subscription",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.SubscriptionTotal,
+				Passed:        diff.SubscriptionPass,
+				Failed:        diff.SubscriptionFail,
+			}
+		},
+	},
+	{
+		Domain:      "search",
+		CheckDomain: "diff_search",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "search",
+				CheckDomain:   "diff_search",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.SearchTotal,
+				Passed:        diff.SearchPass,
+				Failed:        diff.SearchFail,
+			}
+		},
+	},
+	{
+		Domain:      "api",
+		CheckDomain: "diff_api",
+		Stats: func(diff DifferentialSummary) LiveDiffDomainStat {
+			return LiveDiffDomainStat{
+				Domain:        "api",
+				CheckDomain:   "diff_api",
+				Ran:           diff.Ran,
+				SkippedReason: diff.SkippedReason,
+				Total:         diff.APITotal,
+				Passed:        diff.APIPass,
+				Failed:        diff.APIFail,
+			}
+		},
+	},
 }
 
 type domainCounter struct {
@@ -149,11 +194,31 @@ func buildDomainCoverage(
 		liveStats = append(liveStats, st)
 	}
 
+	extraByDomain := make(map[string]LiveDiffDomainStat, len(extraLive))
+	extraOrder := make([]string, 0, len(extraLive))
+	for _, st := range extraLive {
+		norm := normalizeLiveDomainName(st.Domain)
+		if norm == "" {
+			continue
+		}
+		if _, exists := extraByDomain[norm]; !exists {
+			extraOrder = append(extraOrder, norm)
+		}
+		extraByDomain[norm] = st
+	}
+
 	for _, spec := range registeredLiveDiffDomains {
+		if override, ok := extraByDomain[spec.Domain]; ok {
+			if strings.TrimSpace(override.CheckDomain) == "" {
+				override.CheckDomain = spec.CheckDomain
+			}
+			addLive(override)
+			continue
+		}
 		addLive(spec.Stats(diff))
 	}
-	for _, st := range extraLive {
-		addLive(st)
+	for _, norm := range extraOrder {
+		addLive(extraByDomain[norm])
 	}
 
 	var alignedEntries []DomainCoverage

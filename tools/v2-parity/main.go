@@ -277,12 +277,125 @@ func EvaluateWithOptions(repoRoot string, manifest Manifest, opts EvaluateOption
 
 	// 7. Two-Sided Differential Parity Verification (runs identical fixtures against real Python V2 and Go)
 	diffSummary, diffErr := evaluateDifferentialParity(repoRoot, v2Root, opts.V2Python, opts.RequireV2, addResult)
-	rep.Differential = diffSummary
-	rep.Coverage, rep.CoverageSummary = buildDomainCoverage(domainCounts, diffSummary)
 	if diffErr != nil {
+		rep.Differential = diffSummary
+		rep.Coverage, rep.CoverageSummary = buildDomainCoverage(domainCounts, diffSummary)
 		return rep, diffErr
 	}
 
+	liveStats := []LiveDiffDomainStat{
+		{
+			Domain:        "transfer",
+			CheckDomain:   "diff_transfer",
+			Ran:           diffSummary.Ran,
+			SkippedReason: diffSummary.SkippedReason,
+			Total:         diffSummary.TransferTotal,
+			Passed:        diffSummary.TransferPass,
+			Failed:        diffSummary.TransferFail,
+		},
+		{
+			Domain:        "workflow",
+			CheckDomain:   "diff_workflow",
+			Ran:           diffSummary.Ran,
+			SkippedReason: diffSummary.SkippedReason,
+			Total:         diffSummary.WorkflowTotal,
+			Passed:        diffSummary.WorkflowPass,
+			Failed:        diffSummary.WorkflowFail,
+		},
+	}
+
+	trimmedV2 := strings.TrimSpace(v2Root)
+	v2DirReady := false
+	if trimmedV2 != "" {
+		if info, statErr := os.Stat(trimmedV2); statErr == nil && info.IsDir() {
+			v2DirReady = true
+		}
+	}
+
+	if v2DirReady {
+		subSearchStats, subSearchErr := evaluateSubSearchDifferential(repoRoot, trimmedV2, opts.V2Python, addResult)
+		if subSearchErr != nil {
+			liveStats = append(liveStats,
+				LiveDiffDomainStat{
+					Domain:        "subscription",
+					CheckDomain:   "diff_subscription",
+					Ran:           false,
+					SkippedReason: subSearchErr.Error(),
+				},
+				LiveDiffDomainStat{
+					Domain:        "search",
+					CheckDomain:   "diff_search",
+					Ran:           false,
+					SkippedReason: subSearchErr.Error(),
+				},
+			)
+			if opts.RequireV2 {
+				rep.Differential = diffSummary
+				rep.Coverage, rep.CoverageSummary = buildDomainCoverage(domainCounts, diffSummary, liveStats...)
+				return rep, fmt.Errorf("sub/search live V2 differential failed: %w", subSearchErr)
+			}
+		} else {
+			diffSummary.Ran = true
+			for _, st := range subSearchStats {
+				norm := normalizeLiveDomainName(st.Domain)
+				diffSummary.TotalCases += st.Total
+				diffSummary.PassedCases += st.Passed
+				diffSummary.FailedCases += st.Failed
+				switch norm {
+				case "subscription":
+					diffSummary.SubscriptionTotal = st.Total
+					diffSummary.SubscriptionPass = st.Passed
+					diffSummary.SubscriptionFail = st.Failed
+				case "search":
+					diffSummary.SearchTotal = st.Total
+					diffSummary.SearchPass = st.Passed
+					diffSummary.SearchFail = st.Failed
+				}
+				liveStats = append(liveStats, LiveDiffDomainStat{
+					Domain:      norm,
+					CheckDomain: st.Domain,
+					Ran:         true,
+					Total:       st.Total,
+					Passed:      st.Passed,
+					Failed:      st.Failed,
+				})
+			}
+		}
+
+		apiStats, apiErr := evaluateAPIDifferential(repoRoot, trimmedV2, opts.V2Python, addResult)
+		if apiErr != nil {
+			liveStats = append(liveStats, LiveDiffDomainStat{
+				Domain:        "api",
+				CheckDomain:   "diff_api",
+				Ran:           false,
+				SkippedReason: apiErr.Error(),
+			})
+			if opts.RequireV2 {
+				rep.Differential = diffSummary
+				rep.Coverage, rep.CoverageSummary = buildDomainCoverage(domainCounts, diffSummary, liveStats...)
+				return rep, fmt.Errorf("api live V2 differential failed: %w", apiErr)
+			}
+		} else {
+			diffSummary.Ran = true
+			diffSummary.TotalCases += apiStats.Total
+			diffSummary.PassedCases += apiStats.Passed
+			diffSummary.FailedCases += apiStats.Failed
+			diffSummary.APITotal = apiStats.Total
+			diffSummary.APIPass = apiStats.Passed
+			diffSummary.APIFail = apiStats.Failed
+			liveStats = append(liveStats, LiveDiffDomainStat{
+				Domain:      "api",
+				CheckDomain: apiStats.Domain,
+				Ran:         true,
+				Total:       apiStats.Total,
+				Passed:      apiStats.Passed,
+				Failed:      apiStats.Failed,
+			})
+		}
+	}
+
+	rep.Differential = diffSummary
+	rep.Coverage, rep.CoverageSummary = buildDomainCoverage(domainCounts, diffSummary, liveStats...)
 	return rep, nil
 }
 

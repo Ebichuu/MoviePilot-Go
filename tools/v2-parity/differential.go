@@ -24,21 +24,30 @@ import (
 
 // DifferentialSummary records live two-sided Python V2 vs Go comparison stats.
 type DifferentialSummary struct {
-	Ran           bool   `json:"ran"`
-	SkippedReason string `json:"skipped_reason,omitempty"`
-	V2Root        string `json:"v2_root,omitempty"`
-	V2Version     string `json:"v2_version,omitempty"`
-	PythonPath    string `json:"python_path,omitempty"`
-	PythonVersion string `json:"python_version,omitempty"`
-	TotalCases    int    `json:"total_cases"`
-	PassedCases   int    `json:"passed_cases"`
-	FailedCases   int    `json:"failed_cases"`
-	TransferTotal int    `json:"transfer_total"`
-	TransferPass  int    `json:"transfer_passed"`
-	TransferFail  int    `json:"transfer_failed"`
-	WorkflowTotal int    `json:"workflow_total"`
-	WorkflowPass  int    `json:"workflow_passed"`
-	WorkflowFail  int    `json:"workflow_failed"`
+	Ran               bool   `json:"ran"`
+	SkippedReason     string `json:"skipped_reason,omitempty"`
+	V2Root            string `json:"v2_root,omitempty"`
+	V2Version         string `json:"v2_version,omitempty"`
+	PythonPath        string `json:"python_path,omitempty"`
+	PythonVersion     string `json:"python_version,omitempty"`
+	TotalCases        int    `json:"total_cases"`
+	PassedCases       int    `json:"passed_cases"`
+	FailedCases       int    `json:"failed_cases"`
+	TransferTotal     int    `json:"transfer_total"`
+	TransferPass      int    `json:"transfer_passed"`
+	TransferFail      int    `json:"transfer_failed"`
+	WorkflowTotal     int    `json:"workflow_total"`
+	WorkflowPass      int    `json:"workflow_passed"`
+	WorkflowFail      int    `json:"workflow_failed"`
+	SubscriptionTotal int    `json:"subscription_total"`
+	SubscriptionPass  int    `json:"subscription_passed"`
+	SubscriptionFail  int    `json:"subscription_failed"`
+	SearchTotal       int    `json:"search_total"`
+	SearchPass        int    `json:"search_passed"`
+	SearchFail        int    `json:"search_failed"`
+	APITotal          int    `json:"api_total"`
+	APIPass           int    `json:"api_passed"`
+	APIFail           int    `json:"api_failed"`
 }
 
 // DiffFixtures is the exact JSON payload fed to BOTH v2_probe.py and Go.
