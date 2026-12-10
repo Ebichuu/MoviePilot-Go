@@ -148,6 +148,19 @@ func TestSystemEnvDefaultsAndMetadataHotReloadSync(t *testing.T) {
 	if found, err := kv.GetSetting(context.Background(), "GLOBAL_IMAGE_CACHE", &savedCache); err != nil || !found || !savedCache {
 		t.Fatalf("mirrored GLOBAL_IMAGE_CACHE = %v (found=%v, err=%v)", savedCache, found, err)
 	}
+
+	// V2 parity: unknown env keys must fail with failed_updates rather than silently writing to app.env.
+	unknownResp := performSystemEnvRequest(
+		handler,
+		http.MethodPost,
+		"/api/v1/system/env",
+		`{"NONEXISTENT_V2_ENV_KEY":"bad"}`,
+		token,
+	)
+	unknownPayload := decodeSystemEnvResponse(t, unknownResp, http.StatusOK)
+	if unknownPayload.Success || !strings.Contains(unknownPayload.Message, "NONEXISTENT_V2_ENV_KEY") {
+		t.Fatalf("unknown env key payload = %#v, want success=false mentioning key", unknownPayload)
+	}
 }
 
 func TestSystemEnvRoutesRequireCurrentSuperuser(t *testing.T) {

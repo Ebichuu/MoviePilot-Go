@@ -304,9 +304,11 @@ func detectSiteIconMIME(rawBase64, iconURL string) string {
 }
 
 // resetSites 复刻 V2 `/site/reset`（app/api/endpoints/site.py:132–146）：清空所有
-// 站点，随后重新触发 CookieCloud 同步，返回 `{success:true,message:"站点已重置！"}`。
+// 站点及 IndexerSites/RssSites 配置，随后重新触发 CookieCloud 同步并发送 SiteDeleted 事件，
+// 返回 `{success:true,message:"站点已重置！",data:{}}`。
 func (d Dependencies) resetSites(w http.ResponseWriter, r *http.Request) {
-	resetter, ok := d.Sites.(interface {
+	store := d.siteStore()
+	resetter, ok := store.(interface {
 		DeleteAllSites(context.Context) (int64, error)
 	})
 	if !ok {
@@ -317,6 +319,10 @@ func (d Dependencies) resetSites(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "重置站点失败")
 		return
 	}
+	if settingStore := d.userConfigStore(); settingStore != nil {
+		_ = settingStore.SetSetting(r.Context(), "IndexerSites", []int{}, false)
+		_ = settingStore.SetSetting(r.Context(), rssSitesSetting, []int{}, false)
+	}
 	if d.CookieCloud != nil {
 		if _, err := d.CookieCloud.SyncCookieCloud(r.Context()); err != nil {
 			if contextErr := r.Context().Err(); contextErr != nil {
@@ -326,7 +332,12 @@ func (d Dependencies) resetSites(w http.ResponseWriter, r *http.Request) {
 			// V2 先返回重置成功，同步失败在下一次调度重试。
 		}
 	}
-	writeJSON(w, http.StatusOK, Response{Success: true, Message: "站点已重置！"})
+	_ = d.reloadSites(r.Context())
+	if d.PublishEvent != nil {
+		claims, _ := claimsFromContext(r.Context())
+		d.PublishEvent("site.deleted", claims.Username, map[string]any{"site_id": "*"})
+	}
+	writeJSON(w, http.StatusOK, Response{Success: true, Message: "站点已重置！", Data: map[string]any{}})
 }
 
 // SiteCookieUpdater 执行 V2 `SiteChain.update_cookie`：用用户密码登录并更新站点
@@ -373,7 +384,7 @@ func (d Dependencies) updateSiteCookie(w http.ResponseWriter, r *http.Request) {
 		if len(bytes.TrimSpace(rawBody)) > 0 {
 			var payload map[string]any
 			if err := json.Unmarshal(rawBody, &payload); err != nil || payload == nil {
-				writeError(w, http.StatusBadRequest, "站点 Cookie 更新请求无效")
+				writeError(w, http.StatusUnprocessableEntity, "站点 Cookie 更新请求无效")
 				return
 			}
 			if v, exists := payload["username"]; exists {

@@ -272,13 +272,13 @@ func parseDTFlexBool(data []byte) (bool, bool, error) {
 }
 
 type downloadRequest struct {
-	TorrentIn   downloadTorrentInput `json:"torrent_in"`
-	MediaIn     downloadMediaInput   `json:"media_in,omitempty"`
-	Downloader  string               `json:"downloader"`
-	SavePath    string               `json:"save_path"`
-	MediaSource dtFlexString         `json:"media_source"`
-	MediaID     dtFlexString         `json:"media_id"`
-	TMDBID      dtFlexInt64          `json:"tmdbid"`
+	TorrentIn   *downloadTorrentInput `json:"torrent_in"`
+	MediaIn     downloadMediaInput    `json:"media_in,omitempty"`
+	Downloader  string                `json:"downloader"`
+	SavePath    string                `json:"save_path"`
+	MediaSource dtFlexString          `json:"media_source"`
+	MediaID     dtFlexString          `json:"media_id"`
+	TMDBID      dtFlexInt64           `json:"tmdbid"`
 }
 
 // downloadTorrentInput 故意不声明 Cookie、UA、代理及连接字段。
@@ -722,7 +722,7 @@ func (d Dependencies) submitDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mediaIn := mergeTopLevelDownloadMedia(r.Context(), d, request)
-	successInput, err := buildDownloadSuccessInput(intent.ID, username, request.TorrentIn, mediaIn)
+	successInput, err := buildDownloadSuccessInput(intent.ID, username, *request.TorrentIn, mediaIn)
 	if err != nil {
 		writeDownloadFailure(w, "下载请求无效")
 		return
@@ -973,6 +973,9 @@ func decodeDownloadRequest(r *http.Request, maxBytes int64) (downloadRequest, er
 	var extra any
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		return downloadRequest{}, errors.New("下载请求包含多个 JSON 值")
+	}
+	if request.TorrentIn == nil {
+		return downloadRequest{}, errors.New("缺少必填字段 torrent_in")
 	}
 	return request, nil
 }

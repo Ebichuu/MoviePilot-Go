@@ -417,7 +417,7 @@ func TestSiteDeleteRetryReloadsPersistedSnapshot(t *testing.T) {
 	request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, route))
 	response := httptest.NewRecorder()
 	deps.deleteSite(response, request)
-	if response.Code != http.StatusNotFound || reloads != 1 {
+	if response.Code != http.StatusOK || reloads != 1 {
 		t.Fatalf("delete retry did not repair runtime snapshot: status=%d reloads=%d", response.Code, reloads)
 	}
 }

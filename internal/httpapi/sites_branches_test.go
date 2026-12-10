@@ -154,8 +154,8 @@ func TestCreateSiteBranches(t *testing.T) {
 			contains: "站点请求体必须是有效 JSON"},
 		{name: "多余内容", deps: Dependencies{}, body: `{"name":"a"} {"name":"b"}`, code: http.StatusBadRequest,
 			contains: "站点请求体包含多余内容"},
-		{name: "缺少站点地址", deps: Dependencies{}, body: `{"name":"a"}`, code: http.StatusBadRequest,
-			contains: "有效的 HTTP"},
+		{name: "缺少站点地址", deps: Dependencies{}, body: `{"name":"a"}`, code: http.StatusOK,
+			contains: "站点地址不能为空"},
 		{name: "适配器配置无效", deps: Dependencies{SiteValidator: func(database.Site) error {
 			return errors.New("bad adapter")
 		}}, body: valid, code: http.StatusBadRequest, contains: "适配器配置无效"},
@@ -226,7 +226,7 @@ func TestUpdateSiteBranches(t *testing.T) {
 			contains: "站点 ID 无效"},
 		{name: "无存储", deps: Dependencies{}, site: "1", body: `{"name":"x"}`, code: http.StatusServiceUnavailable},
 		{name: "记录不存在", deps: Dependencies{Sites: &siteStoreBranchFake{}}, site: "1",
-			body: `{"name":"x"}`, code: http.StatusNotFound},
+			body: `{"name":"x"}`, code: http.StatusOK, contains: "站点不存在"},
 		{name: "查询失败", deps: Dependencies{Sites: &siteStoreBranchFake{runtimeErr: errors.New("boom")}},
 			site: "1", body: `{"name":"x"}`, code: http.StatusInternalServerError},
 		{name: "站点地址非法", deps: Dependencies{Sites: &siteStoreBranchFake{sites: existing}},
@@ -237,7 +237,7 @@ func TestUpdateSiteBranches(t *testing.T) {
 		}, site: "1", body: valid, code: http.StatusBadRequest, contains: "适配器配置无效"},
 		{name: "更新时记录消失", deps: Dependencies{
 			Sites: &siteStoreBranchFake{sites: existing, updateErr: pgx.ErrNoRows},
-		}, site: "1", body: valid, code: http.StatusNotFound},
+		}, site: "1", body: valid, code: http.StatusOK, contains: "站点不存在"},
 		{name: "更新冲突", deps: Dependencies{
 			Sites: &siteStoreBranchFake{sites: existing, updateErr: database.ErrSiteConflict},
 		}, site: "1", body: valid, code: http.StatusOK, contains: "站点名称或域名已存在"},
@@ -283,7 +283,7 @@ func TestDeleteSiteBranches(t *testing.T) {
 			ReloadSites: func(context.Context) error { return errors.New("reload") },
 		}, site: "1", code: http.StatusServiceUnavailable},
 		{name: "不存在", deps: Dependencies{Sites: &siteStoreBranchFake{deleted: false}},
-			site: "1", code: http.StatusNotFound},
+			site: "1", code: http.StatusOK},
 		{name: "删除后重载失败", deps: Dependencies{
 			Sites:       &siteStoreBranchFake{deleted: true},
 			ReloadSites: func(context.Context) error { return errors.New("reload") },

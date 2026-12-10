@@ -110,6 +110,11 @@ func (d Dependencies) createSite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if strings.TrimSpace(input.URL) == "" {
+		// 对齐 V2 app/api/endpoints/site.py:60-61：站点地址为空时返回 200 + success:false。
+		writeUnsupportedSite(w, "站点地址不能为空")
+		return
+	}
 	site, err := input.toSite(true, database.Site{})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -201,7 +206,8 @@ func (d Dependencies) updateSite(w http.ResponseWriter, r *http.Request) {
 	}
 	current, err := store.RuntimeSiteByID(r.Context(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "站点不存在")
+		// 对齐 V2 app/api/endpoints/site.py:99-101：更新不存在的站点时返回 200 + success:false。
+		writeUnsupportedSite(w, "站点不存在")
 		return
 	}
 	if err != nil {
@@ -219,7 +225,7 @@ func (d Dependencies) updateSite(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := store.UpdateSite(r.Context(), site); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, http.StatusNotFound, "站点不存在")
+			writeUnsupportedSite(w, "站点不存在")
 			return
 		}
 		if errors.Is(err, database.ErrSiteConflict) {
@@ -275,22 +281,15 @@ func (d Dependencies) deleteSite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "删除站点失败")
 		return
 	}
-	if !deleted {
-		if reloadErr := d.reloadSites(r.Context()); reloadErr != nil {
-			writeSiteReloadFailure(w, id)
-			return
-		}
-		writeError(w, http.StatusNotFound, "站点不存在")
-		return
-	}
 	if err := d.reloadSites(r.Context()); err != nil {
 		writeSiteReloadFailure(w, id)
 		return
 	}
 	if d.PublishEvent != nil {
 		claims, _ := claimsFromContext(r.Context())
-		d.PublishEvent("site.deleted", claims.Username, map[string]any{"site_id": id})
+		d.PublishEvent("site.deleted", claims.Username, map[string]any{"site_id": id, "deleted": deleted})
 	}
+	// 对齐 V2 app/api/endpoints/site.py:571-574：删除站点为幂等操作，不存在时同样返回 200 + success:true。
 	writeSuccess(w, nil)
 }
 

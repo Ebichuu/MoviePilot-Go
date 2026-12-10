@@ -260,7 +260,7 @@ func TestUpdateSiteCookieBranches(t *testing.T) {
 			site: "5", code: http.StatusUnprocessableEntity, contains: "不能为空"},
 		{name: "请求体非法", deps: Dependencies{Sites: &siteCompatStoreFake{sites: sites}},
 			site: "5", method: http.MethodPost, body: "nope",
-			code: http.StatusBadRequest, contains: "站点 Cookie 更新请求无效"},
+			code: http.StatusUnprocessableEntity, contains: "站点 Cookie 更新请求无效"},
 		{name: "能力未接入", deps: Dependencies{Sites: &siteCompatStoreFake{sites: sites}},
 			site: "5", target: "/api/v1/site/cookie/5?username=u&password=p",
 			code: http.StatusOK, contains: "站点 Cookie 更新能力尚未接入"},
@@ -401,10 +401,29 @@ func TestSiteResourcesAndStatisticBranches(t *testing.T) {
 		t.Fatalf("重置失败响应 = %d", recorder.Code)
 	}
 	recorder = httptest.NewRecorder()
-	Dependencies{Sites: &sitePriorityStoreFake{deleteAllCount: 4}}.
-		resetSites(recorder, siteParamRequest(http.MethodGet, "/api/v1/site/reset", "", "", ""))
+	kv := &memorySettingsKV{}
+	_ = kv.SetSetting(t.Context(), "IndexerSites", []int{1, 2}, false)
+	_ = kv.SetSetting(t.Context(), "RssSites", []int{1, 2}, false)
+	var publishedEvent string
+	Dependencies{
+		Sites:       &sitePriorityStoreFake{deleteAllCount: 4},
+		UserConfigs: kv,
+		PublishEvent: func(event, _ string, _ map[string]any) {
+			publishedEvent = event
+		},
+	}.resetSites(recorder, siteParamRequest(http.MethodGet, "/api/v1/site/reset", "", "", ""))
 	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "站点已重置") {
 		t.Fatalf("重置成功响应 = %d %s", recorder.Code, recorder.Body.String())
+	}
+	var idxSites, rssSites []int
+	if _, _ = kv.GetSetting(t.Context(), "IndexerSites", &idxSites); len(idxSites) != 0 {
+		t.Fatalf("resetSites 未清空 IndexerSites: %v", idxSites)
+	}
+	if _, _ = kv.GetSetting(t.Context(), "RssSites", &rssSites); len(rssSites) != 0 {
+		t.Fatalf("resetSites 未清空 RssSites: %v", rssSites)
+	}
+	if publishedEvent != "site.deleted" {
+		t.Fatalf("resetSites 未发送 site.deleted 事件: got %q", publishedEvent)
 	}
 
 }

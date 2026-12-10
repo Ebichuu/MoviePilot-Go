@@ -84,5 +84,5 @@ func normalizeDownloadControlHash(value string) (string, bool) {
 }
 
 func writeDownloadControlResult(w http.ResponseWriter, success bool) {
-	writeJSON(w, http.StatusOK, Response{Success: success})
+	writeJSON(w, http.StatusOK, Response{Success: success, Data: map[string]any{}})
 }

@@ -382,3 +382,24 @@ func TestSystemModuleHealthAndSettingDefaultsAndMediaServerSanitize(t *testing.T
 		t.Fatalf("readMediaServersRequest after sanitize: servers=%+v err=%v", servers, err)
 	}
 }
+
+func TestSystemUpgradeBodyValidationParity(t *testing.T) {
+	// Empty body or JSON string mode returns 200 with success=false and empty data map.
+	for _, body := range []string{"", `"release"`, "null"} {
+		rec := httptest.NewRecorder()
+		systemUpgrade(rec, httptest.NewRequest(http.MethodPost, "/api/v1/system/upgrade", strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("body=%q status=%d want=200", body, rec.Code)
+		}
+		decoded := decodeResponseBody(t, rec.Body.Bytes())
+		if decoded.Success || decoded.Message == "" || !strings.Contains(rec.Body.String(), `"data":{}`) {
+			t.Fatalf("body=%q decoded=%+v raw=%s", body, decoded, rec.Body.String())
+		}
+	}
+	// Object body fails V2 Body() string validation with 422.
+	recBad := httptest.NewRecorder()
+	systemUpgrade(recBad, httptest.NewRequest(http.MethodPost, "/api/v1/system/upgrade", strings.NewReader(`{"mode":"release"}`)))
+	if recBad.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("object body status=%d want=422 body=%s", recBad.Code, recBad.Body.String())
+	}
+}

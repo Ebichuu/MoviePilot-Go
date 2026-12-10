@@ -38,6 +38,8 @@ func TestSubmitDownloadRejectsInvalidRequests(t *testing.T) {
 	}{
 		{name: "请求体不是 JSON", deps: valid, body: "nope", username: "alice",
 			code: http.StatusUnprocessableEntity, message: "下载请求 JSON 无效"},
+		{name: "缺少必填 torrent_in", deps: valid, body: `{}`, username: "alice",
+			code: http.StatusUnprocessableEntity, message: "下载请求 JSON 无效"},
 		{name: "没有登录态", deps: valid, body: submitDownloadBody(validDownloadEnclosure, 7, "", ""),
 			code: http.StatusOK, message: "用户身份无效"},
 		{name: "资源地址非法", deps: valid, body: submitDownloadBody("/other/path", 7, "", ""),

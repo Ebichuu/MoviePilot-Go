@@ -1,6 +1,9 @@
 package httpapi
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -210,8 +213,27 @@ func ruleTestMetaInfoFromParsed(parsed media.ParseResult) map[string]any {
 
 // systemUpgrade 对应 V2 `POST /system/upgrade`：本项目以容器镜像交付，
 // 不在进程内自改镜像，明确要求由编排侧更新。
-func systemUpgrade(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, Response{Success: false, Message: "请通过容器编排更新镜像"})
+// V2 签名为 `mode: Annotated[str | None, Body()] = None`，非空请求体必须是 JSON 字符串或 null。
+func systemUpgrade(w http.ResponseWriter, r *http.Request) {
+	if r != nil && r.Body != nil {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+		if err != nil {
+			writeError(w, http.StatusUnprocessableEntity, "升级模式参数无效")
+			return
+		}
+		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && string(trimmed) != "null" {
+			var mode string
+			if err := json.Unmarshal(trimmed, &mode); err != nil {
+				writeError(w, http.StatusUnprocessableEntity, "升级模式参数无效")
+				return
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, Response{
+		Success: false,
+		Message: "请通过容器编排更新镜像",
+		Data:    map[string]any{},
+	})
 }
 
 // systemSyncPluginWiki 对应 V2 `POST /system/setting/PLUGIN_MARKET/sync-wiki`：
