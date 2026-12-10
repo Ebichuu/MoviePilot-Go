@@ -254,6 +254,12 @@ func (d Dependencies) authenticate(next http.Handler) http.Handler {
 				writeError(w, http.StatusForbidden, "token校验不通过")
 				return
 			}
+			if userID, parseErr := strconv.ParseInt(claims.Subject, 10, 64); parseErr == nil && userID > 0 {
+				if meta := d.loadUserProfileMeta(r.Context(), userID); meta.IsActive != nil && !*meta.IsActive {
+					writeError(w, http.StatusForbidden, "用户未激活")
+					return
+				}
+			}
 			refreshResourceCookie(d.Auth, w, r, claims)
 			ctx := context.WithValue(r.Context(), claimsContextKey, claims)
 			next.ServeHTTP(w, r.WithContext(ctx))
@@ -433,15 +439,34 @@ func (d Dependencies) authenticateLoggingSuperuser(next http.Handler) http.Handl
 }
 
 // requireAPIToken 复刻 V2 `verify_apitoken`：支持 `?token=`、`?apikey=`、`X-API-KEY` 请求头与 `Authorization` 头。
-// 没有配置 API_TOKEN 时一律拒绝——V2 用空串比较同样匹配不到任何令牌。
+// 没有配置 API_TOKEN 时一律拒绝——V2 用空串比较同样匹配不到任何令牌，失败返回 401 "token 校验不通过"。
 func (d Dependencies) requireAPIToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !d.matchesAPIToken(extractRequestAPIToken(r)) {
-			writeError(w, http.StatusForbidden, "API_TOKEN 校验失败")
+			writeError(w, http.StatusUnauthorized, "token 校验不通过")
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// requireSeerrAPIToken 对齐 V2 `POST /api/v1/subscribe/seerr`：
+// 仅接受合法 API_TOKEN（支持 Authorization / X-API-KEY / ?token= / ?apikey=），
+// 拒绝未认证调用及普通/管理用户 Bearer JWT，失败时按 V2 返回 HTTP 400 "授权失败"。
+func (d Dependencies) requireSeerrAPIToken(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !d.matchesAPIToken(extractRequestAPIToken(r)) {
+			writeError(w, http.StatusBadRequest, "授权失败")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// authenticatePluginStaticFile 对齐 V2 `_verify_plugin_static_file_access`：
+// 插件静态资源需通过资源令牌校验（Cookie / Bearer / API_TOKEN），避免匿名读取插件文件。
+func (d Dependencies) authenticatePluginStaticFile(next http.Handler) http.Handler {
+	return d.authenticateResource(next)
 }
 
 // requireAPITokenOrBearer 同时接受外部媒体服务器常用的 `?token=` / `?apikey=` / `X-API-KEY`
@@ -469,6 +494,14 @@ func (d Dependencies) requireAPITokenOrBearer(next http.Handler) http.Handler {
 
 func (d Dependencies) requireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if d.Users == nil && d.Store == nil {
+			if claims, ok := claimsFromContext(r.Context()); ok && claims.SuperUser {
+				next.ServeHTTP(w, r)
+				return
+			}
+			writeError(w, http.StatusForbidden, "用户权限不足")
+			return
+		}
 		user, ok := d.authorizedUser(r)
 		if !ok || !user.SuperUser {
 			writeError(w, http.StatusForbidden, "用户权限不足")
@@ -480,6 +513,14 @@ func (d Dependencies) requireAdmin(next http.Handler) http.Handler {
 
 func (d Dependencies) requireManage(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if d.Users == nil && d.Store == nil {
+			if claims, ok := claimsFromContext(r.Context()); ok && claims.SuperUser {
+				next.ServeHTTP(w, r)
+				return
+			}
+			writeError(w, http.StatusForbidden, "用户权限不足")
+			return
+		}
 		user, ok := d.authorizedUser(r)
 		if !ok {
 			writeError(w, http.StatusForbidden, "用户权限不足")

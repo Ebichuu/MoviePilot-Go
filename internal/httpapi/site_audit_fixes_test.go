@@ -563,8 +563,8 @@ func TestAPITokenHotUpdateAndExternalAPIKeyModes(t *testing.T) {
 
 	oldRec := httptest.NewRecorder()
 	router.ServeHTTP(oldRec, httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/statistic2?token=initial-token-111", nil))
-	if oldRec.Code != http.StatusForbidden {
-		t.Fatalf("stale API_TOKEN should be rejected after rotation, got %d", oldRec.Code)
+	if oldRec.Code != http.StatusUnauthorized {
+		t.Fatalf("stale API_TOKEN should be rejected with 401 after rotation, got %d", oldRec.Code)
 	}
 
 	newReq := httptest.NewRequest(http.MethodGet, "/api/v1/system/ping", nil)

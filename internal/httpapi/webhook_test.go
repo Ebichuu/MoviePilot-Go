@@ -39,8 +39,8 @@ func TestWebhookReceivesEmbyJellyfinAndPlex(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/webhook/", strings.NewReader(`{"Event":"playback.start"}`))
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
-		if rec.Code != http.StatusForbidden {
-			t.Fatalf("status = %d, want 403", rec.Code)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", rec.Code)
 		}
 	})
 

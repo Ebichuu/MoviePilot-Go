@@ -24,9 +24,9 @@ func TestRequireAPIToken(t *testing.T) {
 		query string
 		want  int
 	}{
-		{"缺少 token", "", http.StatusForbidden},
-		{"token 不匹配", "?token=wrong", http.StatusForbidden},
-		{"token 为空", "?token=", http.StatusForbidden},
+		{"缺少 token", "", http.StatusUnauthorized},
+		{"token 不匹配", "?token=wrong", http.StatusUnauthorized},
+		{"token 为空", "?token=", http.StatusUnauthorized},
 		{"token 匹配", "?token=s3cret", http.StatusNoContent},
 		{"token 允许首尾空白", "?token=%20s3cret%20", http.StatusNoContent},
 	}
@@ -37,8 +37,8 @@ func TestRequireAPIToken(t *testing.T) {
 			if recorder.Code != testCase.want {
 				t.Fatalf("状态码 = %d, want %d", recorder.Code, testCase.want)
 			}
-			if testCase.want == http.StatusForbidden &&
-				!strings.Contains(recorder.Body.String(), "API_TOKEN 校验失败") {
+			if testCase.want == http.StatusUnauthorized &&
+				!strings.Contains(recorder.Body.String(), "token 校验不通过") {
 				t.Fatalf("拒绝响应体 = %q", recorder.Body.String())
 			}
 		})
@@ -48,7 +48,7 @@ func TestRequireAPIToken(t *testing.T) {
 	empty := Dependencies{}.requireAPIToken(next)
 	recorder := httptest.NewRecorder()
 	empty.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/system?token=anything", nil))
-	if recorder.Code != http.StatusForbidden {
-		t.Fatalf("未配置 API_TOKEN 状态码 = %d, want 403", recorder.Code)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("未配置 API_TOKEN 状态码 = %d, want 401", recorder.Code)
 	}
 }
