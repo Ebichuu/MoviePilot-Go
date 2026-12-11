@@ -39,7 +39,7 @@ func (d Dependencies) systemEnv(w http.ResponseWriter, _ *http.Request) {
 	}
 
 	info := cloneSystemEnvSnapshot(d.EnvironmentSettings.Snapshot())
-	info["VERSION"] = backendVersion
+	info["VERSION"] = backendVersion()
 	info["FRONTEND_VERSION"] = frontendVersion
 	info["AUTH_VERSION"] = ""
 	info["INDEXER_VERSION"] = ""

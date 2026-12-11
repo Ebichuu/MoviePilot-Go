@@ -36,12 +36,14 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/storage"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 	"github.com/moviepilot-go/moviepilot-go/internal/subtitle"
+	"github.com/moviepilot-go/moviepilot-go/internal/version"
 )
 
-const (
-	backendVersion  = "v0.0.3"
-	frontendVersion = "v2.15.6"
-)
+const frontendVersion = "v2.15.6"
+
+func backendVersion() string {
+	return version.Current()
+}
 
 // Dependencies 汇总 HTTP 边界所需的显式依赖。
 type Dependencies struct {
@@ -198,7 +200,7 @@ func NewRouter(deps Dependencies) http.Handler {
 	router.Use(observe(m))
 
 	router.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": backendVersion})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": backendVersion()})
 	})
 	router.Get("/readyz", deps.ready)
 	router.Handle("/metrics", promhttp.HandlerFor(registerer, promhttp.HandlerOpts{}))
@@ -972,8 +974,8 @@ func (d Dependencies) systemGlobal(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeSuccess(w, map[string]any{
-		"APP_VERSION":        backendVersion,
-		"BACKEND_VERSION":    backendVersion,
+		"APP_VERSION":        backendVersion(),
+		"BACKEND_VERSION":    backendVersion(),
 		"FRONTEND_VERSION":   frontendVersion,
 		"PROJECT_NAME":       "MoviePilot",
 		"ENV":                d.Config.Environment,

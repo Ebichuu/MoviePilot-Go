@@ -16,13 +16,18 @@ import (
 )
 
 var (
-	// Version 是发布版本号，例如 v0.0.3。
-	Version = "v0.0.3"
+	// Version 是发布版本号，例如 v0.0.41。
+	Version = "v0.0.41"
 	// Commit 是构建所用的提交（短哈希）。
 	Commit = "unknown"
 	// BuildDate 是构建时间（UTC，RFC3339）。
 	BuildDate = "unknown"
 )
+
+// Current 返回归一化后的当前版本号，空值时回退到 "dev"。
+func Current() string {
+	return normalize(Version, "dev")
+}
 
 // String 返回人类可读的完整版本串，例如 "v1.2.3 (a1b2c3d, 2026-11-20T14:00:00Z)"。
 func String() string {

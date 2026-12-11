@@ -10,6 +10,9 @@ func TestStringDefaults(t *testing.T) {
 	restore := snapshot()
 	defer restore()
 	Version, Commit, BuildDate = "", "", ""
+	if got := Current(); got != "dev" {
+		t.Fatalf("默认 Current() = %q，期望 dev", got)
+	}
 	if got := String(); got != "dev" {
 		t.Fatalf("默认版本串 = %q，期望 dev", got)
 	}

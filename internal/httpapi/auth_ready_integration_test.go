@@ -113,7 +113,7 @@ func TestSystemGlobalAndReadyIntegration(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &global); err != nil {
 		t.Fatalf("解析 global: %v; body=%s", err, recorder.Body.String())
 	}
-	if !global.Success || global.Data.AppVersion != backendVersion ||
+	if !global.Success || global.Data.AppVersion != backendVersion() ||
 		global.Data.FrontendVersion != frontendVersion ||
 		global.Data.ProjectName != "MoviePilot" || global.Data.Env != "test" {
 		t.Fatalf("system/global = %s", recorder.Body.String())

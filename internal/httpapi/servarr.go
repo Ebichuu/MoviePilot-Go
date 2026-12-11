@@ -12,7 +12,6 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
-	"github.com/moviepilot-go/moviepilot-go/internal/version"
 )
 
 // radarrMovie 对齐 V2 `schemas.RadarrMovie`（供 Overseerr / Jellyseerr 等兼容接入）。
@@ -114,10 +113,7 @@ func (d Dependencies) requireServarrAPIKey(next http.Handler) http.Handler {
 }
 
 func (d Dependencies) servarrSystemStatus(w http.ResponseWriter, _ *http.Request) {
-	ver := version.Version
-	if strings.TrimSpace(ver) == "" {
-		ver = backendVersion
-	}
+	ver := backendVersion()
 	zeroVer := map[string]int{
 		"major":         0,
 		"minor":         0,

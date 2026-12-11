@@ -14,6 +14,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/notification"
+	"github.com/moviepilot-go/moviepilot-go/internal/version"
 )
 
 const doctorComponentProbeTimeout = 5 * time.Second
@@ -64,7 +65,7 @@ func newDoctorRunner(
 			return mediaServerDoctorProbes(mediaServers)
 		}
 	}
-	return &doctor.Runner{Probes: probes}
+	return &doctor.Runner{Version: version.Current(), Probes: probes}
 }
 
 func downloaderClientTypeName(client downloadClient) string {

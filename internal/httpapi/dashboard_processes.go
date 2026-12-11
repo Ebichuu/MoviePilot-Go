@@ -88,7 +88,7 @@ func (f *VersionFetcher) Fetch(ctx context.Context) ([]map[string]any, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "MoviePilot-Go/"+backendVersion)
+	req.Header.Set("User-Agent", "MoviePilot-Go/"+backendVersion())
 
 	client := f.Client
 	if client == nil {

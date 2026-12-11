@@ -46,7 +46,7 @@ func TestRouterHealthAndMethodNotAllowed(t *testing.T) {
 	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"status":"ok"`) {
 		t.Fatalf("健康检查 = %d %s", recorder.Code, recorder.Body.String())
 	}
-	if !strings.Contains(recorder.Body.String(), backendVersion) {
+	if !strings.Contains(recorder.Body.String(), backendVersion()) {
 		t.Fatalf("健康检查缺少版本号: %s", recorder.Body.String())
 	}
 

@@ -154,7 +154,7 @@ func (d Dependencies) dashboardSystemInfo(w http.ResponseWriter, r *http.Request
 		}
 	}
 	if info.Version == "" {
-		info.Version = backendVersion
+		info.Version = backendVersion()
 	}
 	writeJSON(w, http.StatusOK, info)
 }

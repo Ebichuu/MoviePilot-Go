@@ -113,8 +113,8 @@ func TestDashboardHandlersReturnLocalData(t *testing.T) {
 		t.Fatalf("system = %#v", system)
 	}
 	// 数据源没给版本时由 handler 补上后端版本，前端不会显示空版本。
-	if system.Version != backendVersion {
-		t.Fatalf("version = %q, want %q", system.Version, backendVersion)
+	if system.Version != backendVersion() {
+		t.Fatalf("version = %q, want %q", system.Version, backendVersion())
 	}
 }
 

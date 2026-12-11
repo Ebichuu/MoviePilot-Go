@@ -16,10 +16,10 @@ RUN set -eu; \
     rm -f /frontend/dist/nginx.conf /tmp/dist.zip /tmp/frontend-release.env
 
 FROM golang:1.26.3-alpine3.22 AS build
-# 版本号由流水线注入（见 .github/workflows），本地直接 docker build 时是 dev。
-ARG VERSION=dev
-ARG COMMIT=unknown
-ARG BUILD_DATE=unknown
+# 版本号由流水线注入（见 .github/workflows）；未传时沿用 internal/version.Version 默认值。
+ARG VERSION=
+ARG COMMIT=
+ARG BUILD_DATE=
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked \
@@ -27,12 +27,12 @@ RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked \
 COPY . .
 RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked \
     --mount=type=cache,target=/root/.cache/go-build,sharing=locked \
-    CGO_ENABLED=0 GOOS=linux go build -trimpath \
-      -ldflags="-s -w \
-        -X github.com/moviepilot-go/moviepilot-go/internal/version.Version=${VERSION} \
-        -X github.com/moviepilot-go/moviepilot-go/internal/version.Commit=${COMMIT} \
-        -X github.com/moviepilot-go/moviepilot-go/internal/version.BuildDate=${BUILD_DATE}" \
-      -o /out/moviepilot-go ./cmd/moviepilot-go
+    set -eu; \
+    LDFLAGS="-s -w"; \
+    if [ -n "${VERSION}" ]; then LDFLAGS="${LDFLAGS} -X github.com/moviepilot-go/moviepilot-go/internal/version.Version=${VERSION}"; fi; \
+    if [ -n "${COMMIT}" ]; then LDFLAGS="${LDFLAGS} -X github.com/moviepilot-go/moviepilot-go/internal/version.Commit=${COMMIT}"; fi; \
+    if [ -n "${BUILD_DATE}" ]; then LDFLAGS="${LDFLAGS} -X github.com/moviepilot-go/moviepilot-go/internal/version.BuildDate=${BUILD_DATE}"; fi; \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="${LDFLAGS}" -o /out/moviepilot-go ./cmd/moviepilot-go
 
 FROM gcr.io/distroless/static-debian12:nonroot
 WORKDIR /app

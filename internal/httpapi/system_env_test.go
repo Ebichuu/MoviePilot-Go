@@ -48,7 +48,7 @@ func TestSystemEnvRoutesShareV1AndV2Handlers(t *testing.T) {
 				t.Fatalf("payload = %#v", payload)
 			}
 			data := payload.Data.(map[string]any)
-			if data["APP_DOMAIN"] != "https://example.invalid" || data["VERSION"] != backendVersion || data["FRONTEND_VERSION"] != frontendVersion {
+			if data["APP_DOMAIN"] != "https://example.invalid" || data["VERSION"] != backendVersion() || data["FRONTEND_VERSION"] != frontendVersion {
 				t.Fatalf("data = %#v", data)
 			}
 			if data["AUTH_VERSION"] != "" || data["INDEXER_VERSION"] != "" || data["RUST_ACCEL_AVAILABLE"] != false || data["RUST_ACCEL_ENABLED"] != false {

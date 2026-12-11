@@ -7,12 +7,17 @@ import (
 
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
 	"github.com/moviepilot-go/moviepilot-go/internal/doctor"
+	"github.com/moviepilot-go/moviepilot-go/internal/version"
 )
 
 // 缺组件时体检必须**如实跳过**，而不是报 ok——这是 doctor 存在的意义。
 func TestNewDoctorRunnerSkipsMissingComponents(t *testing.T) {
 	runner := newDoctorRunner(config.Config{Environment: "test"}, nil, nil, nil, nil, nil, nil, nil)
 	report := runner.Run(context.Background())
+
+	if report.Version != version.Current() {
+		t.Fatalf("report.Version = %q, want %q", report.Version, version.Current())
+	}
 
 	if report.Counts[doctor.StatusFailed] != 0 {
 		t.Fatalf("没有组件时不应出现失败项: %+v", report.Counts)
