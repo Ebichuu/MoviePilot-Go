@@ -343,8 +343,8 @@ func TestMTorrentTestSiteDiagnosticsAndProxyAndGenDlTokenQuery(t *testing.T) {
 			t.Fatal(err)
 		}
 		err = adapter.TestSite(context.Background())
-		if err == nil || !strings.Contains(err.Error(), "兼容面（MoviePilot）") {
-			t.Fatalf("TestSite() error = %v, want MoviePilot scope hint", err)
+		if err == nil || !strings.Contains(err.Error(), "api_key_scope_denied") || !strings.Contains(err.Error(), "「读取」与「下载」") {
+			t.Fatalf("TestSite() error = %v, want api_key_scope_denied read/download scope hint", err)
 		}
 	})
 
@@ -380,6 +380,9 @@ func TestMTorrentTestSiteDiagnosticsAndProxyAndGenDlTokenQuery(t *testing.T) {
 				gotQueryID = r.URL.Query().Get("id")
 				_, _ = w.Write([]byte(`{"code":0,"data":"http://api.colapt.invalid/downloads/ticket/632"}`))
 			case "/downloads/ticket/632":
+				if r.Header.Get("x-api-key") != "" || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
+					t.Errorf("second-stage download must not send credentials: %+v", r.Header)
+				}
 				_, _ = w.Write([]byte("d4:infod4:name4:colaee"))
 			default:
 				http.NotFound(w, r)

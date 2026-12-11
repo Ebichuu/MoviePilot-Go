@@ -11,11 +11,11 @@ import (
 func TestMTorrentSearchAndResolveDownload(t *testing.T) {
 	var serverURL string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("x-api-key") != "fixture-key" {
-			t.Fatalf("mTorrent API Key 缺失")
-		}
 		switch r.URL.Path {
 		case "/api/torrent/search":
+			if r.Header.Get("x-api-key") != "fixture-key" {
+				t.Fatalf("mTorrent API Key 缺失")
+			}
 			var request map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 				t.Fatal(err)
@@ -31,8 +31,14 @@ func TestMTorrentSearchAndResolveDownload(t *testing.T) {
 				},
 			}}}})
 		case "/api/torrent/genDlToken":
+			if r.Header.Get("x-api-key") != "fixture-key" {
+				t.Fatalf("mTorrent 换票 API Key 缺失")
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": serverURL + "/download/42"})
 		case "/download/42":
+			if r.Header.Get("x-api-key") != "" || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
+				t.Fatalf("mTorrent 二阶段下载不应携带凭据头: %+v", r.Header)
+			}
 			_, _ = w.Write([]byte("d4:infod4:name5:mteamee"))
 		default:
 			http.NotFound(w, r)

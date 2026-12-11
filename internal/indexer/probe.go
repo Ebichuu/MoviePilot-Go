@@ -220,7 +220,7 @@ func mTorrentAuthFailure(body []byte) (siteTestFailure, bool) {
 		}
 		switch strings.ToLower(code) {
 		case "api_key_scope_denied":
-			return siteTestFailure("API Key 未开启兼容面（MoviePilot）权限，请在站点 Key 管理中启用"), true
+			return siteTestFailure("API Key 权限不足（api_key_scope_denied），请确认 Key 已勾选「读取」与「下载」权限"), true
 		case "origin_denied":
 			return siteTestFailure("站点拒绝请求来源（origin_denied）"), true
 		}

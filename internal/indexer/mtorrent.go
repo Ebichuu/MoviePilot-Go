@@ -205,7 +205,13 @@ func (a *MTorrentAdapter) ResolveDownload(ctx context.Context, resourceID string
 	if err != nil {
 		return ResolvedDownload{}, errors.New("mTorrent 下载地址不受信任")
 	}
-	torrent, err := a.client.get(reqCtx, resolved, a.headers.Clone())
+	// 对齐 V2/Neo 及 Cola 契约：第二阶段下载临时凭据 URL 仅凭票访问，不携带 x-api-key / Cookie / Authorization，
+	// 避免站点将非兼容面下载路径上的 x-api-key 判为 403 api_key_scope_denied。
+	downloadHeaders := make(http.Header)
+	if ua := a.headers.Get("User-Agent"); ua != "" {
+		downloadHeaders.Set("User-Agent", ua)
+	}
+	torrent, err := a.client.get(reqCtx, resolved, downloadHeaders)
 	if err != nil {
 		return ResolvedDownload{}, err
 	}
