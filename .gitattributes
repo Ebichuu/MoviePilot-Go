@@ -22,4 +22,4 @@
 Dockerfile text eol=lf
 
 # V2 对比探针脚本不计入仓库语言统计
-tools/v2-parity/*.py linguist-detectable=false
+tools/v2-parity/*.py -linguist-detectable
