@@ -1907,12 +1907,18 @@ func (d Dependencies) updateSubscription(w http.ResponseWriter, r *http.Request)
 		Config: configPatch, ReplacePublic: true,
 	}
 	if input.Type != nil && isTVSubscriptionType(*input.Type) {
+		finalStart := subscriptionUpdateInteger(input.StartEpisode)
+		finalTotal := subscriptionUpdateInteger(input.TotalEpisode)
+		if finalTotal > 0 && finalStart > finalTotal {
+			writeError(w, http.StatusOK, fmt.Sprintf("起始集数（%d）不能大于总集数（%d）", finalStart, finalTotal))
+			return
+		}
 		season := 1
 		if input.Season != nil {
 			season = *input.Season
 		}
 		target, targetErr := database.ResolveSubscriptionTVPublicTarget(
-			observed, season, subscriptionUpdateInteger(input.StartEpisode), subscriptionUpdateInteger(input.TotalEpisode),
+			observed, season, finalStart, finalTotal,
 		)
 		if targetErr != nil {
 			writeError(w, http.StatusOK, "订阅参数无效")
@@ -2067,8 +2073,20 @@ func (d Dependencies) createSubscription(w http.ResponseWriter, r *http.Request)
 	resolvedTotalEp := d.enrichNewSubscriptionConfig(
 		r.Context(), mediaSource, mediaID, input.Type, input.Name, input.Year, input.Season, configValue,
 	)
-	if isTVSubscriptionType(input.Type) && input.StartEpisode > 0 && resolvedTotalEp > 0 && input.StartEpisode > resolvedTotalEp {
-		writeError(w, http.StatusOK, fmt.Sprintf("起始集数（%d）大于该季实际总集数（%d），请检查订阅集数设置", input.StartEpisode, resolvedTotalEp))
+	if isTVSubscriptionType(input.Type) {
+		if input.TotalEpisode > 0 {
+			// 用户显式填写了总集数（如连载中 TMDB 仅录 12 集而用户订 24 集），尊重用户设置并标记为手动总集数，
+			// 避免后续搜索被 TMDB 的不完整季集数覆盖。
+			if resolvedTotalEp > 0 && input.TotalEpisode != resolvedTotalEp {
+				configValue["manual_total_episode"] = true
+			}
+		} else if input.StartEpisode > 0 && resolvedTotalEp > 0 && input.StartEpisode > resolvedTotalEp {
+			writeError(w, http.StatusOK, fmt.Sprintf("起始集数（%d）大于该季已知总集数（%d），如需订阅未录入集数请同时填写总集数", input.StartEpisode, resolvedTotalEp))
+			return
+		}
+	}
+	if d.Store == nil {
+		writeError(w, http.StatusInternalServerError, "创建订阅失败")
 		return
 	}
 	id, err := d.Store.CreateSubscription(r.Context(), database.NewSubscription{

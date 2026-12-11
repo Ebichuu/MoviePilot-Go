@@ -332,7 +332,7 @@ func (q candidateQuery) match(resource indexer.Resource) (Candidate, bool) {
 		return Candidate{}, false
 	}
 	mediaIDMatched, mediaIDConflict := matchRecognizedMediaIdentity(
-		q.normalizedMediaSource, q.normalizedMediaID, resource,
+		q.normalizedMediaSource, q.normalizedMediaID, q.query.MediaType, resource,
 	)
 	if mediaIDConflict {
 		return Candidate{}, false
@@ -421,10 +421,23 @@ func normalizeCandidateMediaID(raw string) string {
 	return trimmed
 }
 
+func recognizedMediaTypePrefix(raw string) media.MediaType {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	switch {
+	case strings.HasPrefix(trimmed, "movie:"):
+		return media.TypeMovie
+	case strings.HasPrefix(trimmed, "tv:"):
+		return media.TypeTV
+	default:
+		return media.TypeUnknown
+	}
+}
+
 // matchRecognizedMediaIdentity 对齐 V2 app/chain/subscribe.py:1914-1962：
-// RSS 条目已识别出媒体编号时，优先按 TMDB/豆瓣编号与订阅比对；同源编号不一致时拒绝防串剧。
+// RSS 条目已识别出媒体编号时，优先按 TMDB/豆瓣编号与订阅比对；同源编号或 TMDB 电影/剧集类型不一致时拒绝防串剧。
 func matchRecognizedMediaIdentity(
 	querySource, queryID string,
+	queryMediaType media.MediaType,
 	resource indexer.Resource,
 ) (matched bool, conflict bool) {
 	if querySource == "" || queryID == "" {
@@ -435,12 +448,26 @@ func matchRecognizedMediaIdentity(
 	resTMDB := normalizeCandidateMediaID(resource.RecognizedTMDBID)
 	if querySource == "themoviedb" {
 		if resSource == "themoviedb" && resID != "" {
+			resType := recognizedMediaTypePrefix(resource.RecognizedMediaID)
+			if resType == media.TypeUnknown {
+				resType = recognizedMediaTypePrefix(resource.RecognizedTMDBID)
+			}
+			if queryMediaType != media.TypeUnknown && resType != media.TypeUnknown && resType != queryMediaType {
+				return false, true
+			}
 			if resID == queryID {
 				return true, false
 			}
 			return false, true
 		}
 		if resTMDB != "" {
+			resType := recognizedMediaTypePrefix(resource.RecognizedTMDBID)
+			if resType == media.TypeUnknown {
+				resType = recognizedMediaTypePrefix(resource.RecognizedMediaID)
+			}
+			if queryMediaType != media.TypeUnknown && resType != media.TypeUnknown && resType != queryMediaType {
+				return false, true
+			}
 			if resTMDB == queryID {
 				return true, false
 			}

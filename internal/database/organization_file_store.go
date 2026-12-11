@@ -5,7 +5,44 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
+
+// ListCompletedIntentTargetPathsTx 返回指定下载意图已整理完成的文件目标路径列表，
+// 供订阅重复下载提交阶段判断历史产物是否仍在磁盘上（若已被用户删除则允许重新下载）。
+func (s *Store) ListCompletedIntentTargetPathsTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	intentID uuid.UUID,
+) ([]string, error) {
+	if s == nil || tx == nil || ctx == nil || intentID == uuid.Nil {
+		return nil, ErrInvalidOrganizationInput
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT f.target_path
+		FROM organization_files AS f
+		JOIN organization_batches AS b ON b.id=f.batch_id
+		WHERE b.intent_id=$1 AND f.state='completed'
+		ORDER BY f.ordinal`, intentID)
+	if err != nil {
+		return nil, organizationPersistenceError(ctx)
+	}
+	defer rows.Close()
+	paths := make([]string, 0, 4)
+	for rows.Next() {
+		var targetPath string
+		if scanErr := rows.Scan(&targetPath); scanErr != nil {
+			return nil, organizationPersistenceError(ctx)
+		}
+		if trimmed := strings.TrimSpace(targetPath); trimmed != "" {
+			paths = append(paths, trimmed)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, organizationPersistenceError(ctx)
+	}
+	return paths, nil
+}
 
 // ListOrganizationFiles 按主键游标有界读取 owner 的不可变文件计划。
 func (s *Store) ListOrganizationFiles(

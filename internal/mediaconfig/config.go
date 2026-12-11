@@ -47,6 +47,7 @@ type Config struct {
 	APIKey     string `json:"apikey"`
 	Token      string `json:"token,omitempty"`
 	AccessCode string `json:"access_code,omitempty"`
+	Mode       string `json:"mode,omitempty"`
 	ScanMode   string `json:"scan_mode,omitempty"`
 	ScanType   int    `json:"scan_type,omitempty"`
 	VerifySSL  *bool  `json:"verify_ssl,omitempty"`
@@ -353,7 +354,7 @@ func normalizeConfig(config Config) (Config, bool, error) {
 	normalized := config.Clone()
 	changed := false
 
-	for _, value := range []*string{&normalized.Username, &normalized.Password, &normalized.APIKey, &normalized.Token, &normalized.AccessCode, &normalized.ScanMode} {
+	for _, value := range []*string{&normalized.Username, &normalized.Password, &normalized.APIKey, &normalized.Token, &normalized.AccessCode, &normalized.Mode, &normalized.ScanMode} {
 		trimmed := strings.TrimSpace(*value)
 		if trimmed != *value {
 			*value = trimmed

@@ -60,13 +60,32 @@ func applyRecognizedMedia(resource *indexer.Resource, item metadata.Media) {
 	if src := strings.TrimSpace(item.Source); src != "" {
 		resource.RecognizedMediaSource = src
 	}
+	typePrefix := ""
+	switch strings.ToLower(strings.TrimSpace(item.Type)) {
+	case "movie", "电影":
+		typePrefix = "movie:"
+	case "tv", "series", "电视剧":
+		typePrefix = "tv:"
+	}
+	qualifyTMDB := func(raw string) string {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || typePrefix == "" || strings.Contains(trimmed, ":") {
+			return trimmed
+		}
+		return typePrefix + trimmed
+	}
+	isTMDBSource := strings.EqualFold(strings.TrimSpace(item.Source), "tmdb") || strings.EqualFold(strings.TrimSpace(item.Source), "themoviedb")
 	if id := strings.TrimSpace(item.ID); id != "" {
-		resource.RecognizedMediaID = id
+		if isTMDBSource {
+			resource.RecognizedMediaID = qualifyTMDB(id)
+		} else {
+			resource.RecognizedMediaID = id
+		}
 	}
 	if tmdbID := strings.TrimSpace(item.TMDBID); tmdbID != "" {
-		resource.RecognizedTMDBID = tmdbID
-	} else if strings.EqualFold(strings.TrimSpace(item.Source), "tmdb") || strings.EqualFold(strings.TrimSpace(item.Source), "themoviedb") {
-		resource.RecognizedTMDBID = strings.TrimSpace(item.ID)
+		resource.RecognizedTMDBID = qualifyTMDB(tmdbID)
+	} else if isTMDBSource {
+		resource.RecognizedTMDBID = qualifyTMDB(item.ID)
 	}
 }
 

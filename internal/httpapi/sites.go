@@ -85,7 +85,7 @@ func (d Dependencies) listSites(w http.ResponseWriter, r *http.Request) {
 	}
 	result := make([]map[string]any, 0, len(sites))
 	for _, site := range sites {
-		result = append(result, siteView(site))
+		result = append(result, d.readableSiteView(r, site))
 	}
 	writeJSON(w, http.StatusOK, result)
 }
@@ -110,7 +110,7 @@ func (d Dependencies) getSite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "查询站点失败")
 		return
 	}
-	writeJSON(w, http.StatusOK, siteView(site))
+	writeJSON(w, http.StatusOK, d.readableSiteView(r, site))
 }
 
 func (d Dependencies) createSite(w http.ResponseWriter, r *http.Request) {

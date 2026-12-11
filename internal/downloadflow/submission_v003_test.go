@@ -3,6 +3,8 @@ package downloadflow
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -106,6 +108,104 @@ func TestSubmissionServiceReturnsAlreadyCompletedForCompletedIntent(t *testing.T
 		}
 		if tx.rollbackCalls != 1 {
 			t.Fatalf("tx.rollbackCalls = %d, want 1", tx.rollbackCalls)
+		}
+	})
+}
+
+type submissionArtifactCheckStore struct {
+	*subscriptionSubmissionTestStore
+	targets []string
+}
+
+func (s *submissionArtifactCheckStore) ListCompletedIntentTargetPathsTx(
+	_ context.Context,
+	_ pgx.Tx,
+	_ uuid.UUID,
+) ([]string, error) {
+	return s.targets, nil
+}
+
+func TestSubmissionServiceDistinguishesDeletedArtifactsFromExistingMedia(t *testing.T) {
+	t.Parallel()
+
+	intent, err := downloader.NewIntent("alice", downloader.Candidate{
+		Key:         "sintel-resub-candidate",
+		DownloadURL: "http://localsite/files/sintel.torrent",
+		SavePath:    "/downloads",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	completedIntent := intent
+	completedIntent.State = downloader.IntentCompleted
+
+	plan := database.DownloadIntentPlan{
+		IntentID:        intent.ID,
+		SiteID:          1,
+		DownloaderID:    "11111111-1111-4111-8111-111111111111",
+		ResolverKind:    "declarative-json",
+		ResolverVersion: 1,
+		ResourceID:      "res-sintel",
+		SavePath:        "/downloads",
+	}
+	successInput := submissionTestSuccessInput("alice", intent.ID)
+
+	tmpDir := t.TempDir()
+	existingFile := filepath.Join(tmpDir, "Sintel.mkv")
+	if err := os.WriteFile(existingFile, []byte("mkv"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deletedFile := filepath.Join(tmpDir, "DeletedSintel.mkv")
+
+	t.Run("deleted local artifact returns ErrDownloadIntentArtifactsMissing so resubscription can redownload", func(t *testing.T) {
+		var calls []string
+		tx := &submissionTestTx{calls: &calls}
+		store := &submissionArtifactCheckStore{
+			subscriptionSubmissionTestStore: &subscriptionSubmissionTestStore{
+				submissionTestStore: &submissionTestStore{
+					calls: &calls,
+					createIntent: func(context.Context, pgx.Tx, string, downloader.Intent) (downloader.Intent, error) {
+						return completedIntent, nil
+					},
+				},
+			},
+			targets: []string{deletedFile},
+		}
+		service, err := NewSubmissionService(&submissionTestTransactions{tx: tx, calls: &calls}, store, &submissionTestEnqueuer{calls: &calls})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, stageErr := service.StageSubscriptionTargetEpisodes(
+			t.Context(), "alice", 20, time.Now().UTC(), intent, plan, successInput, nil,
+		)
+		if !errors.Is(stageErr, ErrDownloadIntentArtifactsMissing) {
+			t.Fatalf("stageErr = %v, want ErrDownloadIntentArtifactsMissing", stageErr)
+		}
+	})
+
+	t.Run("existing local artifact still returns ErrDownloadIntentAlreadyCompleted", func(t *testing.T) {
+		var calls []string
+		tx := &submissionTestTx{calls: &calls}
+		store := &submissionArtifactCheckStore{
+			subscriptionSubmissionTestStore: &subscriptionSubmissionTestStore{
+				submissionTestStore: &submissionTestStore{
+					calls: &calls,
+					createIntent: func(context.Context, pgx.Tx, string, downloader.Intent) (downloader.Intent, error) {
+						return completedIntent, nil
+					},
+				},
+			},
+			targets: []string{existingFile},
+		}
+		service, err := NewSubmissionService(&submissionTestTransactions{tx: tx, calls: &calls}, store, &submissionTestEnqueuer{calls: &calls})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, stageErr := service.StageSubscriptionTargetEpisodes(
+			t.Context(), "alice", 21, time.Now().UTC(), intent, plan, successInput, nil,
+		)
+		if !errors.Is(stageErr, ErrDownloadIntentAlreadyCompleted) {
+			t.Fatalf("stageErr = %v, want ErrDownloadIntentAlreadyCompleted", stageErr)
 		}
 	})
 }

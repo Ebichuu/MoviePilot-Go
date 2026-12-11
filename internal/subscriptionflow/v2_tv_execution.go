@@ -735,7 +735,7 @@ func (s *v2TVExecutionSession) loadDownloadSettings(ctx context.Context) error {
 	if s.settingsLoaded {
 		return nil
 	}
-	configuredDownloader, savePath, err := s.handler.downloadSettings(ctx, s.target.Config)
+	configuredDownloader, savePath, err := s.handler.downloadSettingsForTarget(ctx, s.target)
 	if err != nil {
 		return err
 	}

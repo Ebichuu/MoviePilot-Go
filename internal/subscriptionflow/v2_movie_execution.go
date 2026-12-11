@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -214,9 +215,39 @@ func (s *v2MovieExecutionSession) stage(
 	if err != nil {
 		return uuid.Nil, false, nil
 	}
+	storedID, err := s.stageWithCandidate(ctx, record, resourceID, resourceSecret, downloadCandidate)
+	if errors.Is(err, downloadflow.ErrDownloadIntentArtifactsMissing) {
+		// 历史完成意图对应的本地媒体文件已被删除：使用绑定当前订阅 ID 的幂等候选键重新发起下载。
+		resubCandidate := downloadCandidate
+		resubCandidate.Key = fmt.Sprintf("%s#resub:%d", downloadCandidate.Key, s.target.ID)
+		slog.InfoContext(
+			ctx,
+			"历史下载产物已不存在，为新订阅重新提交下载",
+			"subscription_id", s.target.ID,
+			"candidate_key", resubCandidate.Key,
+		)
+		storedID, err = s.stageWithCandidate(ctx, record, resourceID, resourceSecret, resubCandidate)
+	}
+	if errors.Is(err, downloadflow.ErrDownloadPlanConflict) ||
+		errors.Is(err, downloadflow.ErrDownloadIntentAlreadyCompleted) {
+		return uuid.Nil, false, err
+	}
+	if err != nil || storedID == uuid.Nil {
+		return uuid.Nil, false, stableContextError(ctx, err, ErrSubscriptionSubmission)
+	}
+	return storedID, true, nil
+}
+
+func (s *v2MovieExecutionSession) stageWithCandidate(
+	ctx context.Context,
+	record v2MovieCandidateRecord,
+	resourceID string,
+	resourceSecret string,
+	downloadCandidate downloader.Candidate,
+) (uuid.UUID, error) {
 	intent, err := downloader.NewIntent(s.target.Username, downloadCandidate)
 	if err != nil {
-		return uuid.Nil, false, nil
+		return uuid.Nil, err
 	}
 	plan := persistedDownloadIntentPlan{
 		IntentID: intent.ID, SiteID: int64(record.candidate.Resource.SiteID),
@@ -232,14 +263,13 @@ func (s *v2MovieExecutionSession) stage(
 		intent.ID,
 	)
 	storedID, err := s.persistStage(ctx, intent, plan, input)
-	if errors.Is(err, downloadflow.ErrDownloadPlanConflict) ||
-		errors.Is(err, downloadflow.ErrDownloadIntentAlreadyCompleted) {
-		return uuid.Nil, false, err
+	if err != nil {
+		return uuid.Nil, err
 	}
-	if err != nil || storedID != intent.ID {
-		return uuid.Nil, false, stableContextError(ctx, err, ErrSubscriptionSubmission)
+	if storedID != intent.ID {
+		return uuid.Nil, ErrSubscriptionSubmission
 	}
-	return storedID, true, nil
+	return storedID, nil
 }
 
 func (s *v2MovieExecutionSession) persistStage(
@@ -359,7 +389,7 @@ func (s *v2MovieExecutionSession) loadDownloadSettings(ctx context.Context) erro
 	if s.settingsLoaded {
 		return nil
 	}
-	configuredDownloader, savePath, err := s.handler.downloadSettings(ctx, s.target.Config)
+	configuredDownloader, savePath, err := s.handler.downloadSettingsForTarget(ctx, s.target)
 	if err != nil {
 		return err
 	}

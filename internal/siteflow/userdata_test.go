@@ -176,7 +176,7 @@ func userDataRatioLevel(ratio float64, level string) indexer.SiteUserData {
 	return indexer.SiteUserData{Ratio: ratio, UserLevel: &level}
 }
 
-func TestServiceAfterSiteUserDataRefreshSkipsColaRawRatioWarning(t *testing.T) {
+func TestServiceAfterSiteUserDataRefreshColaBilledRatioWarning(t *testing.T) {
 	t.Parallel()
 
 	level := "User"
@@ -184,12 +184,14 @@ func TestServiceAfterSiteUserDataRefreshSkipsColaRawRatioWarning(t *testing.T) {
 		name        string
 		siteURL     string
 		domain      string
+		ratio       float64
+		ratioNull   bool
 		wantWarning bool
 	}{
-		{name: "cola www url suppresses ratio warning", siteURL: "https://www.colapt.com/", domain: "colapt.com", wantWarning: false},
-		{name: "cola bare domain suppresses ratio warning", siteURL: "https://www.colapt.com/", domain: "", wantWarning: false},
-		{name: "similar invalid domain still warns", siteURL: "https://colapt.com.invalid/", domain: "colapt.com.invalid", wantWarning: true},
-		{name: "m-team still warns", siteURL: "https://kp.m-team.cc/", domain: "m-team.cc", wantWarning: true},
+		{name: "cola low billed ratio warns", siteURL: "https://www.colapt.com/", domain: "colapt.com", ratio: 0.13, wantWarning: true},
+		{name: "cola infinite ratio does not warn", siteURL: "https://www.colapt.com/", domain: "colapt.com", ratio: 0, ratioNull: true, wantWarning: false},
+		{name: "cola healthy ratio does not warn", siteURL: "https://www.colapt.com/", domain: "colapt.com", ratio: 1.5, wantWarning: false},
+		{name: "m-team low ratio warns", siteURL: "https://kp.m-team.cc/", domain: "m-team.cc", ratio: 0.13, wantWarning: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -198,7 +200,8 @@ func TestServiceAfterSiteUserDataRefreshSkipsColaRawRatioWarning(t *testing.T) {
 			service := newSiteFlowTestService(t, history, sender, nil)
 			data := indexer.SiteUserData{
 				Domain:        tt.domain,
-				Ratio:         0.13,
+				Ratio:         tt.ratio,
+				RatioNull:     tt.ratioNull,
 				UserLevel:     &level,
 				MessageUnread: 1,
 				MessageUnreadContents: [][]any{

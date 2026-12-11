@@ -73,11 +73,6 @@ func (d Dependencies) scrapeMedia(w http.ResponseWriter, r *http.Request) {
 	if storageName == "" {
 		storageName = "local"
 	}
-	if d.Scraper == nil {
-		writeJSON(w, http.StatusOK, Response{Success: false, Message: "未配置 TMDB 刮削服务，无法刮削媒体文件"})
-		return
-	}
-
 	var item scrapeFileItemRequest
 	if err := json.NewDecoder(r.Body).Decode(&item); err != nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "刮削请求 JSON 无效"})
@@ -89,6 +84,13 @@ func (d Dependencies) scrapeMedia(w http.ResponseWriter, r *http.Request) {
 	targetPath := strings.TrimSpace(string(item.Path))
 	if targetPath == "" {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "刮削路径无效"})
+		return
+	}
+	if !d.ensureManageStoragePath(w, r, storageName, targetPath) {
+		return
+	}
+	if d.Scraper == nil {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "未配置 TMDB 刮削服务，无法刮削媒体文件"})
 		return
 	}
 

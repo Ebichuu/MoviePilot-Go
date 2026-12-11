@@ -762,7 +762,7 @@ func (h *RSSHandler) submitRSSCandidate(
 	resolver indexer.VersionedDownloadResolver,
 	query subscription.Query,
 ) (bool, error) {
-	configuredDownloader, savePath, err := h.subscription.downloadSettings(ctx, target.Config)
+	configuredDownloader, savePath, err := h.subscription.downloadSettingsForTarget(ctx, target)
 	if err != nil {
 		if errors.Is(err, ErrSubscriptionConfiguration) {
 			return false, nil

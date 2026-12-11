@@ -234,6 +234,9 @@ func (d Dependencies) handleV2ManualTransferTargetPath(w http.ResponseWriter, r 
 		if srcStorage == "" {
 			srcStorage = "local"
 		}
+		if strings.TrimSpace(item.Path) != "" && !d.ensureManageStoragePath(w, r, srcStorage, item.Path) {
+			return
+		}
 		dir, ok := matchV2DirectoryForTargetPath(srcStorage, item.Path, targetStorage, dirs)
 		if !ok || dir.LibraryPath == nil || strings.TrimSpace(*dir.LibraryPath) == "" {
 			writeJSON(w, http.StatusOK, Response{Success: true, Data: emptyV2ManualTargetPathData()})
@@ -409,6 +412,32 @@ func (d Dependencies) handleV2ManualTransfer(w http.ResponseWriter, r *http.Requ
 	background := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("background")), "true")
 	claims, _ := claimsFromContext(r.Context())
 
+	if !d.isRequestSuperuser(r) {
+		for _, item := range collectRequestedFileItems(req.FileItem, req.FileItems) {
+			st := strings.TrimSpace(item.Storage)
+			if st == "" {
+				st = strings.TrimSpace(string(req.Storage))
+			}
+			if st == "" {
+				st = "local"
+			}
+			if p := strings.TrimSpace(item.Path); p != "" {
+				if !d.ensureManageStoragePath(w, r, st, p) {
+					return
+				}
+			}
+		}
+		if tp := strings.TrimSpace(string(req.TargetPath)); tp != "" {
+			dstSt := strings.TrimSpace(string(req.TargetStorage))
+			if dstSt == "" {
+				dstSt = "local"
+			}
+			if !d.ensureManageStoragePath(w, r, dstSt, tp) {
+				return
+			}
+		}
+	}
+
 	plans, err := d.buildV2ManualTransferPlans(r.Context(), req)
 	if err != nil {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: err.Error()})
@@ -417,6 +446,16 @@ func (d Dependencies) handleV2ManualTransfer(w http.ResponseWriter, r *http.Requ
 	if len(plans) == 0 {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "未找到可整理的媒体文件"})
 		return
+	}
+	if !d.isRequestSuperuser(r) {
+		for _, p := range plans {
+			if strings.TrimSpace(p.source) != "" && !d.ensureManageStoragePath(w, r, p.srcStorage, p.source) {
+				return
+			}
+			if strings.TrimSpace(p.target) != "" && !d.ensureManageStoragePath(w, r, p.dstStorage, p.target) {
+				return
+			}
+		}
 	}
 
 	// 预览模式：只返回计划目标路径与成败汇总，不执行任何文件副作用。

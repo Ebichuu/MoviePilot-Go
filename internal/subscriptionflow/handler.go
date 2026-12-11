@@ -531,7 +531,7 @@ func (h *Handler) handleTarget(ctx context.Context, target database.Subscription
 		return h.finishTarget(ctx, target, subscription.Active)
 	}
 
-	configuredDownloader, savePath, err := h.downloadSettings(ctx, target.Config)
+	configuredDownloader, savePath, err := h.downloadSettingsForTarget(ctx, target)
 	if err != nil {
 		if errors.Is(err, ErrSubscriptionConfiguration) {
 			return h.finishTarget(ctx, target, subscription.Paused)
@@ -814,9 +814,25 @@ func (h *Handler) finishSatisfiedMovieTarget(
 	return stableContextError(ctx, err, ErrSubscriptionSearchStorage)
 }
 
+func (h *Handler) downloadSettingsForTarget(
+	ctx context.Context,
+	target database.Subscription,
+) (downloadconfig.Downloader, string, error) {
+	return h.downloadSettingsWithMedia(ctx, target.Config, target.MediaType, configText(target.Config, "media_category"))
+}
+
 func (h *Handler) downloadSettings(
 	ctx context.Context,
 	config map[string]any,
+) (downloadconfig.Downloader, string, error) {
+	return h.downloadSettingsWithMedia(ctx, config, "", configText(config, "media_category"))
+}
+
+func (h *Handler) downloadSettingsWithMedia(
+	ctx context.Context,
+	config map[string]any,
+	mediaType string,
+	mediaCategory string,
 ) (downloadconfig.Downloader, string, error) {
 	downloaders, found, err := h.store.LoadDownloaders(ctx)
 	if err != nil || !found {
@@ -842,6 +858,13 @@ func (h *Handler) downloadSettings(
 	savePath, ok := downloadconfig.AllowedLocalSavePath(directories, requestedSavePath)
 	if !ok {
 		return downloadconfig.Downloader{}, "", ErrSubscriptionConfiguration
+	}
+	if savePath == "" && len(directories) > 0 {
+		if dir, matched := downloadconfig.SelectDownloadDir(directories, mediaType, mediaCategory); matched {
+			if localPath, hasLocal := dir.LocalDownloadPath(); hasLocal {
+				savePath = localPath
+			}
+		}
 	}
 	return selected, savePath, nil
 }

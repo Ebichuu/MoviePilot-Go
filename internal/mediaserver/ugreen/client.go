@@ -354,23 +354,49 @@ func (c *Client) ensureLoggedIn(ctx context.Context) error {
 	return c.loginLocked(ctx)
 }
 
-// Request 通过绿联 AES-GCM + RSA 加密通道调用任意业务接口并自动解密响应。
+// Request 通过绿联 AES-GCM + RSA 加密通道调用任意业务接口并自动解密响应，会话过期时自动重登并重试一次。
 func (c *Client) Request(ctx context.Context, method, apiPath string, params map[string]any, body any) (int, any, error) {
-	if err := c.ensureLoggedIn(ctx); err != nil {
-		return -1, nil, err
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := c.ensureLoggedIn(ctx); err != nil {
+			return -1, nil, err
+		}
+		httpStatus, code, data, err := c.requestOnce(ctx, method, apiPath, params, body)
+		if err != nil {
+			return -1, nil, err
+		}
+		if attempt == 0 && (httpStatus == http.StatusUnauthorized || code == http.StatusUnauthorized || code == 100401) {
+			c.invalidateSession()
+			continue
+		}
+		return code, data, nil
 	}
+	return -1, nil, errors.New("绿联会话已过期且重新登录失败")
+}
+
+func (c *Client) invalidateSession() {
+	c.mu.Lock()
+	c.token = ""
+	c.mediaUserID = ""
+	c.crypto = nil
+	c.mu.Unlock()
+}
+
+func (c *Client) requestOnce(ctx context.Context, method, apiPath string, params map[string]any, body any) (int, int, any, error) {
 	c.mu.Lock()
 	cr := c.crypto
 	c.mu.Unlock()
+	if cr == nil {
+		return 0, -1, nil, errors.New("绿联加密会话未初始化")
+	}
 
 	aesKey, err := GenerateAESKey()
 	if err != nil {
-		return -1, nil, err
+		return 0, -1, nil, err
 	}
 	plainQuery := EncodeQuery(params)
 	encQuery, err := AESGCMEncrypt(plainQuery, aesKey)
 	if err != nil {
-		return -1, nil, err
+		return 0, -1, nil, err
 	}
 	cleanPath := "/" + strings.TrimLeft(apiPath, "/")
 	fullURL := c.cfg.BaseURL + "/ugreen/" + strings.TrimLeft(cleanPath, "/") + "?encrypt_query=" + url.QueryEscape(encQuery)
@@ -379,18 +405,18 @@ func (c *Client) Request(ctx context.Context, method, apiPath string, params map
 	if body != nil {
 		encBody, encErr := EncryptBody(body, aesKey)
 		if encErr != nil {
-			return -1, nil, encErr
+			return 0, -1, nil, encErr
 		}
 		raw, _ := json.Marshal(encBody)
 		reader = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, fullURL, reader)
 	if err != nil {
-		return -1, nil, err
+		return 0, -1, nil, err
 	}
 	headers, err := cr.BuildHeaders(aesKey)
 	if err != nil {
-		return -1, nil, err
+		return 0, -1, nil, err
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
@@ -400,28 +426,31 @@ func (c *Client) Request(ctx context.Context, method, apiPath string, params map
 	}
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return -1, nil, formatTLSError(err, c.cfg.VerifySSL)
+		return 0, -1, nil, formatTLSError(err, c.cfg.VerifySSL)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return -1, nil, err
+		return resp.StatusCode, -1, nil, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return resp.StatusCode, http.StatusUnauthorized, nil, nil
 	}
 	var envelope map[string]any
 	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return -1, nil, err
+		return resp.StatusCode, -1, nil, err
 	}
 	if encResp, ok := envelope["encrypt_resp_body"].(string); ok && strings.TrimSpace(encResp) != "" {
 		plain, decErr := AESGCMDecrypt(encResp, aesKey)
 		if decErr != nil {
-			return -1, nil, decErr
+			return resp.StatusCode, -1, nil, decErr
 		}
 		var decrypted map[string]any
 		if json.Unmarshal([]byte(plain), &decrypted) == nil {
 			envelope = decrypted
 		}
 	}
-	return codeOf(envelope), envelope["data"], nil
+	return resp.StatusCode, codeOf(envelope), envelope["data"], nil
 }
 
 // ListLibraries 获取绿联全部媒体库集合（内部接口 `v1/video/media_lib/get_all` 或 9443 媒体库服务 `/emby/Library/VirtualFolders`）。
@@ -520,9 +549,27 @@ func (c *Client) listMediaServiceLibraries(ctx context.Context) ([]Library, erro
 }
 
 func (c *Client) mediaServiceRequest(ctx context.Context, method, apiPath string, body any) ([]byte, error) {
-	if err := c.ensureLoggedIn(ctx); err != nil {
-		return nil, err
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := c.ensureLoggedIn(ctx); err != nil {
+			return nil, err
+		}
+		statusCode, raw, err := c.mediaServiceRequestOnce(ctx, method, apiPath, body)
+		if err != nil {
+			return nil, err
+		}
+		if attempt == 0 && (statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden) {
+			c.invalidateSession()
+			continue
+		}
+		if statusCode < 200 || statusCode >= 300 {
+			return nil, fmt.Errorf("绿联媒体库接口失败: HTTP %d", statusCode)
+		}
+		return raw, nil
 	}
+	return nil, errors.New("绿联媒体库会话已过期且重新登录失败")
+}
+
+func (c *Client) mediaServiceRequestOnce(ctx context.Context, method, apiPath string, body any) (int, []byte, error) {
 	c.mu.Lock()
 	token := c.token
 	c.mu.Unlock()
@@ -530,7 +577,7 @@ func (c *Client) mediaServiceRequest(ctx context.Context, method, apiPath string
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 		reader = bytes.NewReader(raw)
 	}
@@ -544,7 +591,7 @@ func (c *Client) mediaServiceRequest(ctx context.Context, method, apiPath string
 	}
 	req, err := http.NewRequestWithContext(ctx, method, fullURL, reader)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	req.Header.Set("X-Emby-Authorization", c.mediaServiceAuthHeader(token))
 	req.Header.Set("Accept", "application/json")
@@ -553,21 +600,24 @@ func (c *Client) mediaServiceRequest(ctx context.Context, method, apiPath string
 	}
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return nil, formatTLSError(err, c.cfg.VerifySSL)
+		return 0, nil, formatTLSError(err, c.cfg.VerifySSL)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return nil, err
+		return resp.StatusCode, nil, err
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("绿联媒体库接口失败: HTTP %d", resp.StatusCode)
-	}
-	return raw, nil
+	return resp.StatusCode, raw, nil
 }
 
-// Search 按关键词搜索绿联媒体。
+// Search 按关键词搜索绿联媒体（自动适配内部加密通道与 9443 媒体库服务）。
 func (c *Client) Search(ctx context.Context, keyword string) ([]MediaItem, error) {
+	if err := c.ensureLoggedIn(ctx); err != nil {
+		return nil, err
+	}
+	if c.ConnectionMode() == ModeMediaService {
+		return c.searchMediaService(ctx, keyword)
+	}
 	code, data, err := c.Request(ctx, http.MethodGet, "v1/video/search", map[string]any{
 		"language":    defaultLanguage,
 		"search_type": 1,
@@ -583,6 +633,71 @@ func (c *Client) Search(ctx context.Context, keyword string) ([]MediaItem, error
 	}
 	m, _ := data.(map[string]any)
 	return extractUgreenMediaItems(m), nil
+}
+
+func (c *Client) searchMediaService(ctx context.Context, keyword string) ([]MediaItem, error) {
+	c.mu.Lock()
+	userID := c.mediaUserID
+	c.mu.Unlock()
+	if strings.TrimSpace(userID) == "" {
+		return nil, errors.New("绿联媒体库服务缺少用户标识")
+	}
+	params := url.Values{}
+	params.Set("SearchTerm", strings.TrimSpace(keyword))
+	params.Set("Recursive", "true")
+	params.Set("IncludeItemTypes", "Movie,Series")
+	params.Set("Fields", "Path,ProviderIds,OriginalTitle,ProductionYear")
+	params.Set("Limit", "50")
+	apiPath := "/emby/Users/" + url.PathEscape(userID) + "/Items?" + params.Encode()
+	raw, err := c.mediaServiceRequest(ctx, http.MethodGet, apiPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Items []struct {
+			ID             string            `json:"Id"`
+			Name           string            `json:"Name"`
+			OriginalTitle  string            `json:"OriginalTitle"`
+			Type           string            `json:"Type"`
+			ProductionYear int               `json:"ProductionYear"`
+			Path           string            `json:"Path"`
+			ProviderIds    map[string]string `json:"ProviderIds"`
+		} `json:"Items"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, err
+	}
+	out := make([]MediaItem, 0, len(payload.Items))
+	for _, item := range payload.Items {
+		if strings.TrimSpace(item.ID) == "" {
+			continue
+		}
+		mt := "movie"
+		if strings.EqualFold(item.Type, "Series") || strings.EqualFold(item.Type, "Episode") {
+			mt = "tv"
+		}
+		var tmdbID int64
+		for k, v := range item.ProviderIds {
+			if strings.EqualFold(k, "Tmdb") {
+				tmdbID, _ = strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+				break
+			}
+		}
+		year := ""
+		if item.ProductionYear > 0 {
+			year = strconv.Itoa(item.ProductionYear)
+		}
+		out = append(out, MediaItem{
+			ID:            strings.TrimSpace(item.ID),
+			Title:         strings.TrimSpace(item.Name),
+			OriginalTitle: strings.TrimSpace(item.OriginalTitle),
+			MediaType:     mt,
+			Year:          year,
+			TMDBID:        tmdbID,
+			Path:          strings.TrimSpace(item.Path),
+		})
+	}
+	return out, nil
 }
 
 // ScanLibrary 触发指定媒体库扫描（内部接口 `v1/video/media_lib/scan` 或 9443 媒体库服务 `/emby/Items/{id}/Refresh`）。

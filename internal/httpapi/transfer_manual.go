@@ -102,6 +102,12 @@ func (d Dependencies) manualTransfer(w http.ResponseWriter, r *http.Request) {
 	if targetStorage == "" {
 		targetStorage = storageName
 	}
+	if !d.ensureManageStoragePath(w, r, storageName, source) {
+		return
+	}
+	if !d.ensureManageStoragePath(w, r, targetStorage, target) {
+		return
+	}
 	modeStr := strings.ToLower(strings.TrimSpace(string(v2Req.TransferType)))
 	if modeStr == "" {
 		modeStr = "move"
@@ -464,6 +470,18 @@ func (d Dependencies) manualTransferTargetPath(w http.ResponseWriter, r *http.Re
 	if source == "" {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "source_path 与 filename 不能同时为空"})
 		return
+	}
+	if strings.TrimSpace(string(body.SourcePath)) != "" {
+		srcStorage, srcPath := splitTransferStorageAndPath(strings.TrimSpace(string(body.SourcePath)))
+		if !d.ensureManageStoragePath(w, r, srcStorage, srcPath) {
+			return
+		}
+	}
+	if strings.TrimSpace(string(body.TargetRoot)) != "" {
+		dstStorage, dstPath := splitTransferStorageAndPath(strings.TrimSpace(string(body.TargetRoot)))
+		if !d.ensureManageStoragePath(w, r, dstStorage, dstPath) {
+			return
+		}
 	}
 
 	mediaType := strings.TrimSpace(string(body.MediaType))

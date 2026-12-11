@@ -37,7 +37,7 @@ jobs:
         run: |
           set -euo pipefail
           IMAGE_NAME="ghcr.io/${GITHUB_REPOSITORY,,}"
-          LATEST_TAG="$(git tag -l 'v*' --sort=-v:refname | awk 'NR==1 { print }')"
+          LATEST_TAG="$(git tag -l 'v*' --sort=-creatordate | awk 'NR==1 { print }')"
 
           sync_one() {
             local notes_file="$1"
@@ -50,7 +50,7 @@ jobs:
             fi
 
             local prev_tag
-            prev_tag="$(git tag -l 'v*' --sort=-v:refname | awk -v cur="${tag}" 'found && !printed { print; printed=1 } $0 == cur { found=1 }')"
+            prev_tag="$(git tag -l 'v*' --sort=-creatordate | awk -v cur="${tag}" 'found && !printed { print; printed=1 } $0 == cur { found=1 }')"
 
             {
               cat "${notes_file}"

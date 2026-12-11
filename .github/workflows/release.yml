@@ -72,7 +72,7 @@ jobs:
             fi
           fi
 
-          PREV_TAG="$(git tag -l 'v*' --sort=-v:refname | awk -v cur="${TAG}" 'found && !printed { print; printed=1 } $0 == cur { found=1 }')"
+          PREV_TAG="$(git tag -l 'v*' --sort=-creatordate | awk -v cur="${TAG}" 'found && !printed { print; printed=1 } $0 == cur { found=1 }')"
           {
             if [ -n "${TAG_NOTES}" ]; then
               printf '%s\n\n' "${TAG_NOTES}"

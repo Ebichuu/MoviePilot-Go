@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,9 +28,16 @@ var (
 	ErrDownloadSubmission = errors.New("提交下载请求失败")
 	// ErrDownloadPlanConflict marks a candidate that cannot reuse its immutable plan.
 	ErrDownloadPlanConflict = fmt.Errorf("%w：不可变执行计划冲突", ErrDownloadSubmission)
-	// ErrDownloadIntentAlreadyCompleted 表示相同候选对应的下载意图已在其他订阅中完成。
+	// ErrDownloadIntentAlreadyCompleted 表示相同候选对应的下载意图已在其他订阅中完成且产物仍存在。
 	ErrDownloadIntentAlreadyCompleted = fmt.Errorf("%w：候选下载意图已完成", ErrDownloadSubmission)
+	// ErrDownloadIntentArtifactsMissing 表示历史下载意图已完成，但其本地整理产物已全部从磁盘删除，应允许新订阅重新下载。
+	ErrDownloadIntentArtifactsMissing = fmt.Errorf("%w：历史下载产物已不存在", ErrDownloadSubmission)
 )
+
+// CompletedIntentTargetPathLister 是可选扩展接口：查询已完成下载意图的整理产物路径。
+type CompletedIntentTargetPathLister interface {
+	ListCompletedIntentTargetPathsTx(ctx context.Context, tx pgx.Tx, intentID uuid.UUID) ([]string, error)
+}
 
 // SubmissionTransactionBeginner 是下载提交服务需要的最小事务入口。
 type SubmissionTransactionBeginner interface {
@@ -421,6 +430,19 @@ func (s *SubmissionService) submitWithMode(
 		return uuid.Nil, failStep("create_download_intent", err)
 	}
 	if subscriptionID > 0 && storedIntent.State == downloader.IntentCompleted {
+		if lister, ok := s.store.(CompletedIntentTargetPathLister); ok {
+			if targets, listErr := lister.ListCompletedIntentTargetPathsTx(ctx, tx, storedIntent.ID); listErr == nil && completedLocalArtifactsAllMissing(targets) {
+				slog.Info(
+					"候选资源历史下载产物已从磁盘删除，允许新订阅重新下载",
+					"subscription_id", subscriptionID,
+					"intent_id", intent.ID,
+					"stored_intent_id", storedIntent.ID,
+					"candidate_key", intent.CandidateKey,
+					"checked_targets", len(targets),
+				)
+				return uuid.Nil, ErrDownloadIntentArtifactsMissing
+			}
+		}
 		slog.Info(
 			"候选资源对应的下载意图已完成，跳过重复提交",
 			"subscription_id", subscriptionID,
@@ -592,4 +614,35 @@ func sanitizedSubmissionError(ctx context.Context, err error) error {
 		return context.DeadlineExceeded
 	}
 	return ErrDownloadSubmission
+}
+
+func completedLocalArtifactsAllMissing(targets []string) bool {
+	if len(targets) == 0 {
+		return false
+	}
+	checkedLocal := 0
+	for _, raw := range targets {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		lower := strings.ToLower(trimmed)
+		for _, remotePrefix := range []string{"u115:", "alipan:", "smb:", "alist:", "rclone:"} {
+			if strings.HasPrefix(lower, remotePrefix) {
+				return false
+			}
+		}
+		if strings.HasPrefix(lower, "local:") {
+			trimmed = strings.TrimSpace(trimmed[len("local:"):])
+		}
+		if trimmed == "" {
+			continue
+		}
+		checkedLocal++
+		_, err := os.Stat(trimmed)
+		if err == nil || !os.IsNotExist(err) {
+			return false
+		}
+	}
+	return checkedLocal > 0
 }

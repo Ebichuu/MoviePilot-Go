@@ -690,6 +690,15 @@ func (d Dependencies) submitDownload(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if savePath == "" && (strings.TrimSpace(request.MediaIn.MediaType) != "" || strings.TrimSpace(request.MediaIn.Category) != "") {
+		if dirs, loadErr := d.loadDownloadDirectories(r.Context()); loadErr == nil && len(dirs) > 0 {
+			if dir, matched := downloadconfig.SelectDownloadDir(dirs, request.MediaIn.MediaType, request.MediaIn.Category); matched {
+				if localPath, hasLocal := dir.LocalDownloadPath(); hasLocal {
+					savePath = localPath
+				}
+			}
+		}
+	}
 
 	resourceID, resourceSecret, err := downloadflow.ProtectResourceLocator(locator)
 	if err != nil {

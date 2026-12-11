@@ -40,6 +40,22 @@ func directClientHost(r *http.Request) string {
 			raw = r.RemoteAddr
 		}
 	}
+	directHost := stripHostPort(raw)
+	if directHost == "" {
+		return ""
+	}
+	// 仅当直连对端来自本机回环或内网反向代理（如 Nginx/Caddy/Docker 网关）时，
+	// 才从 X-Forwarded-For / X-Real-IP 提取真实来访客户端 IP，防止反向代理下所有用户共享代理 IP 互相锁死；
+	// 直连公网对端始终忽略转发头，防止攻击者伪造 X-Forwarded-For 绕过限流。
+	if r != nil && isTrustedProxyHost(directHost) {
+		if forwarded := forwardedClientHost(r); forwarded != "" {
+			return forwarded
+		}
+	}
+	return directHost
+}
+
+func stripHostPort(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return ""
@@ -47,7 +63,52 @@ func directClientHost(r *http.Request) string {
 	if host, _, err := net.SplitHostPort(raw); err == nil {
 		return strings.TrimSpace(host)
 	}
-	return raw
+	return strings.Trim(raw, "[]")
+}
+
+func isTrustedProxyHost(host string) bool {
+	ip := net.ParseIP(strings.TrimSpace(host))
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+}
+
+func forwardedClientHost(r *http.Request) string {
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		parts := strings.Split(xff, ",")
+		var fallback string
+		for i := len(parts) - 1; i >= 0; i-- {
+			candidate := stripHostPort(parts[i])
+			ip := net.ParseIP(candidate)
+			if ip == nil {
+				continue
+			}
+			if fallback == "" {
+				fallback = ip.String()
+			}
+			// 从右向左选取第一个非代理（公网）地址，防止客户端在左侧注入伪造 IP。
+			if !isTrustedProxyHost(ip.String()) {
+				return ip.String()
+			}
+		}
+		// 若全链路均为内网地址（局域网反代访问），取最左侧合法客户端 IP。
+		for _, part := range parts {
+			candidate := stripHostPort(part)
+			if ip := net.ParseIP(candidate); ip != nil {
+				return ip.String()
+			}
+		}
+		if fallback != "" {
+			return fallback
+		}
+	}
+	if realIP := stripHostPort(r.Header.Get("X-Real-IP")); realIP != "" {
+		if ip := net.ParseIP(realIP); ip != nil {
+			return ip.String()
+		}
+	}
+	return ""
 }
 
 // LoginThrottleKey 以 (直连客户端地址, 归一化用户名) 作为登录防爆破限流键。
@@ -97,6 +158,20 @@ func NewLoginThrottle() *LoginThrottle {
 	}
 }
 
+func (t *LoginThrottle) entryExpired(entry *loginThrottleEntry, now time.Time) bool {
+	if entry == nil {
+		return true
+	}
+	ttl := t.ttl
+	if ttl <= 0 {
+		ttl = loginThrottleTTL
+	}
+	if entry.updatedAt.IsZero() {
+		return false
+	}
+	return !now.Before(entry.lockedUntil) && now.Sub(entry.updatedAt) >= ttl
+}
+
 // RetryAfter 返回当前键仍需等待的秒数（向上取整），0 表示允许尝试。
 func (t *LoginThrottle) RetryAfter(key LoginThrottleKey) int {
 	if t == nil {
@@ -107,6 +182,10 @@ func (t *LoginThrottle) RetryAfter(key LoginThrottleKey) int {
 	defer t.mu.Unlock()
 	entry, ok := t.entries[key]
 	if !ok {
+		return 0
+	}
+	if t.entryExpired(entry, now) {
+		delete(t.entries, key)
 		return 0
 	}
 	remaining := entry.lockedUntil.Sub(now)
@@ -128,7 +207,7 @@ func (t *LoginThrottle) RecordFailure(key LoginThrottleKey) int {
 		t.entries = make(map[LoginThrottleKey]*loginThrottleEntry)
 	}
 	entry, ok := t.entries[key]
-	if !ok {
+	if !ok || t.entryExpired(entry, now) {
 		entry = &loginThrottleEntry{}
 		t.entries[key] = entry
 	}

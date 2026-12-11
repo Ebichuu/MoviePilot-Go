@@ -12,7 +12,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 )
 
-func TestCreateSubscriptionRejectsStartEpisodeExceedingTotal(t *testing.T) {
+func TestCreateSubscriptionStartEpisodeValidation(t *testing.T) {
 	globalSubscriptionArtworkMemo = &subscriptionArtworkMemo{
 		entries: make(map[string]resolvedSubscriptionArtwork),
 	}
@@ -35,6 +35,18 @@ func TestCreateSubscriptionRejectsStartEpisodeExceedingTotal(t *testing.T) {
 					{SeasonNumber: 2, EpisodeCount: 3},
 				},
 			},
+			"tv:99999": {
+				Source:          "themoviedb",
+				ID:              "99999",
+				TMDBID:          "99999",
+				Type:            "tv",
+				Title:           "连载番剧",
+				Year:            2026,
+				NumberOfSeasons: 1,
+				SeasonInfo: []metadata.SeasonInfo{
+					{SeasonNumber: 1, EpisodeCount: 12},
+				},
+			},
 		},
 	}
 	coordinator, err := metadata.NewCoordinator([]metadata.Provider{tmdbProvider}, metadata.Options{
@@ -51,7 +63,7 @@ func TestCreateSubscriptionRejectsStartEpisodeExceedingTotal(t *testing.T) {
 		Metadata: coordinator,
 	}
 
-	cases := []struct {
+	rejectCases := []struct {
 		name    string
 		body    string
 		wantMsg string
@@ -62,18 +74,18 @@ func TestCreateSubscriptionRejectsStartEpisodeExceedingTotal(t *testing.T) {
 			wantMsg: "起始集数（5）不能大于总集数（3）",
 		},
 		{
-			name:    "start_episode greater than TMDB season actual episode count",
-			body:    `{"name":"神探夏洛克","type":"电视剧","year":"2010","tmdbid":19885,"season":1,"start_episode":5,"total_episode":6}`,
-			wantMsg: "起始集数（5）大于该季实际总集数（3）",
+			name:    "start_episode greater than TMDB season actual count when total_episode omitted",
+			body:    `{"name":"神探夏洛克","type":"电视剧","year":"2010","tmdbid":19885,"season":1,"start_episode":5}`,
+			wantMsg: "起始集数（5）大于该季已知总集数（3）",
 		},
 		{
-			name:    "start_episode greater than TMDB season actual count even when poster and backdrop provided",
-			body:    `{"name":"神探夏洛克","type":"电视剧","year":"2010","tmdbid":19885,"season":1,"start_episode":4,"total_episode":6,"poster":"https://image.tmdb.org/t/p/w500/p.jpg","backdrop":"https://image.tmdb.org/t/p/w500/b.jpg"}`,
-			wantMsg: "起始集数（4）大于该季实际总集数（3）",
+			name:    "start_episode greater than TMDB season actual count when total_episode=0 and artwork provided",
+			body:    `{"name":"神探夏洛克","type":"电视剧","year":"2010","tmdbid":19885,"season":1,"start_episode":4,"total_episode":0,"poster":"https://image.tmdb.org/t/p/w500/p.jpg","backdrop":"https://image.tmdb.org/t/p/w500/b.jpg"}`,
+			wantMsg: "起始集数（4）大于该季已知总集数（3）",
 		},
 	}
 
-	for _, tc := range cases {
+	for _, tc := range rejectCases {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
 			req := subscriptionHandlerRequest(tc.body)
@@ -94,4 +106,14 @@ func TestCreateSubscriptionRejectsStartEpisodeExceedingTotal(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("airing show with explicit total_episode exceeding TMDB is allowed", func(t *testing.T) {
+		// deps.Store == nil will reach store check (500) rather than being blocked by start_episode validation (200 success=false).
+		rec := httptest.NewRecorder()
+		req := subscriptionHandlerRequest(`{"name":"连载番剧","type":"电视剧","year":"2026","tmdbid":99999,"season":1,"start_episode":13,"total_episode":24}`)
+		deps.createSubscription(rec, req)
+		if rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), "起始集数") {
+			t.Fatalf("airing subscription with explicit total_episode=24 was wrongly rejected: %s", rec.Body.String())
+		}
+	})
 }

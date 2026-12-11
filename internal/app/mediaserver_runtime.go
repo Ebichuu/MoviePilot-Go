@@ -178,6 +178,7 @@ func buildMediaServerRuntime(
 				PlayHost:  setting.Config.PlayHost,
 				Username:  setting.Config.Username,
 				Password:  setting.Config.Password,
+				Mode:      setting.Config.Mode,
 				ScanType:  setting.Config.ScanType,
 				VerifySSL: verifySSL,
 				Timeout:   otherTimeout,

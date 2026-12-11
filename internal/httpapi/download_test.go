@@ -741,6 +741,40 @@ func downloadStringPointer(value string) *string { return &value }
 
 func downloadIntPointer(value int) *int { return &value }
 
+func TestSubmitDownloadSelectsDownloadDirByPriority(t *testing.T) {
+	store := standardDownloadRequestStore()
+	store.directories = []downloadDirectorySetting{
+		{
+			Storage:       downloadStringPointer("local"),
+			DownloadPath:  downloadStringPointer("/downloads/anime"),
+			Priority:      downloadIntPointer(5),
+			MediaType:     downloadStringPointer("电视剧"),
+			MediaCategory: downloadStringPointer("日番"),
+		},
+		{
+			Storage:      downloadStringPointer("local"),
+			DownloadPath: downloadStringPointer("/downloads/high-prio"),
+			Priority:     downloadIntPointer(1),
+		},
+	}
+	submission := &fakeDownloadSubmission{}
+	deps := standardDownloadDependencies(store, submission)
+	body := downloadRequestBody(t, map[string]any{
+		"torrent_in": map[string]any{"site": 7, "enclosure": "/api/v1/resource/download/7/123"},
+		"media_in":   map[string]any{"type": "电视剧", "category": "日番"},
+	})
+	response := httptest.NewRecorder()
+	deps.submitDownload(response, downloadHTTPRequest(body, "alice"))
+
+	payload := decodeDownloadResponse(t, response, http.StatusOK)
+	if !payload.Success || submission.calls != 1 {
+		t.Fatalf("payload=%#v submission=%#v", payload, submission)
+	}
+	if submission.plan.SavePath != "/downloads/high-prio" {
+		t.Fatalf("SavePath = %q, want /downloads/high-prio (priority 1 beats priority 5)", submission.plan.SavePath)
+	}
+}
+
 var _ DownloadRequestStore = (*fakeDownloadRequestStore)(nil)
 var _ DownloadSubmission = (*fakeDownloadSubmission)(nil)
 var _ indexer.Adapter = downloadHTTPAdapter{}
