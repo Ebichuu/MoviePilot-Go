@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -398,23 +399,74 @@ func (s *SubmissionService) submitWithMode(
 		}
 	}()
 
-	storedIntent, err := s.store.CreateDownloadIntentTx(ctx, tx, username, intent)
+	var storedIntent downloader.Intent
+	failStep := func(step string, rawErr error) error {
+		if ctx.Err() == nil && rawErr != nil {
+			slog.Warn(
+				"提交下载意图事务失败",
+				"step", step,
+				"subscription_id", subscriptionID,
+				"intent_id", intent.ID,
+				"stored_intent_id", storedIntent.ID,
+				"stored_state", storedIntent.State,
+				"candidate_key", intent.CandidateKey,
+				"cause", rawErr,
+			)
+		}
+		return sanitizedSubmissionError(ctx, rawErr)
+	}
+
+	storedIntent, err = s.store.CreateDownloadIntentTx(ctx, tx, username, intent)
 	if err != nil || storedIntent.ID == uuid.Nil {
-		return uuid.Nil, sanitizedSubmissionError(ctx, err)
+		return uuid.Nil, failStep("create_download_intent", err)
+	}
+	if subscriptionID > 0 && storedIntent.State == downloader.IntentCompleted {
+		slog.Info(
+			"候选资源对应的下载意图已完成，跳过重复提交",
+			"subscription_id", subscriptionID,
+			"intent_id", intent.ID,
+			"stored_intent_id", storedIntent.ID,
+			"candidate_key", intent.CandidateKey,
+		)
+		return uuid.Nil, ErrDownloadIntentAlreadyCompleted
 	}
 
 	plan.IntentID = storedIntent.ID
 	storedPlan, err := s.store.CreateDownloadIntentPlanTx(ctx, tx, username, plan)
 	if ctx.Err() == nil && errors.Is(err, database.ErrDownloadIntentPlanConflict) {
+		slog.Warn(
+			"候选资源执行计划与既有记录冲突",
+			"subscription_id", subscriptionID,
+			"intent_id", intent.ID,
+			"stored_intent_id", storedIntent.ID,
+			"stored_state", storedIntent.State,
+			"candidate_key", intent.CandidateKey,
+		)
 		return uuid.Nil, ErrDownloadPlanConflict
 	}
 	if err != nil || storedPlan.IntentID != storedIntent.ID {
-		return uuid.Nil, sanitizedSubmissionError(ctx, err)
+		return uuid.Nil, failStep("create_download_intent_plan", err)
 	}
 	successInput.IntentID = storedIntent.ID
 	storedSuccessInput, err := s.store.CreateDownloadIntentSuccessInputTx(ctx, tx, username, successInput)
-	if err != nil || storedSuccessInput.IntentID != storedIntent.ID {
-		return uuid.Nil, sanitizedSubmissionError(ctx, err)
+	if ctx.Err() == nil && (errors.Is(err, database.ErrDownloadIntentSuccessInputConflict) || (err == nil && storedSuccessInput.IntentID != storedIntent.ID)) {
+		slog.Warn(
+			"候选资源成功输入与既有记录冲突",
+			"subscription_id", subscriptionID,
+			"intent_id", intent.ID,
+			"stored_intent_id", storedIntent.ID,
+			"stored_success_input_intent_id", storedSuccessInput.IntentID,
+			"stored_state", storedIntent.State,
+			"candidate_key", intent.CandidateKey,
+			"cause", err,
+		)
+		if storedIntent.State == downloader.IntentCompleted {
+			return uuid.Nil, ErrDownloadIntentAlreadyCompleted
+		}
+		return uuid.Nil, ErrDownloadPlanConflict
+	}
+	if err != nil {
+		return uuid.Nil, failStep("create_download_intent_success_input", err)
 	}
 	if subscriptionID > 0 {
 		subscriptionStore := s.store.(SubscriptionSubmissionStore)
@@ -422,7 +474,7 @@ func (s *SubmissionService) submitWithMode(
 			if err := s.store.(TargetSubscriptionSubmissionStore).VerifySubscriptionTargetVersionTx(
 				ctx, tx, username, subscriptionID, *targetExpectedUpdatedAt,
 			); err != nil {
-				return uuid.Nil, sanitizedSubmissionError(ctx, err)
+				return uuid.Nil, failStep("verify_subscription_target_version", err)
 			}
 		}
 		if err := subscriptionStore.BindDownloadIntentSubscriptionTx(
@@ -436,7 +488,7 @@ func (s *SubmissionService) submitWithMode(
 				storedIntent.State == downloader.IntentCompleted {
 				return uuid.Nil, ErrDownloadIntentAlreadyCompleted
 			}
-			return uuid.Nil, sanitizedSubmissionError(ctx, err)
+			return uuid.Nil, failStep("bind_download_intent_subscription", err)
 		}
 		independentTVFacts := false
 		var tvBestStore TVBestVersionSubmissionStore
@@ -450,7 +502,7 @@ func (s *SubmissionService) submitWithMode(
 				ctx, tx, username, subscriptionID, storedIntent.ID, episodes,
 			)
 			if err != nil {
-				return uuid.Nil, sanitizedSubmissionError(ctx, err)
+				return uuid.Nil, failStep("verify_tv_best_version_submission", err)
 			}
 		}
 		replay := false
@@ -480,7 +532,7 @@ func (s *SubmissionService) submitWithMode(
 			if err := tvBestStore.VerifyTVBestVersionSubmissionReplayTx(
 				ctx, tx, username, subscriptionID, storedIntent.ID, episodes, expectedState,
 			); err != nil {
-				return uuid.Nil, sanitizedSubmissionError(ctx, err)
+				return uuid.Nil, failStep("verify_tv_best_version_replay", err)
 			}
 			replay = true
 		} else if errors.Is(stateErr, database.ErrSubscriptionPreciseSearchStateConflict) && len(episodes) > 0 {
@@ -492,11 +544,11 @@ func (s *SubmissionService) submitWithMode(
 				storedIntent.ID,
 				episodes,
 			); err != nil {
-				return uuid.Nil, sanitizedSubmissionError(ctx, err)
+				return uuid.Nil, failStep("verify_subscription_episodes_bound", err)
 			}
 			replay = true
 		} else if stateErr != nil {
-			return uuid.Nil, sanitizedSubmissionError(ctx, stateErr)
+			return uuid.Nil, failStep("compare_and_swap_subscription_state", stateErr)
 		}
 		if len(episodes) > 0 && !replay && !independentTVFacts {
 			if err := subscriptionStore.BindSubscriptionEpisodesTx(
@@ -507,7 +559,7 @@ func (s *SubmissionService) submitWithMode(
 				storedIntent.ID,
 				episodes,
 			); err != nil {
-				return uuid.Nil, sanitizedSubmissionError(ctx, err)
+				return uuid.Nil, failStep("bind_subscription_episodes", err)
 			}
 		}
 	}
@@ -517,11 +569,11 @@ func (s *SubmissionService) submitWithMode(
 			Username: username,
 			IntentID: storedIntent.ID,
 		}); err != nil {
-			return uuid.Nil, sanitizedSubmissionError(ctx, err)
+			return uuid.Nil, failStep("enqueue_download", err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return uuid.Nil, sanitizedSubmissionError(ctx, err)
+		return uuid.Nil, failStep("commit_tx", err)
 	}
 	committed = true
 	return storedIntent.ID, nil

@@ -393,10 +393,21 @@ func (h *Handler) handleTarget(ctx context.Context, target database.Subscription
 		}
 	}
 	adapters := selectAdapters(h.adapters.Snapshot(), query.SiteIDs)
+	if missingSites := missingRequestedSiteIDs(query.SiteIDs, adapters); len(missingSites) > 0 {
+		slog.Warn(
+			"订阅搜索跳过不可用站点（请检查站点是否已启用且已配置 Cookie/API Key）",
+			"subscription_id", target.ID,
+			"name", target.Name,
+			"requested_sites", query.SiteIDs,
+			"missing_sites", missingSites,
+			"loaded_sites", len(adapters),
+		)
+	}
 	if len(adapters) == 0 {
 		if len(query.SiteIDs) > 0 {
 			return h.finishTarget(ctx, target, subscription.Paused)
 		}
+		slog.Warn("订阅搜索无可用站点适配器", "subscription_id", target.ID, "name", target.Name)
 		return ErrSubscriptionIndexer
 	}
 	query, err = h.withV2DefaultCandidateFilters(ctx, target.Config, query)
@@ -833,6 +844,33 @@ func (h *Handler) downloadSettings(
 		return downloadconfig.Downloader{}, "", ErrSubscriptionConfiguration
 	}
 	return selected, savePath, nil
+}
+
+func missingRequestedSiteIDs(requested []int, loaded []indexer.Adapter) []int {
+	if len(requested) == 0 {
+		return nil
+	}
+	present := make(map[int]struct{}, len(loaded))
+	for _, adapter := range loaded {
+		if identified, ok := adapter.(indexer.SiteIDAdapter); ok && identified.SiteID() > 0 {
+			present[identified.SiteID()] = struct{}{}
+		}
+	}
+	var missing []int
+	seen := make(map[int]struct{}, len(requested))
+	for _, siteID := range requested {
+		if siteID <= 0 {
+			continue
+		}
+		if _, dup := seen[siteID]; dup {
+			continue
+		}
+		seen[siteID] = struct{}{}
+		if _, ok := present[siteID]; !ok {
+			missing = append(missing, siteID)
+		}
+	}
+	return missing
 }
 
 func selectAdapters(all []indexer.Adapter, siteIDs []int) []indexer.Adapter {

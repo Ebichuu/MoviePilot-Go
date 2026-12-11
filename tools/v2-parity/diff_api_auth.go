@@ -924,7 +924,11 @@ func evaluateAPIAuthDifferential(
 			continue
 		}
 
-		expectations, tierErr := authDiffExpectationsForTier(ep.AuthTier)
+		effectiveTier := ep.AuthTier
+		if hardened, ok := authDiffHardenedTierOverride(ep.Method, ep.NormalizedPath); ok {
+			effectiveTier = hardened
+		}
+		expectations, tierErr := authDiffExpectationsForTier(effectiveTier)
 		if tierErr != nil {
 			record(item, false, tierErr.Error())
 			continue
@@ -979,6 +983,27 @@ func evaluateAPIAuthDifferential(
 	}
 
 	return stats, nil
+}
+
+// authDiffHardenedTierOverride returns Go's intentionally tightened auth tier for
+// v2.15.6 endpoints hardened in v0.0.2 (documented under security:tightened_permissions_and_redaction
+// in coverage.go, aligned with V3 914abf627 & 873c4c708).
+func authDiffHardenedTierOverride(method, normPath string) (string, bool) {
+	p := strings.TrimRight(normPath, "/")
+	switch method + " " + p {
+	case "DELETE /api/v1/message/notification":
+		return "get_current_active_superuser", true
+	case "DELETE /api/v1/transfer/queue",
+		"DELETE /api/v1/subscribe/share/{param}",
+		"POST /api/v1/subscribe/follow",
+		"GET /api/v1/subscribe/follow",
+		"DELETE /api/v1/subscribe/follow",
+		"POST /api/v1/media/scrape/{param}",
+		"DELETE /api/v1/history/download":
+		return "get_current_active_manage_user", true
+	default:
+		return "", false
+	}
 }
 
 func authDiffTrunc(s string) string {

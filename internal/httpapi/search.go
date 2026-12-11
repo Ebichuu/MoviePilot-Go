@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sort"
@@ -539,6 +540,7 @@ func selectSearchAdapters(adapters []indexer.Adapter, sites string) ([]indexer.A
 		allowed[id] = struct{}{}
 	}
 	selected := make([]indexer.Adapter, 0, len(adapters))
+	foundIDs := make(map[int]struct{}, len(allowed))
 	for _, adapter := range adapters {
 		identified, ok := adapter.(indexer.SiteIDAdapter)
 		if !ok {
@@ -546,7 +548,18 @@ func selectSearchAdapters(adapters []indexer.Adapter, sites string) ([]indexer.A
 		}
 		if _, ok := allowed[identified.SiteID()]; ok {
 			selected = append(selected, adapter)
+			foundIDs[identified.SiteID()] = struct{}{}
 		}
+	}
+	if len(foundIDs) < len(allowed) {
+		var missing []int
+		for id := range allowed {
+			if _, ok := foundIDs[id]; !ok {
+				missing = append(missing, id)
+			}
+		}
+		sort.Ints(missing)
+		slog.Warn("搜索跳过不可用站点（站点未启用或缺少 Cookie/API Key）", "missing_sites", missing, "loaded_sites", len(selected))
 	}
 	return selected, nil
 }

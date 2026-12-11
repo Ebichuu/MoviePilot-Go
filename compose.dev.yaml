@@ -58,6 +58,8 @@ services:
       PGID: "1000"
       TZ: ${MOVIEPILOT_TIMEZONE:-Asia/Shanghai}
       WEBUI_PORT: "8080"
+      # 预设 BT 监听端口（6881 被多数 PT 站点黑名单，LinuxServer qBittorrent 镜像用 TORRENTING_PORT 自动写入配置）。
+      TORRENTING_PORT: "45678"
     volumes:
       - ./config/qbittorrent:/config
       - ./downloads:/downloads

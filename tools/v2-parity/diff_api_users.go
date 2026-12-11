@@ -1887,7 +1887,6 @@ func usersDiffCompareResponse(id string, v2Res, goRes usersDiffResponse) (bool, 
 	// Token issuance responses
 	case "login:admin_valid",
 		"login:alice_valid",
-		"login:alice_valid_after_6_failures",
 		"login:otp_required_valid_code",
 		"login:after_otp_disable",
 		"user:login_created_bob",
@@ -1895,6 +1894,16 @@ func usersDiffCompareResponse(id string, v2Res, goRes usersDiffResponse) (bool, 
 		"user:login_charlie_for_token",
 		"mfa:passkey_auth_finish_live":
 		return usersDiffCompareTokenResponse(v2Res, goRes, true)
+
+	// Intentional v0.0.2 security hardening (V3 2165475dd, documented as login:brute_force_throttle):
+	// after 5 consecutive failures for (IP, username), Go enforces HTTP 429 lockout while V2 allows unlimited retries.
+	case "login:wrong_password_repeat_5",
+		"login:wrong_password_repeat_6",
+		"login:otp_wrong_code_repeat_6":
+		return usersDiffCompareLoginThrottle429(v2Res, goRes, http.StatusUnauthorized)
+
+	case "login:alice_valid_after_6_failures":
+		return usersDiffCompareLoginThrottle429(v2Res, goRes, http.StatusOK)
 
 	case "auth:exchange_valid_ticket":
 		return usersDiffCompareTokenResponse(v2Res, goRes, false)
@@ -1909,8 +1918,6 @@ func usersDiffCompareResponse(id string, v2Res, goRes usersDiffResponse) (bool, 
 		"login:wrong_password_repeat_2",
 		"login:wrong_password_repeat_3",
 		"login:wrong_password_repeat_4",
-		"login:wrong_password_repeat_5",
-		"login:wrong_password_repeat_6",
 		"login:nonexistent_user",
 		"login:inactive_user",
 		"login:otp_required_wrong_code",
@@ -1919,7 +1926,6 @@ func usersDiffCompareResponse(id string, v2Res, goRes usersDiffResponse) (bool, 
 		"login:otp_wrong_code_repeat_3",
 		"login:otp_wrong_code_repeat_4",
 		"login:otp_wrong_code_repeat_5",
-		"login:otp_wrong_code_repeat_6",
 		"user:login_bob_old_password_fails",
 		"user:disabled_jwt_current",
 		"user:disabled_jwt_get_self",
@@ -2051,6 +2057,16 @@ func usersDiffCompareResponse(id string, v2Res, goRes usersDiffResponse) (bool, 
 	default:
 		return usersDiffCompareExactJSON(v2Res, goRes)
 	}
+}
+
+func usersDiffCompareLoginThrottle429(v2Res, goRes usersDiffResponse, expectedV2Status int) (bool, string) {
+	if v2Res.StatusCode != expectedV2Status {
+		return false, fmt.Sprintf("V2 status=%d want=%d (body=%s)", v2Res.StatusCode, expectedV2Status, v2Res.BodyText)
+	}
+	if goRes.StatusCode != http.StatusTooManyRequests {
+		return false, fmt.Sprintf("Go login throttle status=%d want=429 (body=%s)", goRes.StatusCode, goRes.BodyText)
+	}
+	return true, fmt.Sprintf("intentional v0.0.2 login throttle verified (V2=%d, Go=429)", v2Res.StatusCode)
 }
 
 func usersDiffCompareTokenResponse(v2Res, goRes usersDiffResponse, requireCookie bool) (bool, string) {
