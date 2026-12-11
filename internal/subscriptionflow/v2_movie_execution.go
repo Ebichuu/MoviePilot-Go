@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -218,8 +217,10 @@ func (s *v2MovieExecutionSession) stage(
 	storedID, err := s.stageWithCandidate(ctx, record, resourceID, resourceSecret, downloadCandidate)
 	if errors.Is(err, downloadflow.ErrDownloadIntentArtifactsMissing) {
 		// 历史完成意图对应的本地媒体文件已被删除：使用绑定当前订阅 ID 的幂等候选键重新发起下载。
-		resubCandidate := downloadCandidate
-		resubCandidate.Key = fmt.Sprintf("%s#resub:%d", downloadCandidate.Key, s.target.ID)
+		resubCandidate, resubErr := reference.ResubscribeCandidate(s.savePath, false, s.target.ID)
+		if resubErr != nil {
+			return uuid.Nil, false, stableContextError(ctx, resubErr, ErrSubscriptionSubmission)
+		}
 		slog.InfoContext(
 			ctx,
 			"历史下载产物已不存在，为新订阅重新提交下载",

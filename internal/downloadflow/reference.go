@@ -58,6 +58,19 @@ func (r SourceReference) Candidate(savePath string, paused bool) (downloader.Can
 	return downloader.Candidate{Key: key, SavePath: savePath, Paused: paused}, nil
 }
 
+// ResubscribeCandidate 生成绑定到指定订阅 ID 的重下候选键，
+// 用于历史下载产物已从磁盘删除后的重新订阅下载，避免与旧已完成意图冲突。
+func (r SourceReference) ResubscribeCandidate(savePath string, paused bool, subscriptionID int64) (downloader.Candidate, error) {
+	candidate, err := r.Candidate(savePath, paused)
+	if err != nil {
+		return downloader.Candidate{}, err
+	}
+	if subscriptionID > 0 {
+		candidate.Key = fmt.Sprintf("%s#resub:%d", candidate.Key, subscriptionID)
+	}
+	return candidate, nil
+}
+
 // ProtectResourceLocator 将纯数字资源 ID 保持为明文；其他定位信息只返回摘要和待加密秘密。
 func ProtectResourceLocator(locator string) (resourceID string, resourceSecret string, err error) {
 	locator = strings.TrimSpace(locator)

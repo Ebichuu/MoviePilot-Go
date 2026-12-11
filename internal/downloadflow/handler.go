@@ -3,6 +3,7 @@ package downloadflow
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -394,15 +395,39 @@ func (h *Handler) handleOnce(
 		}
 		return jobs.RetryDownload(), false, contextOrStableError(ctx, err, ErrDownloadStateUnavailable)
 	}
-	candidate, err := SourceReference{
+	ref := SourceReference{
 		SiteID:          plan.SiteID,
 		ResolverKind:    plan.ResolverKind,
 		ResolverVersion: plan.ResolverVersion,
 		ResourceID:      plan.ResourceID,
 		DownloaderID:    plan.DownloaderID,
-	}.Candidate(plan.SavePath, plan.Paused)
-	if err != nil || !candidateMatchesIntent(candidate, intent) {
+	}
+	candidate, err := ref.Candidate(plan.SavePath, plan.Paused)
+	if err != nil {
 		return jobs.CancelDownload(), false, nil
+	}
+	if !candidateMatchesIntent(candidate, intent) {
+		matchedResub := false
+		if subLookup, ok := h.store.(interface {
+			GetDownloadIntentSubscriptionID(ctx context.Context, username string, intentID uuid.UUID) (int64, bool, error)
+		}); ok {
+			if subID, bound, lookupErr := subLookup.GetDownloadIntentSubscriptionID(ctx, args.Username, args.IntentID); lookupErr == nil && bound && subID > 0 {
+				if resubCandidate, resubErr := ref.ResubscribeCandidate(plan.SavePath, plan.Paused, subID); resubErr == nil && candidateMatchesIntent(resubCandidate, intent) {
+					candidate = resubCandidate
+					matchedResub = true
+				}
+			}
+		}
+		if !matchedResub {
+			slog.Warn(
+				"下载意图候选键与执行计划不匹配，取消执行",
+				"intent_id", args.IntentID,
+				"candidate_key", intent.CandidateKey,
+				"site_id", plan.SiteID,
+				"resource_id", plan.ResourceID,
+			)
+			return jobs.CancelDownload(), false, nil
+		}
 	}
 	candidate.TargetEpisodes = targetEpisodes
 

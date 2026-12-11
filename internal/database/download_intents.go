@@ -377,6 +377,36 @@ func normalizeDownloadIntent(intent downloader.Intent) (downloader.Intent, error
 	return normalized, nil
 }
 
+// GetDownloadIntentSubscriptionID 返回下载意图绑定的订阅 ID（未绑定时返回 0, false, nil）。
+func (s *Store) GetDownloadIntentSubscriptionID(
+	ctx context.Context,
+	username string,
+	intentID uuid.UUID,
+) (int64, bool, error) {
+	username = strings.TrimSpace(username)
+	if username == "" || intentID == uuid.Nil {
+		return 0, false, ErrInvalidDownloadIntent
+	}
+	if !downloadIntentStoreReady(s) || ctx == nil {
+		return 0, false, ErrDownloadIntentPersistence
+	}
+	var subID *int64
+	err := s.db.Pool.QueryRow(ctx, `
+		SELECT subscription_id
+		FROM download_intents
+		WHERE id=$1 AND username=$2`, intentID, username).Scan(&subID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, ErrDownloadIntentNotFound
+	}
+	if err != nil {
+		return 0, false, downloadIntentPersistenceError(ctx)
+	}
+	if subID == nil || *subID <= 0 {
+		return 0, false, nil
+	}
+	return *subID, true, nil
+}
+
 func scanDownloadIntent(row rowScanner) (downloader.Intent, error) {
 	var intent downloader.Intent
 	if err := row.Scan(
