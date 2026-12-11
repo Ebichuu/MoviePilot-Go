@@ -55,18 +55,13 @@ go test -tags integration ./internal/database  # PostgreSQL 集成测试（需 M
 .\scripts\run-postgres-integration.ps1         # 起临时测试库并执行集成测试
 ```
 
-### 运行 V2 双边对比测试
+### V2 双边对比测试（已归档至 `v0.0.1`）
 
-准备上游 MoviePilot V2 `v2.15.6` 源码目录及 Python 环境后，可执行全量双边对比：
+`v0.0.1` 是与原版 MoviePilot V2 `v2.15.6` 对齐的重构里程碑；进入第二阶段后安全边界、外部站点与网盘协议持续演进，主分支已移除 `tools/v2-parity`。如需复跑 V2 双边对比，请检出 `v0.0.1` 标签执行：
 
 ```powershell
+git checkout v0.0.1
 go run ./tools/v2-parity -v2-root <moviepilot_v2路径> -require-v2
-```
-
-仅校验放行清单与源码引用一致性：
-
-```powershell
-go test ./tools/v2-parity -run TestDocumentedParityConditions
 ```
 
 ## 版本注入与镜像构建

@@ -1,4 +1,6 @@
-# V2 对齐进度与差异清单
+# V2 对齐进度与差异清单（归档记录）
+
+> **阶段说明**：`v0.0.1` 为与上游原版 [MoviePilot](https://github.com/jxxghp/MoviePilot) `v2.15.6` 完成双边对齐的重构里程碑。自 `v0.0.2` 起项目进入第二阶段迭代，`tools/v2-parity` 对比工具与 CI 实时对比任务已从 `main` 移除；如需复现双边对比，请检出 [`v0.0.1`](https://github.com/Ebichuu/MoviePilot-Go/tree/v0.0.1/tools/v2-parity) 标签。本文档保留作为历史验收基线参考。
 
 本文档记录 MoviePilot Go 与上游原版 [MoviePilot](https://github.com/jxxghp/MoviePilot) `v2.15.6` 的双边实测覆盖进度、带条件放行清单以及非单次接口运行时行为的逐项对照。返回首页见 [README.md](../README.md)。
 
@@ -47,7 +49,7 @@
 
 ## 带条件一致 / 放行差异清单
 
-下表与 [`tools/v2-parity/coverage.go`](../tools/v2-parity/coverage.go) 中的 `documentedParityConditions()` 一一对应，并由 `TestDocumentedParityConditions` 持续校验每条记录的域、分类与源码行号引用（共 **21** 项）：
+下表与 [`v0.0.1` 的 `tools/v2-parity/coverage.go`](https://github.com/Ebichuu/MoviePilot-Go/blob/v0.0.1/tools/v2-parity/coverage.go) 中的 `documentedParityConditions()` 一一对应（共 **21** 项）：
 
 ### 1. 上游 V2 缺陷（`UPSTREAM_V2_BUG`，9 项）
 

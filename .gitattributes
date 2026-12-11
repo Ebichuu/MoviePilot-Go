@@ -20,6 +20,3 @@
 # Shell 脚本保持 LF
 *.sh text eol=lf
 Dockerfile text eol=lf
-
-# V2 对比探针脚本不计入仓库语言统计
-tools/v2-parity/*.py -linguist-detectable
