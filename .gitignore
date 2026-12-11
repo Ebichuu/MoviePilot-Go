@@ -17,4 +17,6 @@ backup-before-v2-import-*.tar.gz
 /downloads/
 /media/
 cov
-docs/
+/docs/*
+!/docs/parity.md
+!/docs/development.md
