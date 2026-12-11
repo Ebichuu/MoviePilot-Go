@@ -198,6 +198,11 @@ func organizationFileRole(source string) string {
 	if _, ok := organizationVideoExtensions[extension]; ok {
 		return organizationFileRoleVideo
 	}
+	if inferred := organization.DetectVideoExtension(source); inferred != "" {
+		if _, ok := organizationVideoExtensions[inferred]; ok || inferred == ".webm" {
+			return organizationFileRoleVideo
+		}
+	}
 	if _, ok := organizationSubtitleExtensions[extension]; ok {
 		return organizationFileRoleSubtitle
 	}

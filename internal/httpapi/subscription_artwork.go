@@ -71,14 +71,15 @@ func (m *subscriptionArtworkMemo) set(key string, entry resolvedSubscriptionArtw
 
 // enrichNewSubscriptionConfig 在创建订阅（前端点击订阅 / Seerr 联动）时从元数据层补齐海报、背景图、评分与简介，
 // 对齐原版 V2 `SubscribeChain.async_add` 的入库富化行为（前端 `useMediaSubscribe` 创建订阅时不会携带 poster/backdrop）。
+// 返回元数据解析到的当季总集数（无数据时为 0），供创建接口校验 start_episode 是否超界。
 func (d Dependencies) enrichNewSubscriptionConfig(
 	ctx context.Context,
 	mediaSource, mediaID, mediaType, name, year string,
 	season *int,
 	configValue map[string]any,
-) {
+) int {
 	if configValue == nil {
-		return
+		return 0
 	}
 	populateSubscriptionIdentityAliases(mediaSource, mediaID, configValue)
 
@@ -91,7 +92,16 @@ func (d Dependencies) enrichNewSubscriptionConfig(
 	if backdrop != "" {
 		configValue["backdrop"] = rewriteTMDBImageHost(backdrop, tmdbImgDomain)
 	}
-	if strings.TrimSpace(poster) == "" || strings.TrimSpace(backdrop) == "" {
+	needLookup := strings.TrimSpace(poster) == "" || strings.TrimSpace(backdrop) == ""
+	if !needLookup && isTVSubscriptionType(mediaType) {
+		if curTotal, _ := configIntVal(configValue["total_episode"]); curTotal <= 0 {
+			needLookup = true
+		} else if startEp, _ := configIntVal(configValue["start_episode"]); startEp > 0 {
+			needLookup = true
+		}
+	}
+	resolvedTotalEp := 0
+	if needLookup {
 		if art, ok := d.resolveSubscriptionArtwork(ctx, mediaSource, mediaID, mediaType, name, year, season); ok {
 			if strings.TrimSpace(poster) == "" && art.Poster != "" {
 				configValue["poster"] = rewriteTMDBImageHost(strings.ReplaceAll(art.Poster, "/original/", "/w500/"), tmdbImgDomain)
@@ -107,8 +117,9 @@ func (d Dependencies) enrichNewSubscriptionConfig(
 			if existingDesc, _ := configValue["description"].(string); strings.TrimSpace(existingDesc) == "" && art.Description != "" {
 				configValue["description"] = art.Description
 			}
-			if isTVSubscriptionType(mediaType) {
-				if curTotal, _ := configIntVal(configValue["total_episode"]); curTotal <= 0 && art.TotalEp > 0 {
+			if isTVSubscriptionType(mediaType) && art.TotalEp > 0 {
+				resolvedTotalEp = art.TotalEp
+				if curTotal, _ := configIntVal(configValue["total_episode"]); curTotal <= 0 {
 					configValue["total_episode"] = art.TotalEp
 				}
 			}
@@ -123,6 +134,7 @@ func (d Dependencies) enrichNewSubscriptionConfig(
 			}
 		}
 	}
+	return resolvedTotalEp
 }
 
 // projectSingleSubscriptionV2 投影单条订阅并按需回填缺失的 poster / backdrop。
@@ -344,8 +356,8 @@ func (d Dependencies) resolveSubscriptionArtwork(
 		}
 	}
 
-	// 3. 若某个非 TMDB 匹配拿到了 TMDBID 但 Search 响应里没带 BackdropURL，再补查一次 TMDB Detail
-	if out.Poster != "" || out.Backdrop != "" {
+	// 3. 若拿到海报、背景图或当季总集数均视为有效命中
+	if out.Poster != "" || out.Backdrop != "" || out.TotalEp > 0 {
 		out.found = true
 		out.expiresAt = now.Add(subArtworkPositiveTTL)
 	} else {

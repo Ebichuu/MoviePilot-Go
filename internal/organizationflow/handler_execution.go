@@ -171,7 +171,7 @@ func (h *Handler) HandleOrganization(ctx context.Context, args OrganizationArgs)
 				batchSettled = settled
 				return failureErr
 			}
-			if organization.IsVideoFilename(file.SourcePath) {
+			if organization.IsVideoFile(file.SourcePath) || organization.IsVideoFilename(file.TargetPath) {
 				if _, isBDMV := organization.FindBluRayRoot(file.SourcePath); !isBDMV {
 					organization.FinalizeLocalVideoTransfer(workCtx, organization.FinalizeVideoRequest{
 						EntryPoint:     "download_complete",

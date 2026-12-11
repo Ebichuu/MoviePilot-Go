@@ -401,7 +401,7 @@ func (m *directoryMonitor) scanCloudDirectory(
 				return nil
 			}
 			name := entry.Name()
-			if strings.HasPrefix(name, ".") || isTempDownloadFileWithExts(name, m.currentRuntimeConfig().DownloadTmpExts) || !organization.IsVideoFilename(name) || media.MatchTransferExclude(filePath, excludeWords) {
+			if strings.HasPrefix(name, ".") || isTempDownloadFileWithExts(name, m.currentRuntimeConfig().DownloadTmpExts) || !organization.IsVideoFile(filePath) || media.MatchTransferExclude(filePath, excludeWords) {
 				return nil
 			}
 			fileInfo, statErr := entry.Info()
@@ -675,7 +675,7 @@ func (m *directoryMonitor) scanDirectory(
 			return nil
 		}
 		name := entry.Name()
-		if strings.HasPrefix(name, ".") || isTempDownloadFileWithExts(name, m.currentRuntimeConfig().DownloadTmpExts) || !organization.IsVideoFilename(name) || media.MatchTransferExclude(filePath, excludeWords) {
+		if strings.HasPrefix(name, ".") || isTempDownloadFileWithExts(name, m.currentRuntimeConfig().DownloadTmpExts) || !organization.IsVideoFile(filePath) || media.MatchTransferExclude(filePath, excludeWords) {
 			return nil
 		}
 		fileInfo, statErr := entry.Info()

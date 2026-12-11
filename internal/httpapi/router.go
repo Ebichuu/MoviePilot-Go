@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math"
@@ -2063,9 +2064,13 @@ func (d Dependencies) createSubscription(w http.ResponseWriter, r *http.Request)
 	if input.Vote > 0 {
 		configValue["vote"] = input.Vote
 	}
-	d.enrichNewSubscriptionConfig(
+	resolvedTotalEp := d.enrichNewSubscriptionConfig(
 		r.Context(), mediaSource, mediaID, input.Type, input.Name, input.Year, input.Season, configValue,
 	)
+	if isTVSubscriptionType(input.Type) && input.StartEpisode > 0 && resolvedTotalEp > 0 && input.StartEpisode > resolvedTotalEp {
+		writeError(w, http.StatusOK, fmt.Sprintf("起始集数（%d）大于该季实际总集数（%d），请检查订阅集数设置", input.StartEpisode, resolvedTotalEp))
+		return
+	}
 	id, err := d.Store.CreateSubscription(r.Context(), database.NewSubscription{
 		Username: claims.Username, Name: input.Name, MediaType: input.Type, Year: input.Year,
 		Season: input.Season, MediaSource: mediaSource, MediaID: mediaID, State: state, Config: configValue,
@@ -2099,6 +2104,9 @@ func validateSubscriptionRequest(input subscriptionRequest) error {
 	}
 	if input.TotalEpisode < 0 || input.TotalEpisode > 5000 || input.StartEpisode < 0 || input.StartEpisode > 5000 {
 		return errors.New("订阅集数超出有效范围")
+	}
+	if input.Type == "电视剧" && input.TotalEpisode > 0 && input.StartEpisode > input.TotalEpisode {
+		return fmt.Errorf("起始集数（%d）不能大于总集数（%d）", input.StartEpisode, input.TotalEpisode)
 	}
 	if input.TMDBID < 0 || input.BangumiID < 0 || input.AniListID < 0 {
 		return errors.New("订阅媒体 ID 无效")

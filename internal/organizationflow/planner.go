@@ -337,7 +337,7 @@ func buildOperations(
 					}
 				}
 			}
-		} else if (rule.renaming || hasCustomTemplate) && organization.IsVideoFilename(source) {
+		} else if (rule.renaming || hasCustomTemplate) && organization.IsVideoFile(source) {
 			if rendered, renderErr := renderPlannedTargetRelative(source, successInput, rule, templates); renderErr == nil && rendered != "" {
 				targetRelative = filepath.FromSlash(rendered)
 			}

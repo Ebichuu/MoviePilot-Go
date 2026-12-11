@@ -604,7 +604,7 @@ func (d Dependencies) buildV2ManualTransferPlans(ctx context.Context, req v2Manu
 						}
 						return nil
 					}
-					if strings.HasPrefix(entry.Name(), ".") || !organization.IsVideoFilename(entry.Name()) {
+					if strings.HasPrefix(entry.Name(), ".") || !organization.IsVideoFile(walkPath) {
 						return nil
 					}
 					if media.MatchTransferExclude(walkPath, excludeWords) {

@@ -185,7 +185,7 @@ func ExecuteLocalTransfer(ctx context.Context, req TransferRequest) (TransferRes
 		FilesTransferred: 1,
 		BytesTransferred: size,
 	}
-	if IsVideoFilename(src) || IsVideoFilename(target) {
+	if IsVideoFile(src) || IsVideoFilename(target) {
 		fin := FinalizeLocalVideoTransfer(ctx, FinalizeVideoRequest{
 			EntryPoint:      req.EntryPoint,
 			SourcePath:      src,

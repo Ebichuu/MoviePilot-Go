@@ -63,8 +63,15 @@ func RenderRelativeTarget(input NamingInput, templates NamingTemplates) (string,
 		return "", errors.New("源文件名不能为空")
 	}
 
-	parsed := media.ParsePath(input.SourcePath, media.Options{})
+	parsePath := input.SourcePath
 	extWithDot := path.Ext(base)
+	if !IsVideoFilename(base) {
+		if inferredExt := DetectVideoExtension(input.SourcePath); inferredExt != "" {
+			extWithDot = inferredExt
+			parsePath = strings.TrimSpace(input.SourcePath) + inferredExt
+		}
+	}
+	parsed := media.ParsePath(parsePath, media.Options{})
 	extNoDot := strings.TrimPrefix(extWithDot, ".")
 
 	mediaType := normalizeNamingMediaType(input.MediaType, parsed.Type)
