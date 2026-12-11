@@ -16,12 +16,13 @@ var imdbIDPattern = regexp.MustCompile(`tt\d+`)
 
 // MTorrentAdapter 实现 mTorrent API 搜索、促销解析和临时下载地址兑换。
 type MTorrentAdapter struct {
-	client  *HTTPClient
-	id      int
-	name    string
-	site    *url.URL
-	api     *url.URL
-	headers http.Header
+	client   *HTTPClient
+	id       int
+	name     string
+	site     *url.URL
+	api      *url.URL
+	headers  http.Header
+	useProxy bool
 }
 
 func NewMTorrentAdapter(client *HTTPClient, id int, name, baseURL string, config map[string]any) (*MTorrentAdapter, error) {
@@ -58,14 +59,31 @@ func NewMTorrentAdapter(client *HTTPClient, id int, name, baseURL string, config
 	}
 	headers := make(http.Header)
 	headers.Set("x-api-key", apiKey)
-	headers.Set("Accept", "application/json")
+	headers.Set("Accept", "application/json, text/plain, */*")
 	if userAgent := configString(config, "ua", "user_agent"); userAgent != "" {
 		if len(userAgent) > 1024 || strings.ContainsAny(userAgent, "\r\n") {
 			return nil, errors.New("mTorrent User-Agent 无效")
 		}
 		headers.Set("User-Agent", userAgent)
+	} else {
+		headers.Set("User-Agent", defaultSiteUserAgent)
 	}
-	return &MTorrentAdapter{client: client, id: id, name: name, site: site, api: api, headers: headers}, nil
+	return &MTorrentAdapter{
+		client:   client,
+		id:       id,
+		name:     name,
+		site:     site,
+		api:      api,
+		headers:  headers,
+		useProxy: nexusPHPConfigBool(config, "proxy"),
+	}, nil
+}
+
+func (a *MTorrentAdapter) withProxy(ctx context.Context) context.Context {
+	if a != nil && a.useProxy {
+		return WithSiteProxy(ctx, true)
+	}
+	return ctx
 }
 
 func (a *MTorrentAdapter) Name() string           { return a.name }
@@ -87,7 +105,7 @@ func (a *MTorrentAdapter) Search(ctx context.Context, query Query) ([]Resource, 
 	if err != nil {
 		return nil, err
 	}
-	body, err := a.client.postJSON(ctx, endpoint, a.headers.Clone(), map[string]any{
+	body, err := a.client.postJSON(a.withProxy(ctx), endpoint, a.headers.Clone(), map[string]any{
 		"keyword": keyword, "categories": []any{}, "pageNumber": query.Page + 1, "pageSize": limit, "visible": 1,
 	})
 	if err != nil {
@@ -159,11 +177,12 @@ func (a *MTorrentAdapter) ResolveDownload(ctx context.Context, resourceID string
 	if !validNumericID(resourceID) {
 		return ResolvedDownload{}, errors.New("mTorrent 种子 ID 无效")
 	}
-	endpoint, err := resolveSiteURL(a.api, "/api/torrent/genDlToken")
+	endpoint, err := resolveSiteURL(a.api, "/api/torrent/genDlToken?id="+url.QueryEscape(resourceID))
 	if err != nil {
 		return ResolvedDownload{}, err
 	}
-	body, err := a.client.postJSON(ctx, endpoint, a.headers.Clone(), map[string]any{"id": resourceID})
+	reqCtx := a.withProxy(ctx)
+	body, err := a.client.postJSON(reqCtx, endpoint, a.headers.Clone(), map[string]any{"id": resourceID})
 	if err != nil {
 		return ResolvedDownload{}, err
 	}
@@ -186,7 +205,7 @@ func (a *MTorrentAdapter) ResolveDownload(ctx context.Context, resourceID string
 	if err != nil {
 		return ResolvedDownload{}, errors.New("mTorrent 下载地址不受信任")
 	}
-	torrent, err := a.client.get(ctx, resolved, a.headers.Clone())
+	torrent, err := a.client.get(reqCtx, resolved, a.headers.Clone())
 	if err != nil {
 		return ResolvedDownload{}, err
 	}

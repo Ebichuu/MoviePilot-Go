@@ -511,6 +511,9 @@ func (d Dependencies) testSite(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
+	if configInt(site.Config, "proxy", 0) != 0 {
+		ctx = indexer.WithSiteProxy(ctx, true)
+	}
 	startedAt := time.Now()
 	result := d.Search.TestSite(ctx, adapter)
 	if result.Recordable {

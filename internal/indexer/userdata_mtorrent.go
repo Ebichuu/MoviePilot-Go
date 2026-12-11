@@ -23,7 +23,7 @@ func (a *MTorrentAdapter) FetchSiteUserData(ctx context.Context) (SiteUserData, 
 	if err != nil {
 		return result, err
 	}
-	if valueString(profile["code"]) != "0" {
+	if !probeZero(profile["code"]) {
 		return result, nil
 	}
 	user, ok := profile["data"].(map[string]any)
@@ -73,7 +73,7 @@ func (a *MTorrentAdapter) FetchSiteUserData(ctx context.Context) (SiteUserData, 
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		body, requestErr := a.client.postJSON(ctx, seedingEndpoint, a.headers.Clone(), map[string]any{
+		body, requestErr := a.client.postJSON(a.withProxy(ctx), seedingEndpoint, a.headers.Clone(), map[string]any{
 			"pageNumber": pageNumber,
 			"pageSize":   mTorrentUserDataPageSize,
 			"type":       "SEEDING",
@@ -86,7 +86,7 @@ func (a *MTorrentAdapter) FetchSiteUserData(ctx context.Context) (SiteUserData, 
 		if decodeErr != nil {
 			return result, decodeErr
 		}
-		if valueString(seeding["code"]) != "0" {
+		if !probeZero(seeding["code"]) {
 			return result, nil
 		}
 		data, ok := seeding["data"].(map[string]any)
@@ -183,7 +183,7 @@ func (a *MTorrentAdapter) fetchMTorrentUserDataMessages(ctx context.Context, res
 	if err != nil {
 		return err
 	}
-	if valueString(document["code"]) != "0" {
+	if !probeZero(document["code"]) {
 		return nil
 	}
 	data, _ := document["data"].(map[string]any)
@@ -220,7 +220,7 @@ func (a *MTorrentAdapter) fetchMTorrentUserDataMessages(ctx context.Context, res
 func (a *MTorrentAdapter) postUserDataForm(ctx context.Context, endpoint string, values url.Values) ([]byte, error) {
 	headers := a.headers.Clone()
 	headers.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-	return a.client.do(ctx, http.MethodPost, endpoint, headers, []byte(values.Encode()))
+	return a.client.do(a.withProxy(ctx), http.MethodPost, endpoint, headers, []byte(values.Encode()))
 }
 
 func mTorrentUserDataLevel(value any) *string {

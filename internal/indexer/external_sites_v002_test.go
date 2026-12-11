@@ -317,4 +317,102 @@ func TestColaAPIIntegrationCatalogSearchAndTestSite(t *testing.T) {
 	if err != nil || valueString(ud.UserID) != "42" || ud.Username == nil || *ud.Username != "cola_user" {
 		t.Fatalf("Cola FetchSiteUserData got (%+v, %v)", ud, err)
 	}
+	if defaultAdapter.headers.Get("User-Agent") != defaultSiteUserAgent {
+		t.Fatalf("Cola default UA = %q, want %q", defaultAdapter.headers.Get("User-Agent"), defaultSiteUserAgent)
+	}
+}
+
+func TestMTorrentTestSiteDiagnosticsAndProxyAndGenDlTokenQuery(t *testing.T) {
+	httpClient, err := NewHTTPClient(2, 5*time.Second, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpClient.SetAllowPrivateHosts(true)
+
+	t.Run("surfaces api_key_scope_denied on HTTP 403", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":"api_key_scope_denied","message":"This API key isn't authorized for this"}}`))
+		}))
+		defer srv.Close()
+		adapter, err := NewMTorrentAdapter(httpClient, 9, "Cola", "https://www.colapt.com/", map[string]any{
+			"apikey": "k", "api_url": srv.URL,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = adapter.TestSite(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "兼容面（MoviePilot）") {
+			t.Fatalf("TestSite() error = %v, want MoviePilot scope hint", err)
+		}
+	})
+
+	t.Run("surfaces Cloudflare challenge on HTTP 403", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`<html><title>Just a moment...</title></html>`))
+		}))
+		defer srv.Close()
+		adapter, err := NewMTorrentAdapter(httpClient, 9, "Cola", "https://www.colapt.com/", map[string]any{
+			"apikey": "k", "api_url": srv.URL,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = adapter.TestSite(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "Cloudflare") {
+			t.Fatalf("TestSite() error = %v, want Cloudflare hint", err)
+		}
+	})
+
+	t.Run("honors proxy=1 and sends id query on genDlToken", func(t *testing.T) {
+		proxyHits := 0
+		var gotQueryID string
+		proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			proxyHits++
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/member/profile":
+				_, _ = w.Write([]byte(`{"code":0,"data":{"id":7}}`))
+			case "/api/torrent/genDlToken":
+				gotQueryID = r.URL.Query().Get("id")
+				_, _ = w.Write([]byte(`{"code":0,"data":"http://api.colapt.invalid/downloads/ticket/632"}`))
+			case "/downloads/ticket/632":
+				_, _ = w.Write([]byte("d4:infod4:name4:colaee"))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer proxySrv.Close()
+
+		proxiedClient, err := NewHTTPClient(2, 5*time.Second, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := proxiedClient.SetProxy(proxySrv.URL); err != nil {
+			t.Fatal(err)
+		}
+		adapter, err := NewMTorrentAdapter(proxiedClient, 9, "Cola", "http://www.colapt.invalid/", map[string]any{
+			"apikey": "cola-key",
+			"proxy":  1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := adapter.TestSite(context.Background()); err != nil {
+			t.Fatalf("proxied TestSite() error = %v", err)
+		}
+		dl, err := adapter.ResolveDownload(context.Background(), "632")
+		if err != nil {
+			t.Fatalf("proxied ResolveDownload() error = %v", err)
+		}
+		if gotQueryID != "632" {
+			t.Fatalf("genDlToken query id = %q, want 632", gotQueryID)
+		}
+		if string(dl.Body) != "d4:infod4:name4:colaee" || proxyHits != 3 {
+			t.Fatalf("proxyHits=%d body=%q", proxyHits, string(dl.Body))
+		}
+	})
 }

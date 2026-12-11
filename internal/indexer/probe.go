@@ -175,18 +175,83 @@ func (a *MTorrentAdapter) TestSite(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	body, err := a.client.doLimited(ctx, http.MethodPost, endpoint, a.headers.Clone(), nil, maxProbeBodyBytes)
+	response, err := a.client.doResponseLimited(
+		a.withProxy(ctx), http.MethodPost, endpoint, a.headers.Clone(), nil, maxProbeBodyBytes, true,
+	)
 	if err != nil {
 		return err
 	}
-	document, err := decodeProbeJSON(body)
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+			if failure, ok := mTorrentAuthFailure(response.Body); ok {
+				return failure
+			}
+		}
+		return &HTTPStatusError{StatusCode: response.StatusCode}
+	}
+	document, err := decodeProbeJSON(response.Body)
 	if err != nil {
 		return err
 	}
 	if !probeZero(document["code"]) || !probeDataObject(document["data"]) {
+		if msg := sanitizeProbeDetail(valueString(document["message"])); msg != "" {
+			return siteTestFailure("API Key 已失效：" + msg)
+		}
 		return siteTestFailure("API Key 已失效")
 	}
 	return nil
+}
+
+func mTorrentAuthFailure(body []byte) (siteTestFailure, bool) {
+	if len(body) == 0 {
+		return "", false
+	}
+	if document, err := decodeProbeJSON(body); err == nil {
+		var code, msg string
+		if nested, ok := document["error"].(map[string]any); ok {
+			code = strings.TrimSpace(valueString(nested["code"]))
+			msg = sanitizeProbeDetail(valueString(nested["message"]))
+		}
+		if code == "" {
+			code = strings.TrimSpace(valueString(document["code"]))
+		}
+		if msg == "" {
+			msg = sanitizeProbeDetail(valueString(document["message"]))
+		}
+		switch strings.ToLower(code) {
+		case "api_key_scope_denied":
+			return siteTestFailure("API Key 未开启兼容面（MoviePilot）权限，请在站点 Key 管理中启用"), true
+		case "origin_denied":
+			return siteTestFailure("站点拒绝请求来源（origin_denied）"), true
+		}
+		if msg != "" {
+			return siteTestFailure("站点鉴权失败：" + msg), true
+		}
+		if code != "" && code != "0" {
+			return siteTestFailure("站点鉴权失败（" + sanitizeProbeDetail(code) + "）"), true
+		}
+	}
+	lower := strings.ToLower(string(body))
+	if strings.Contains(lower, "just a moment") ||
+		strings.Contains(lower, "_cf_chl_opt") ||
+		strings.Contains(lower, "cf-browser-verification") ||
+		strings.Contains(lower, "challenge-platform") ||
+		strings.Contains(lower, "attention required! | cloudflare") {
+		return siteTestFailure("站点被 Cloudflare 拦截（HTTP 403），请开启站点代理或配置浏览器 UA"), true
+	}
+	return "", false
+}
+
+func sanitizeProbeDetail(raw string) string {
+	cleaned := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(raw, "\r", " "), "\n", " "))
+	if cleaned == "" {
+		return ""
+	}
+	runes := []rune(cleaned)
+	if len(runes) > 120 {
+		return string(runes[:120]) + "…"
+	}
+	return cleaned
 }
 
 func (a *SunnyPTAdapter) TestSite(ctx context.Context) error {

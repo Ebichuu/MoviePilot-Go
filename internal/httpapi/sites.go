@@ -334,19 +334,23 @@ func (input siteRequest) toSite(create bool, current database.Site) (database.Si
 	if adapter == "" {
 		adapter = configString(input.Config, "adapter")
 	}
+	targetURL := input.URL
+	if strings.TrimSpace(targetURL) == "" {
+		targetURL = site.URL
+	}
+	targetName := input.Name
+	if strings.TrimSpace(targetName) == "" {
+		targetName = site.Name
+	}
 	if adapter == "" && (create || strings.TrimSpace(site.Adapter) == "") {
 		if configString(input.Config, "format") != "" || configString(site.Config, "format") != "" {
 			adapter = "declarative"
 		} else {
-			targetURL := input.URL
-			if strings.TrimSpace(targetURL) == "" {
-				targetURL = site.URL
-			}
-			targetName := input.Name
-			if strings.TrimSpace(targetName) == "" {
-				targetName = site.Name
-			}
 			adapter = inferSiteAdapter(targetURL, targetName)
+		}
+	} else if !create && (adapter == "" || strings.EqualFold(adapter, "nexusphp")) && strings.EqualFold(strings.TrimSpace(site.Adapter), "nexusphp") {
+		if inferred := inferSiteAdapter(targetURL, targetName); inferred != "" && !strings.EqualFold(inferred, "nexusphp") {
+			adapter = inferred
 		}
 	}
 	if adapter != "" {

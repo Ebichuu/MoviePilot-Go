@@ -113,7 +113,11 @@ func (r *siteUserDataRefresher) RefreshSiteUserData(
 	if _, ok := adapter.(indexer.SiteUserDataFetcher); !ok {
 		return indexer.SiteUserData{}, false, nil
 	}
-	userData, err := r.search.FetchSiteUserData(ctx, adapter, indexer.SiteUserDataOptions{
+	fetchCtx := ctx
+	if siteConfigEnabled(runtimeSite.Config, "proxy") {
+		fetchCtx = indexer.WithSiteProxy(fetchCtx, true)
+	}
+	userData, err := r.search.FetchSiteUserData(fetchCtx, adapter, indexer.SiteUserDataOptions{
 		FetchMessages: r.fetchMessages,
 	})
 	if err != nil {
@@ -169,6 +173,34 @@ func (r *siteUserDataRefresher) HandleSiteUserDataRefresh(ctx context.Context) e
 	}
 	_, err = batch.RefreshAll(ctx, nil)
 	return err
+}
+
+func siteConfigEnabled(config map[string]any, key string) bool {
+	if config == nil {
+		return false
+	}
+	for k, v := range config {
+		if !strings.EqualFold(strings.TrimSpace(k), key) {
+			continue
+		}
+		switch typed := v.(type) {
+		case bool:
+			return typed
+		case int:
+			return typed != 0
+		case int64:
+			return typed != 0
+		case float64:
+			return typed != 0
+		case json.Number:
+			n, err := typed.Int64()
+			return err == nil && n != 0
+		case string:
+			trimmed := strings.TrimSpace(strings.ToLower(typed))
+			return trimmed == "1" || trimmed == "true" || trimmed == "yes"
+		}
+	}
+	return false
 }
 
 func isSiteCookieExpiredError(err error) bool {

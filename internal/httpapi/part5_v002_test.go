@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/moviepilot-go/moviepilot-go/internal/database"
 )
 
 func TestEmbyTVWebhookUsesSeriesIDAndDoesNotUseEpisodeProviderIDs(t *testing.T) {
@@ -158,5 +160,32 @@ func TestManualTransferSupportsLocalDirectorySource(t *testing.T) {
 	})
 	if copied != 1 {
 		t.Fatalf("expected 1 copied mkv in %s, got %d (resp=%s)", dstDir, copied, rec.Body.String())
+	}
+}
+
+func TestSiteUpdateUpgradesLegacyNexusPHPAdapterForDedicatedSite(t *testing.T) {
+	t.Parallel()
+	current := database.Site{
+		ID:      7,
+		Name:    "www.colapt.com",
+		Domain:  "www.colapt.com",
+		URL:     "https://www.colapt.com/",
+		Adapter: "nexusphp",
+		Enabled: true,
+		Config:  map[string]any{},
+	}
+	apiKey := "cola-key"
+	req := siteRequest{
+		ID:     siteOptionalInt{Set: true, Value: 7},
+		URL:    "https://www.colapt.com/",
+		Parser: "nexusphp",
+		APIKey: &apiKey,
+	}
+	updated, err := req.toSite(false, current)
+	if err != nil {
+		t.Fatalf("toSite() error = %v", err)
+	}
+	if updated.Adapter != "mTorrent" {
+		t.Fatalf("updated.Adapter = %q, want mTorrent", updated.Adapter)
 	}
 }

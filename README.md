@@ -29,7 +29,7 @@
 
 ## 快速开始
 
-- **容器镜像**：`ghcr.io/ebichuu/moviepilot-go:v0.0.2`（或 `ghcr.io/ebichuu/moviepilot-go:latest`，支持 `linux/amd64` 与 `linux/arm64`）
+- **容器镜像**：`ghcr.io/ebichuu/moviepilot-go:v0.0.3`（或 `ghcr.io/ebichuu/moviepilot-go:latest`，支持 `linux/amd64` 与 `linux/arm64`）
 - **前置依赖**：需要 **PostgreSQL** 作为唯一数据库（不使用 SQLite）；**Redis** 为可选缓存，不配置也可正常启动。
 
 ### 方式一：直接使用本仓库的 `compose.yaml`（推荐）
@@ -60,7 +60,7 @@ services:
     restart: unless-stopped
 
   moviepilot-go:
-    image: ghcr.io/ebichuu/moviepilot-go:v0.0.2
+    image: ghcr.io/ebichuu/moviepilot-go:v0.0.3
     depends_on:
       postgres:
         condition: service_healthy

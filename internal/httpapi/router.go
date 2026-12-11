@@ -39,7 +39,7 @@ import (
 )
 
 const (
-	backendVersion  = "v0.0.2"
+	backendVersion  = "v0.0.3"
 	frontendVersion = "v2.15.6"
 )
 
