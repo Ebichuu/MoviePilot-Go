@@ -20,3 +20,5 @@ cov
 /docs/*
 !/docs/parity.md
 !/docs/development.md
+!/docs/release-notes/
+!/docs/release-notes/*.md

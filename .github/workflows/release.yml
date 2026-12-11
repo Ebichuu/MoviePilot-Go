@@ -57,18 +57,36 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
+          set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          TAG_NOTES="$(git tag -l --format='%(contents)' "${TAG}" | sed '/^[[:space:]]*$/N;/^\n$/D')"
+          NOTES_FILE="docs/release-notes/${TAG}.md"
+          TAG_NOTES=""
+
+          if [ -f "${NOTES_FILE}" ]; then
+            TAG_NOTES="$(cat "${NOTES_FILE}")"
+          else
+            # actions/checkout may create a lightweight tag for GITHUB_SHA; fetch the real tag object first.
+            git fetch --force --no-tags origin "refs/tags/${TAG}:refs/tags/${TAG}" || true
+            if [ "$(git cat-file -t "refs/tags/${TAG}" 2>/dev/null || true)" = "tag" ]; then
+              TAG_NOTES="$(git tag -l --format='%(contents)' "${TAG}" | sed '/^[[:space:]]*$/N;/^\n$/D')"
+            fi
+          fi
+
+          PREV_TAG="$(git tag -l 'v*' --sort=-v:refname | awk -v cur="${TAG}" 'found && !printed { print; printed=1 } $0 == cur { found=1 }')"
           {
             if [ -n "${TAG_NOTES}" ]; then
               printf '%s\n\n' "${TAG_NOTES}"
             fi
             printf '### Docker 镜像\n\n```bash\ndocker pull %s:%s\ndocker pull %s:latest\n```\n' \
               "${IMAGE_NAME}" "${TAG}" "${IMAGE_NAME}"
+            if [ -n "${PREV_TAG}" ]; then
+              printf '\n**完整变更记录**：https://github.com/%s/compare/%s...%s\n' \
+                "${GITHUB_REPOSITORY}" "${PREV_TAG}" "${TAG}"
+            fi
           } > release_notes.md
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release edit "${TAG}" --title "${TAG}" --notes-file release_notes.md
           else
-            gh release create "${TAG}" --title "${TAG}" --notes-file release_notes.md --generate-notes
+            gh release create "${TAG}" --title "${TAG}" --notes-file release_notes.md
           fi

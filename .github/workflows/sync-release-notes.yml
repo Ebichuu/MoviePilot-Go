@@ -1,0 +1,92 @@
+name: Sync GitHub Release Notes
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "docs/release-notes/*.md"
+      - ".github/workflows/sync-release-notes.yml"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "仅同步指定版本标签（留空则同步 docs/release-notes 下全部版本）"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    name: Sync release notes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Sync GitHub Releases from docs/release-notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE_NAME="ghcr.io/${GITHUB_REPOSITORY,,}"
+          LATEST_TAG="$(git tag -l 'v*' --sort=-v:refname | awk 'NR==1 { print }')"
+
+          sync_one() {
+            local notes_file="$1"
+            local tag
+            tag="$(basename "${notes_file}" .md)"
+
+            if ! git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+              echo "Skipping ${tag}: tag does not exist"
+              return 0
+            fi
+
+            local prev_tag
+            prev_tag="$(git tag -l 'v*' --sort=-v:refname | awk -v cur="${tag}" 'found && !printed { print; printed=1 } $0 == cur { found=1 }')"
+
+            {
+              cat "${notes_file}"
+              printf '\n### Docker 镜像\n\n```bash\ndocker pull %s:%s\n' "${IMAGE_NAME}" "${tag}"
+              if [ "${tag}" = "${LATEST_TAG}" ]; then
+                printf 'docker pull %s:latest\n' "${IMAGE_NAME}"
+              fi
+              printf '```\n'
+              if [ -n "${prev_tag}" ]; then
+                printf '\n**完整变更记录**：https://github.com/%s/compare/%s...%s\n' \
+                  "${GITHUB_REPOSITORY}" "${prev_tag}" "${tag}"
+              fi
+            } > release_notes.md
+
+            if gh release view "${tag}" >/dev/null 2>&1; then
+              echo "Updating existing release ${tag}"
+              gh release edit "${tag}" --title "${tag}" --notes-file release_notes.md
+            else
+              echo "Creating release ${tag} (latest=$([ "${tag}" = "${LATEST_TAG}" ] && echo true || echo false))"
+              if [ "${tag}" = "${LATEST_TAG}" ]; then
+                gh release create "${tag}" --title "${tag}" --notes-file release_notes.md --latest=true
+              else
+                gh release create "${tag}" --title "${tag}" --notes-file release_notes.md --latest=false
+              fi
+            fi
+          }
+
+          if [ -n "${TARGET_TAG}" ]; then
+            if [ ! -f "docs/release-notes/${TARGET_TAG}.md" ]; then
+              echo "Release notes file not found: docs/release-notes/${TARGET_TAG}.md" >&2
+              exit 1
+            fi
+            sync_one "docs/release-notes/${TARGET_TAG}.md"
+          else
+            for f in docs/release-notes/v*.md; do
+              [ -f "${f}" ] || continue
+              sync_one "${f}"
+            done
+          fi
