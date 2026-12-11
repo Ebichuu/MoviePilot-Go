@@ -13,6 +13,7 @@ import (
 	"net/http/pprof"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -38,7 +39,7 @@ import (
 )
 
 const (
-	backendVersion  = "v0.1.0-dev"
+	backendVersion  = "v0.0.2"
 	frontendVersion = "v2.15.6"
 )
 
@@ -125,6 +126,8 @@ type Dependencies struct {
 	ReloadMediaParser func(context.Context) error
 	// Restart 触发进程内优雅排空重启（HTTP 响应刷出后有序停止 HTTP/River/监控/连接池并重新加载启动）。
 	Restart func() error
+	// LoginThrottle 为密码登录提供进程内防爆破限流（未注入时 NewRouter 自动创建实例）。
+	LoginThrottle *LoginThrottle
 }
 
 // ScheduleInfo 对应 V2 `schemas.ScheduleInfo`（仪表盘后台服务列表项）。
@@ -179,11 +182,15 @@ func NewRouter(deps Dependencies) http.Handler {
 	if deps.SSO == nil {
 		deps.SSO = NewSSOService()
 	}
+	if deps.LoginThrottle == nil {
+		deps.LoginThrottle = NewLoginThrottle()
+	}
 	registerer := prometheus.NewRegistry()
 	registerer.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}))
 	registerPostgresPoolMetrics(registerer, deps.DB)
 	m := newMetrics(registerer)
 	router := chi.NewRouter()
+	router.Use(captureDirectRemoteAddr)
 	router.Use(middleware.RealIP)
 	router.Use(requestContext)
 	router.Use(recoverer(deps.Logger, deps.PublishEvent))
@@ -403,16 +410,24 @@ func (d Dependencies) login(w http.ResponseWriter, r *http.Request) {
 	}
 	username := strings.TrimSpace(r.FormValue("username"))
 	password := r.FormValue("password")
+	throttleKey := BuildLoginThrottleKey(directClientHost(r), username)
+	if retryAfter := d.LoginThrottle.RetryAfter(throttleKey); retryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		writeError(w, http.StatusTooManyRequests, "登录尝试过于频繁，请稍后重试")
+		return
+	}
 	user, err := d.Auth.Authenticate(r.Context(), username, password)
 	if err != nil {
 		auxUser, auxOK := d.authenticateAuxiliary(r.Context(), username, password)
 		if !auxOK {
+			d.LoginThrottle.RecordFailure(throttleKey)
 			writeError(w, http.StatusUnauthorized, "用户名或密码错误")
 			return
 		}
 		user = auxUser
 	}
 	if meta := d.loadUserProfileMeta(r.Context(), user.ID); meta.IsActive != nil && !*meta.IsActive {
+		d.LoginThrottle.RecordFailure(throttleKey)
 		writeError(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
 	}
@@ -431,6 +446,7 @@ func (d Dependencies) login(w http.ResponseWriter, r *http.Request) {
 			otpPassword = strings.TrimSpace(r.FormValue("mfa_code"))
 		}
 		if otpPassword == "" {
+			// 密码校验已通过，MFA 挑战不计为失败尝试。
 			w.Header().Set("X-MFA-Required", "true")
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
 				"detail":      "需要二次验证",
@@ -440,6 +456,7 @@ func (d Dependencies) login(w http.ResponseWriter, r *http.Request) {
 		}
 		matchedCounter, valid := mfaValidateCodeCounter(mfaRec.Secret, otpPassword, time.Now())
 		if !valid || (mfaRec.LastUsedCounter > 0 && matchedCounter <= mfaRec.LastUsedCounter) {
+			d.LoginThrottle.RecordFailure(throttleKey)
 			writeError(w, http.StatusUnauthorized, "用户名或密码错误")
 			return
 		}
@@ -449,6 +466,7 @@ func (d Dependencies) login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	d.LoginThrottle.RecordSuccess(throttleKey)
 	token, err := d.Auth.AccessToken(user)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "生成访问令牌失败")
@@ -2329,6 +2347,23 @@ func normalizeSubscriptionMediaSource(source string) string {
 	return source
 }
 
+var wordmarkV2BadgePattern = regexp.MustCompile(
+	`(class:"moviepilot-wordmark"\},"MOVIEPILOT"\)[^\]]*class:"text-sm text-gray-500"\},)"v2"`,
+)
+
+// rewriteFrontendWordmarkBadge 将官方 MoviePilot-Frontend 左上角 MOVIEPILOT 旁的
+// "v2" 徽标替换为 "Go"（同时覆盖本地开发与 Docker 构建下载的原版 dist.zip）。
+func rewriteFrontendWordmarkBadge(data []byte) ([]byte, bool) {
+	if !bytes.Contains(data, []byte(`moviepilot-wordmark`)) || !bytes.Contains(data, []byte(`"v2"`)) {
+		return data, false
+	}
+	replaced := wordmarkV2BadgePattern.ReplaceAll(data, []byte(`${1}"Go"`))
+	if bytes.Equal(replaced, data) {
+		return data, false
+	}
+	return replaced, true
+}
+
 func staticHandler(frontendDir string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -2350,10 +2385,20 @@ func staticHandler(frontendDir string) http.Handler {
 		info, err := os.Stat(candidate)
 		if err != nil || info.IsDir() {
 			candidate = filepath.Join(root, "index.html")
+			info, err = os.Stat(candidate)
 		}
 		if extension := filepath.Ext(candidate); extension != "" {
 			if contentType := mime.TypeByExtension(extension); contentType != "" {
 				w.Header().Set("Content-Type", contentType)
+			}
+		}
+		if err == nil && strings.EqualFold(filepath.Ext(candidate), ".js") {
+			if raw, readErr := os.ReadFile(candidate); readErr == nil {
+				if patched, changed := rewriteFrontendWordmarkBadge(raw); changed {
+					w.Header().Set("Cache-Control", "no-cache")
+					http.ServeContent(w, r, filepath.Base(candidate), info.ModTime(), bytes.NewReader(patched))
+					return
+				}
 			}
 		}
 		if strings.Contains(filepath.Base(candidate), ".") && filepath.Base(candidate) != "index.html" {

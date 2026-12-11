@@ -302,6 +302,102 @@ func (c *Client) ListEpisodes(ctx context.Context, seriesID string) (ItemsRespon
 	return resp, nil
 }
 
+// RefreshLibrary 按媒体库 ID 刷新单个极影视媒体库（`/emby/Items/{id}/Refresh`）。
+func (c *Client) RefreshLibrary(ctx context.Context, libraryID string) error {
+	libraryID = strings.TrimSpace(libraryID)
+	if libraryID == "" {
+		return errors.New("极影视媒体库 ID 不能为空")
+	}
+	if _, err := c.ensureSession(ctx); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	token := c.token
+	c.mu.Unlock()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.BaseURL+"/emby/Items/"+url.PathEscape(libraryID)+"/Refresh?Recursive=true", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Emby-Authorization", clientAuthHeader)
+	req.Header.Set("X-Emby-Token", token)
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("zspace refresh library HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// RefreshPaths 按整理后的路径定位所属极影视媒体库并逐库刷新（修复 V2 循环提前返回仅刷首库缺陷，Neo 0b75f40f）；
+// 任一路径未命中时回落为整库刷新。
+func (c *Client) RefreshPaths(ctx context.Context, paths []string) error {
+	cleaned := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if norm := normalizeZSpacePath(p); norm != "" {
+			cleaned = append(cleaned, norm)
+		}
+	}
+	if len(cleaned) == 0 {
+		return c.RefreshAll(ctx)
+	}
+	libs, err := c.ListLibraries(ctx)
+	if err != nil || len(libs) == 0 {
+		return c.RefreshAll(ctx)
+	}
+	seen := make(map[string]struct{}, len(cleaned))
+	matchedIDs := make([]string, 0, len(cleaned))
+	for _, target := range cleaned {
+		bestID := ""
+		bestLen := -1
+		for _, lib := range libs {
+			id := strings.TrimSpace(lib.ID)
+			if id == "" {
+				continue
+			}
+			for _, dir := range lib.Paths {
+				normDir := normalizeZSpacePath(dir)
+				if normDir == "" {
+					continue
+				}
+				if target == normDir || strings.HasPrefix(target, normDir+"/") || (normDir == "/" && strings.HasPrefix(target, "/")) {
+					if len(normDir) > bestLen {
+						bestLen = len(normDir)
+						bestID = id
+					}
+				}
+			}
+		}
+		if bestID == "" {
+			return c.RefreshAll(ctx)
+		}
+		if _, dup := seen[bestID]; !dup {
+			seen[bestID] = struct{}{}
+			matchedIDs = append(matchedIDs, bestID)
+		}
+	}
+	var errs []error
+	for _, id := range matchedIDs {
+		if err := c.RefreshLibrary(ctx, id); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func normalizeZSpacePath(raw string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
+	for strings.Contains(s, "//") {
+		s = strings.ReplaceAll(s, "//", "/")
+	}
+	if len(s) > 1 {
+		s = strings.TrimRight(s, "/")
+	}
+	return s
+}
+
 // RefreshAll 触发极影视整库刷新。
 func (c *Client) RefreshAll(ctx context.Context) error {
 	if _, err := c.ensureSession(ctx); err != nil {

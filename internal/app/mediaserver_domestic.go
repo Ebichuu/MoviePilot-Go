@@ -87,6 +87,16 @@ func (s mediaIndexTrimeServer) RefreshAll(ctx context.Context) error {
 	return nil
 }
 
+func (s mediaIndexTrimeServer) RefreshPaths(ctx context.Context, paths []string) error {
+	if s.client == nil {
+		return mediaindex.ErrServerUnavailable
+	}
+	if err := s.client.RefreshPaths(ctx, paths); err != nil {
+		return &mediaindex.ServerError{Cause: err, Retryable: true}
+	}
+	return nil
+}
+
 func (s mediaIndexTrimeServer) FindItems(ctx context.Context, query mediaindex.Query) ([]mediaindex.Item, error) {
 	if s.client == nil {
 		return nil, mediaindex.ErrServerUnavailable
@@ -122,6 +132,16 @@ func (s mediaIndexUgreenServer) RefreshAll(ctx context.Context) error {
 	return nil
 }
 
+func (s mediaIndexUgreenServer) RefreshPaths(ctx context.Context, paths []string) error {
+	if s.client == nil {
+		return mediaindex.ErrServerUnavailable
+	}
+	if err := s.client.RefreshPaths(ctx, paths); err != nil {
+		return &mediaindex.ServerError{Cause: err, Retryable: true}
+	}
+	return nil
+}
+
 func (s mediaIndexUgreenServer) FindItems(ctx context.Context, query mediaindex.Query) ([]mediaindex.Item, error) {
 	if s.client == nil {
 		return nil, mediaindex.ErrServerUnavailable
@@ -148,6 +168,16 @@ func (s mediaIndexZSpaceServer) RefreshAll(ctx context.Context) error {
 		return mediaindex.ErrServerUnavailable
 	}
 	if err := s.client.RefreshAll(ctx); err != nil {
+		return &mediaindex.ServerError{Cause: err, Retryable: true}
+	}
+	return nil
+}
+
+func (s mediaIndexZSpaceServer) RefreshPaths(ctx context.Context, paths []string) error {
+	if s.client == nil {
+		return mediaindex.ErrServerUnavailable
+	}
+	if err := s.client.RefreshPaths(ctx, paths); err != nil {
 		return &mediaindex.ServerError{Cause: err, Retryable: true}
 	}
 	return nil

@@ -15,16 +15,19 @@ const maxWebhookBodyBytes int64 = 2 << 20
 
 // WebhookEvent 是从 Emby / Jellyfin / Plex Webhook 报文解析出的统一事件视图。
 type WebhookEvent struct {
-	Source     string `json:"source"`
-	Event      string `json:"event"`
-	Title      string `json:"title"`
-	Text       string `json:"text"`
-	ItemName   string `json:"item_name,omitempty"`
-	ItemType   string `json:"item_type,omitempty"`
-	Username   string `json:"username,omitempty"`
-	Client     string `json:"client,omitempty"`
-	Device     string `json:"device,omitempty"`
-	ServerName string `json:"server_name,omitempty"`
+	Source      string `json:"source"`
+	Event       string `json:"event"`
+	Title       string `json:"title"`
+	Text        string `json:"text"`
+	ItemID      string `json:"item_id,omitempty"`
+	ItemName    string `json:"item_name,omitempty"`
+	ItemType    string `json:"item_type,omitempty"`
+	MediaSource string `json:"media_source,omitempty"`
+	MediaID     string `json:"media_id,omitempty"`
+	Username    string `json:"username,omitempty"`
+	Client      string `json:"client,omitempty"`
+	Device      string `json:"device,omitempty"`
+	ServerName  string `json:"server_name,omitempty"`
 }
 
 // WebhookNotifier 将解析成功的 Webhook 事件发送到已配置的通知渠道。
@@ -76,14 +79,17 @@ func (d Dependencies) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	if d.PublishEvent != nil {
 		d.PublishEvent("webhook.message", event.Username, map[string]any{
-			"source":      event.Source,
-			"event":       event.Event,
-			"title":       event.Title,
-			"text":        event.Text,
-			"item_name":   event.ItemName,
-			"item_type":   event.ItemType,
-			"username":    event.Username,
-			"server_name": event.ServerName,
+			"source":       event.Source,
+			"event":        event.Event,
+			"title":        event.Title,
+			"text":         event.Text,
+			"item_id":      event.ItemID,
+			"item_name":    event.ItemName,
+			"item_type":    event.ItemType,
+			"media_source": event.MediaSource,
+			"media_id":     event.MediaID,
+			"username":     event.Username,
+			"server_name":  event.ServerName,
 		})
 	}
 
@@ -196,21 +202,65 @@ func parseEmbyWebhook(body map[string]any, eventName string) WebhookEvent {
 		serverName = "Emby"
 	}
 
+	itemType := stringField(itemMap, "Type")
+	itemID := stringField(itemMap, "Id")
+	var mediaSource, mediaID string
+	// 对齐 V3 4264aef48：Emby Episode / Season Webhook 的 Item.Id 与 ProviderIds 是单集/季标识，
+	// 必须使用 SeriesId 作为剧集条目标识，不得把单集/季 ProviderIds 误当作剧集主身份。
+	if strings.EqualFold(itemType, "Episode") || strings.EqualFold(itemType, "Season") {
+		if seriesID := stringField(itemMap, "SeriesId"); seriesID != "" {
+			itemID = seriesID
+		}
+	} else {
+		mediaSource, mediaID = extractWebhookProviderIdentity(mapField(itemMap, "ProviderIds"))
+	}
+
 	action := describeMediaEvent(eventName)
 	title := buildWebhookTitle(action, itemName, serverName)
 	text := buildWebhookText(serverName, username, client, device, stringField(body, "Description"))
 	return WebhookEvent{
-		Source:     "emby",
-		Event:      eventName,
-		Title:      title,
-		Text:       text,
-		ItemName:   itemName,
-		ItemType:   stringField(itemMap, "Type"),
-		Username:   username,
-		Client:     client,
-		Device:     device,
-		ServerName: serverName,
+		Source:      "emby",
+		Event:       eventName,
+		Title:       title,
+		Text:        text,
+		ItemID:      itemID,
+		ItemName:    itemName,
+		ItemType:    itemType,
+		MediaSource: mediaSource,
+		MediaID:     mediaID,
+		Username:    username,
+		Client:      client,
+		Device:      device,
+		ServerName:  serverName,
 	}
+}
+
+func extractWebhookProviderIdentity(providerIDs map[string]any) (string, string) {
+	if len(providerIDs) == 0 {
+		return "", ""
+	}
+	priority := []struct {
+		key    string
+		source string
+	}{
+		{"tmdb", "themoviedb"},
+		{"douban", "douban"},
+		{"bangumi", "bangumi"},
+		{"tvdb", "thetvdb"},
+		{"imdb", "imdb"},
+	}
+	for _, candidate := range priority {
+		for k, v := range providerIDs {
+			if !strings.EqualFold(strings.TrimSpace(k), candidate.key) {
+				continue
+			}
+			val := strings.TrimSpace(fmt.Sprint(v))
+			if val != "" && val != "<nil>" {
+				return candidate.source, val
+			}
+		}
+	}
+	return "", ""
 }
 
 func parseJellyfinWebhook(body map[string]any, eventName string) WebhookEvent {

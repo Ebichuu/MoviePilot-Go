@@ -407,10 +407,20 @@ func (a *NexusPHPAdapter) ResolveDownload(ctx context.Context, resourceID string
 	}
 	body, err := a.client.get(a.requestContext(ctx), endpoint, a.headers.Clone())
 	if err != nil {
-		return ResolvedDownload{}, err
+		var statusErr *HTTPStatusError
+		if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusForbidden && IsExpiringDownloadURL(endpoint) {
+			if refreshed, ok := a.refreshTTGDownloadURL(ctx, endpoint); ok {
+				body, err = a.client.get(a.requestContext(ctx), refreshed, a.headers.Clone())
+			}
+		}
+		if err != nil {
+			return ResolvedDownload{}, err
+		}
 	}
 	filename := fmt.Sprintf("nexusphp-%d.torrent", a.id)
 	if tid := nexusPHPExtractID(rawTarget); tid != "" {
+		filename = fmt.Sprintf("nexusphp-%d-%s.torrent", a.id, tid)
+	} else if tid := TTGResourceID(endpoint); tid != "" {
 		filename = fmt.Sprintf("nexusphp-%d-%s.torrent", a.id, tid)
 	}
 	return ResolvedDownload{
@@ -418,6 +428,79 @@ func (a *NexusPHPAdapter) ResolveDownload(ctx context.Context, resourceID string
 		ContentType: "application/x-bittorrent",
 		Filename:    filename,
 	}, nil
+}
+
+const ttgHost = "totheglory.im"
+
+var (
+	ttgDetailPathPattern   = regexp.MustCompile(`^/t/(\d+)/?$`)
+	ttgDownloadPathPattern = regexp.MustCompile(`^/dl/(\d+)/[^/]+/?$`)
+	ttgDownloadHrefPattern = regexp.MustCompile(`/dl/(\d+)/([^/"'\s<>]+)`)
+)
+
+func isTTGHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	return host == ttgHost || strings.HasSuffix(host, "."+ttgHost)
+}
+
+// TTGResourceID extracts the stable torrent ID from a TTG detail (/t/{id}/) or
+// path-signed download (/dl/{id}/{auth}) URL, ignoring the ephemeral auth token
+// (V3 de9fefe90). Returns "" for non-TTG hosts or RSS links (/rssdd.php?par=).
+func TTGResourceID(rawURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || !isTTGHost(parsed.Hostname()) {
+		return ""
+	}
+	if m := ttgDetailPathPattern.FindStringSubmatch(parsed.Path); len(m) == 2 {
+		return m[1]
+	}
+	if m := ttgDownloadPathPattern.FindStringSubmatch(parsed.Path); len(m) == 2 {
+		return m[1]
+	}
+	return ""
+}
+
+// IsExpiringDownloadURL identifies short-lived signed torrent download URLs:
+// query timestamp+signature links (t & sign) and TTG path-signed /dl/{id}/{auth}
+// links (V3 de9fefe90).
+func IsExpiringDownloadURL(rawURL string) bool {
+	rawURL = strings.TrimSpace(rawURL)
+	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
+		return false
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	q := parsed.Query()
+	if q.Get("t") != "" && q.Get("sign") != "" {
+		return true
+	}
+	return isTTGHost(parsed.Hostname()) && ttgDownloadPathPattern.MatchString(parsed.Path)
+}
+
+func (a *NexusPHPAdapter) refreshTTGDownloadURL(ctx context.Context, expiredURL string) (string, bool) {
+	tid := TTGResourceID(expiredURL)
+	if tid == "" {
+		return "", false
+	}
+	detailURL, err := resolveSiteURL(a.base, "/t/"+tid+"/")
+	if err != nil {
+		return "", false
+	}
+	body, err := a.client.get(a.requestContext(ctx), detailURL, a.headers.Clone())
+	if err != nil {
+		return "", false
+	}
+	for _, m := range ttgDownloadHrefPattern.FindAllStringSubmatch(string(body), -1) {
+		if len(m) >= 3 && m[1] == tid {
+			refreshed, resErr := resolveSiteURL(a.base, "/dl/"+m[1]+"/"+m[2])
+			if resErr == nil && refreshed != "" && refreshed != expiredURL {
+				return refreshed, true
+			}
+		}
+	}
+	return "", false
 }
 
 // TestSite 探测 NexusPHP 站点连通性与 Cookie 有效性。
@@ -501,7 +584,7 @@ func (a *NexusPHPAdapter) FetchSiteUserData(ctx context.Context) (SiteUserData, 
 		if infoBlock.Length() == 0 {
 			infoBlock = doc.Selection
 		}
-		userLink := infoBlock.Find("a[href*='userdetails.php?id=']").First()
+		userLink := infoBlock.Find("a[href*='userdetails.php?id='], a[href*='userdetails.php?uuid=']").First()
 		if userLink.Length() > 0 {
 			if data.Username == nil {
 				if username := strings.TrimSpace(userLink.Text()); username != "" {

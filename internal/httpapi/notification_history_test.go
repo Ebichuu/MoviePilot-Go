@@ -278,7 +278,7 @@ func newNotificationHistoryTestHandler(
 ) (http.Handler, string) {
 	t.Helper()
 	authService := auth.NewService(nil, "notification-history-jwt-secret", "notification-history-resource-secret", time.Hour)
-	accessToken := accessTokenForTest(t, authService, auth.User{ID: 7, Username: "alice"})
+	accessToken := accessTokenForTest(t, authService, auth.User{ID: 7, Username: "alice", SuperUser: true})
 	return NewRouter(Dependencies{
 		Config:              config.Config{MaxRequestBody: 1 << 20, Location: location},
 		Auth:                authService,

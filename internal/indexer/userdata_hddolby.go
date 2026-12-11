@@ -24,7 +24,7 @@ func (a *HDDolbyAdapter) FetchSiteUserData(ctx context.Context) (SiteUserData, e
 	apiHeaders := a.headers.Clone()
 	apiHeaders.Del("Cookie")
 
-	userEndpoint, err := resolveSiteURL(a.api, "/api/v1/user/data")
+	userEndpoint, err := hddolbyAPIEndpoint(a.api, "user/data")
 	if err != nil {
 		return SiteUserData{}, err
 	}
@@ -36,7 +36,7 @@ func (a *HDDolbyAdapter) FetchSiteUserData(ctx context.Context) (SiteUserData, e
 		return SiteUserData{}, err
 	}
 
-	peersEndpoint, err := resolveSiteURL(a.api, "/api/v1/user/peers")
+	peersEndpoint, err := hddolbyAPIEndpoint(a.api, "user/peers")
 	if err != nil {
 		return SiteUserData{}, err
 	}

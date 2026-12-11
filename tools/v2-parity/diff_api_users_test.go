@@ -32,6 +32,11 @@ func TestAPIUsersMFADifferentialGoFixturesSelfConsistent(t *testing.T) {
 	if got.Results["login:admin_valid"].StatusCode != http.StatusOK {
 		t.Errorf("login:admin_valid status = %d, want 200 (%s)", got.Results["login:admin_valid"].StatusCode, got.Results["login:admin_valid"].BodyText)
 	}
+	if got.Results["login:alice_valid_after_6_failures"].StatusCode != http.StatusTooManyRequests {
+		t.Errorf("login:alice_valid_after_6_failures status = %d, want 429 (%s)",
+			got.Results["login:alice_valid_after_6_failures"].StatusCode,
+			got.Results["login:alice_valid_after_6_failures"].BodyText)
+	}
 	if got.Results["login:otp_required_no_code"].StatusCode != http.StatusUnauthorized ||
 		got.Results["login:otp_required_no_code"].Headers.XMFARequired != "true" {
 		t.Errorf("login:otp_required_no_code = (%d, header=%q, body=%s)",

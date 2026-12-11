@@ -33,7 +33,6 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/scrapeflow"
 	"github.com/moviepilot-go/moviepilot-go/internal/scraper"
 	"github.com/moviepilot-go/moviepilot-go/internal/siteflow"
-	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscriptionflow"
 )
 
@@ -572,6 +571,7 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		return fmt.Errorf("RSS handler init: %w", err)
 	}
 	rssHandler.SetMediaRecognizer(metadataCoordinator)
+	rssHandler.SetLogger(logger)
 	if err := rssBinder.Bind(rssHandler); err != nil {
 		return fmt.Errorf("RSS handler bind: %w", err)
 	}
@@ -642,7 +642,7 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	storageProvider := buildStorageProvider(ctx, cfg, store, logger)
 	subtitleCoordinator := buildSubtitleCoordinator(cfg, logger)
 	mediaDiscover := newMediaDiscover(cfg, metadataHTTP)
-	doctorRunner := newDoctorRunner(cfg, db, redisCache, notificationRegistry, downloadReconcileHandler, mediaDiscover)
+	doctorRunner := newDoctorRunner(cfg, db, redisCache, notificationRegistry, downloadReconcileHandler, mediaDiscover, downloadRuntime, mediaServerRuntime)
 	pluginState, err := pluginStateStore(store)
 	if err != nil {
 		return err
@@ -846,36 +846,15 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 				return wallpaperCache.CachedCount(), nil
 			},
 			ActiveSubscribeSearch: func(searchCtx context.Context) (int, error) {
-				subs, listErr := store.ListSubscriptions(searchCtx, "", true)
-				if listErr != nil {
-					return 0, listErr
-				}
-				pendingCount := 0
-				var activeSubs []database.Subscription
-				for _, sub := range subs {
-					switch sub.InternalState {
-					case subscription.PendingSearch:
-						pendingCount++
-					case subscription.Active:
-						activeSubs = append(activeSubs, sub)
-					}
-				}
-				if pendingCount > 0 {
-					return pendingCount, jobManager.EnqueueSubscriptionSearchSweep(searchCtx)
-				}
-				checked := 0
-				for _, sub := range activeSubs {
-					if searchCtx.Err() != nil {
-						return checked, searchCtx.Err()
-					}
-					owner := strings.TrimSpace(sub.Username)
-					if owner == "" {
-						owner = cfg.BootstrapUsername
-					}
-					_ = subscriptionSearchHandler.SearchSubscriptionByID(searchCtx, owner, sub.ID)
-					checked++
-				}
-				return checked, nil
+				return activeSubscribeSearchRunner{
+					store: store,
+					enqueuePending: func(enqueueCtx context.Context) error {
+						return jobManager.EnqueueSubscriptionSearchSweep(enqueueCtx)
+					},
+					searchOne:         subscriptionSearchHandler.SearchSubscriptionByID,
+					bootstrapUsername: cfg.BootstrapUsername,
+					logger:            logger,
+				}.Run(searchCtx)
 			},
 		})
 		schedulerRT.Start(ctx)

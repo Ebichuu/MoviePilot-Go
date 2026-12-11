@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -82,7 +84,8 @@ func (s *Service) AfterSiteUserDataRefresh(
 	if err := s.postUnreadMessages(ctx, siteName, siteURL, data); err != nil {
 		return err
 	}
-	if data.Ratio != 0 && data.Ratio < 1 && !vipLevelPattern.MatchString(stringValue(data.UserLevel)) {
+	if ratioWarningSupported(siteURL, data.Domain) &&
+		data.Ratio != 0 && data.Ratio < 1 && !vipLevelPattern.MatchString(stringValue(data.UserLevel)) {
 		return s.postMessage(ctx, "", notification.Message{
 			Type:  notification.TypeSiteMessage,
 			Title: "【站点分享率低预警】",
@@ -90,6 +93,33 @@ func (s *Service) AfterSiteUserDataRefresh(
 		})
 	}
 	return nil
+}
+
+// ratioWarningSupported 对齐 Neo 102aa2f4：Cola 兼容接口返回的分享率按原始流量（含免费流量）计算，
+// 不能用于计费分享率低预警，但数据展示与站内信通知照常保留。
+func ratioWarningSupported(siteURL, domain string) bool {
+	for _, raw := range []string{domain, siteURL} {
+		host := normalizedSiteHost(raw)
+		if host == "colapt.com" || strings.HasSuffix(host, ".colapt.com") {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizedSiteHost(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if !strings.Contains(trimmed, "://") {
+		trimmed = "https://" + strings.TrimLeft(trimmed, ".")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
 }
 
 func (s *Service) postUnreadMessages(

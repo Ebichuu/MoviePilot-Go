@@ -15,10 +15,23 @@ import (
 )
 
 const (
-	maxProviders      = 16
-	maxQueryLength    = 512
-	minimumMatchScore = 60
+	maxProviders        = 16
+	maxQueryLength      = 512
+	minimumMatchScore   = 60
+	emptyResultCacheTTL = 30 * time.Minute
 )
+
+// emptyCacheTTL 对齐 V3 fa06a4ac0：TMDB 代理或上游瞬时故障返回空列表/未识别结果时，
+// 使用独立的 30 分钟短 TTL，避免按完整有效期固化导致故障恢复后仍长期无法识别。
+func (c *Coordinator) emptyCacheTTL() time.Duration {
+	if c == nil || c.cacheTTL <= 0 {
+		return emptyResultCacheTTL
+	}
+	if c.cacheTTL < emptyResultCacheTTL {
+		return c.cacheTTL
+	}
+	return emptyResultCacheTTL
+}
 
 // JSONCache 是元数据层使用的最小可丢弃缓存边界。
 type JSONCache interface {
@@ -373,7 +386,11 @@ func (c *Coordinator) searchProvider(ctx context.Context, source string, state *
 		}
 		items = limitMedia(items, c.maxResults)
 		if c.cache != nil {
-			_ = c.cache.SetJSON(callCtx, key, items, c.cacheTTL)
+			ttl := c.cacheTTL
+			if len(items) == 0 {
+				ttl = c.emptyCacheTTL()
+			}
+			_ = c.cache.SetJSON(callCtx, key, items, ttl)
 		}
 		return items, nil
 	})

@@ -74,7 +74,7 @@ go test ./tools/v2-parity -run TestDocumentedParityConditions
 版本号在构建期通过 `-ldflags` 注入，不写死在源码中：
 
 ```powershell
-go build -ldflags "-X github.com/moviepilot-go/moviepilot-go/internal/version.Version=v0.0.1 -X github.com/moviepilot-go/moviepilot-go/internal/version.Commit=a1b2c3d -X github.com/moviepilot-go/moviepilot-go/internal/version.BuildDate=2026-12-10T10:00:00Z" -o moviepilot-go ./cmd/moviepilot-go
+go build -ldflags "-X github.com/moviepilot-go/moviepilot-go/internal/version.Version=v0.0.2 -X github.com/moviepilot-go/moviepilot-go/internal/version.Commit=a1b2c3d -X github.com/moviepilot-go/moviepilot-go/internal/version.BuildDate=2026-12-11T10:00:00Z" -o moviepilot-go ./cmd/moviepilot-go
 .\moviepilot-go version
 ```
 

@@ -11,7 +11,7 @@ import (
 
 // 缺组件时体检必须**如实跳过**，而不是报 ok——这是 doctor 存在的意义。
 func TestNewDoctorRunnerSkipsMissingComponents(t *testing.T) {
-	runner := newDoctorRunner(config.Config{Environment: "test"}, nil, nil, nil, nil, nil)
+	runner := newDoctorRunner(config.Config{Environment: "test"}, nil, nil, nil, nil, nil, nil, nil)
 	report := runner.Run(context.Background())
 
 	if report.Counts[doctor.StatusFailed] != 0 {

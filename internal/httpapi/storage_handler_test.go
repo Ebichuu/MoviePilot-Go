@@ -171,14 +171,14 @@ func TestStorageMkdirHandler(t *testing.T) {
 		t.Fatalf("目录未真正创建: %v", err)
 	}
 
-	// 对齐 V2 LocalStorage：目录名允许包含相对路径分隔符。
+	// 对齐 V3 914abf627：目录名不得包含路径分隔符或特殊目录名，防止路径穿越。
 	recorder = httptest.NewRecorder()
 	deps.storageMkdir(recorder, storageRequest("POST", `{"storage":"local"}`, "name=a/b"))
-	if recorder.Code != http.StatusOK || !decodeBody[Response](t, recorder).Success {
-		t.Fatalf("嵌套目录名应按 V2 行为创建，实际 %d %s", recorder.Code, recorder.Body.String())
+	if recorder.Code != http.StatusOK || decodeBody[Response](t, recorder).Success {
+		t.Fatalf("包含路径分隔符的目录名应被拒绝，实际 %d %s", recorder.Code, recorder.Body.String())
 	}
-	if info, err := os.Stat(filepath.Join(root, "a", "b")); err != nil || !info.IsDir() {
-		t.Fatalf("嵌套目录未真正创建: %v", err)
+	if _, err := os.Stat(filepath.Join(root, "a", "b")); !os.IsNotExist(err) {
+		t.Fatalf("被拒绝的嵌套目录不应创建: %v", err)
 	}
 }
 

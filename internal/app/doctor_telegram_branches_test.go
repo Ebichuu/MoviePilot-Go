@@ -33,8 +33,10 @@ func TestNewDoctorRunnerWiresEveryComponent(t *testing.T) {
 	reconcile := &downloadflow.ReconciliationHandler{}
 	discover := metadata.NewDiscover(nil, nil, nil, nil)
 
+	downloads := &downloadRuntime{}
+	mediaServers := &mediaServerRuntime{}
 	runner := newDoctorRunner(
-		config.Config{Environment: "test"}, nil, redis, registry, reconcile, discover,
+		config.Config{Environment: "test"}, nil, redis, registry, reconcile, discover, downloads, mediaServers,
 	)
 	if runner.Probes.Redis == nil {
 		t.Fatal("Redis 探针未挂上")
@@ -42,8 +44,15 @@ func TestNewDoctorRunnerWiresEveryComponent(t *testing.T) {
 	if runner.Probes.Database != nil {
 		t.Fatal("没有数据库时不该挂 Database 探针")
 	}
-	if runner.Probes.Notification == nil || runner.Probes.Reconcile == nil || runner.Probes.Metadata == nil {
+	if runner.Probes.Notification == nil || runner.Probes.Reconcile == nil || runner.Probes.Metadata == nil ||
+		runner.Probes.Downloaders == nil || runner.Probes.MediaServers == nil {
 		t.Fatalf("探针缺失: %+v", runner.Probes)
+	}
+	if got := runner.Probes.Downloaders(); len(got) != 0 {
+		t.Fatalf("空下载器运行时应返回 0 个探针，实际 %+v", got)
+	}
+	if got := runner.Probes.MediaServers(); len(got) != 0 {
+		t.Fatalf("空媒体服务器运行时应返回 0 个探针，实际 %+v", got)
 	}
 
 	// 通知探针：注册表为空时必须给出「尚未配置」的原因。

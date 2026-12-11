@@ -32,15 +32,27 @@ func (a *MTorrentAdapter) FetchSiteUserData(ctx context.Context) (SiteUserData, 
 	}
 	result.UserID = userDataID(user["id"])
 	result.Username = userDataString(user["username"])
-	result.UserLevel = mTorrentUserDataLevel(user["role"])
+	if roleName := userDataString(user["roleName"]); roleName != nil && strings.TrimSpace(*roleName) != "" {
+		result.UserLevel = roleName
+	} else {
+		result.UserLevel = mTorrentUserDataLevel(user["role"])
+	}
 	if status, ok := user["memberStatus"].(map[string]any); ok {
 		result.JoinAt = userDataDateTime(status["createdDate"])
 	}
 	if count, ok := user["memberCount"].(map[string]any); ok {
 		result.Upload = userDataInt64(count["uploaded"])
 		result.Download = userDataInt64(count["downloaded"])
-		result.Ratio = userDataFloat(count["shareRate"])
+		rawRatio, hasRatio := count["shareRate"]
+		if !hasRatio || rawRatio == nil || strings.TrimSpace(valueString(rawRatio)) == "" {
+			result.Ratio = 0
+			result.RatioNull = true
+		} else {
+			result.Ratio = userDataFloat(rawRatio)
+		}
 		result.Bonus = userDataFloat(count["bonus"])
+	} else {
+		result.RatioNull = true
 	}
 	if siteUserDataMessagesEnabled(ctx) {
 		if err := a.fetchMTorrentUserDataMessages(ctx, &result); err != nil {

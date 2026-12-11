@@ -38,8 +38,12 @@ func NewMTorrentAdapter(client *HTTPClient, id int, name, baseURL string, config
 	}
 	apiURL := configString(config, "api_url")
 	if apiURL == "" {
-		host := strings.TrimPrefix(site.Hostname(), "www.")
-		apiURL = site.Scheme + "://api." + host
+		host := strings.TrimPrefix(strings.ToLower(site.Hostname()), "www.")
+		if strings.HasPrefix(host, "api.") {
+			apiURL = site.Scheme + "://" + host
+		} else {
+			apiURL = site.Scheme + "://api." + host
+		}
 	}
 	api, err := validateBaseURL(apiURL, client.allowPrivate)
 	if err != nil {
@@ -92,6 +96,14 @@ func (a *MTorrentAdapter) Search(ctx context.Context, query Query) ([]Resource, 
 	document, err := decodeJSONObject(body)
 	if err != nil {
 		return nil, err
+	}
+	// 对齐 Neo ae68bf7d：兼容整数 0（Cola）与字符串 "0"（M-Team），业务失败不能被当作空结果。
+	if code, hasCode := document["code"]; hasCode && !probeZero(code) {
+		msg := strings.TrimSpace(valueString(document["message"]))
+		if msg == "" {
+			msg = "mTorrent 搜索接口未返回成功状态"
+		}
+		return nil, errors.New(msg)
 	}
 	items, ok := lookupJSON(document, "data.data").([]any)
 	if !ok {
@@ -158,6 +170,13 @@ func (a *MTorrentAdapter) ResolveDownload(ctx context.Context, resourceID string
 	document, err := decodeJSONObject(body)
 	if err != nil {
 		return ResolvedDownload{}, err
+	}
+	if code, hasCode := document["code"]; hasCode && !probeZero(code) {
+		msg := strings.TrimSpace(valueString(document["message"]))
+		if msg == "" {
+			msg = "mTorrent 获取下载链接失败"
+		}
+		return ResolvedDownload{}, errors.New(msg)
 	}
 	downloadURL := strings.TrimSpace(valueString(document["data"]))
 	if downloadURL == "" || len(downloadURL) > 8192 {

@@ -695,8 +695,8 @@ func (r *mediaServerRuntime) RefreshAllMediaServers(ctx context.Context) error {
 }
 
 // RefreshMediaServersByPaths 按整理后的目标文件路径通知已启用的媒体服务器刷新：
-// 支持局部目录刷新的服务器（Plex）优先按路径映射后的目标目录局部刷新，无法匹配时自动回落为全库刷新；
-// 其余服务器执行全库刷新。
+// Plex 按映射后的目标父目录局部刷新，Emby/Jellyfin/飞牛/绿联/极空间按映射后所属媒体库逐库刷新，
+// 任一路径未命中时自动回落为全库刷新。
 func (r *mediaServerRuntime) RefreshMediaServersByPaths(ctx context.Context, localPaths []string) error {
 	if r == nil {
 		return nil
@@ -707,12 +707,12 @@ func (r *mediaServerRuntime) RefreshMediaServersByPaths(ctx context.Context, loc
 		if entry == nil {
 			continue
 		}
+		mappedPaths := mapLocalPathsForMediaServer(entry.setting.PathMapping, localPaths)
 		switch {
 		case entry.client != nil:
 			if pr, ok := entry.client.(interface {
 				RefreshPaths(context.Context, []string) error
-			}); ok && len(localPaths) > 0 {
-				mappedPaths := mapLocalPathsForMediaServer(entry.setting.PathMapping, localPaths)
+			}); ok && len(mappedPaths) > 0 {
 				if err := pr.RefreshPaths(ctx, mappedPaths); err != nil {
 					errs = append(errs, err)
 				}
@@ -722,14 +722,32 @@ func (r *mediaServerRuntime) RefreshMediaServersByPaths(ctx context.Context, loc
 				errs = append(errs, err)
 			}
 		case entry.trime != nil:
+			if len(mappedPaths) > 0 {
+				if err := entry.trime.RefreshPaths(ctx, mappedPaths); err != nil {
+					errs = append(errs, err)
+				}
+				continue
+			}
 			if err := entry.trime.RefreshAll(ctx); err != nil {
 				errs = append(errs, err)
 			}
 		case entry.ugreen != nil:
+			if len(mappedPaths) > 0 {
+				if err := entry.ugreen.RefreshPaths(ctx, mappedPaths); err != nil {
+					errs = append(errs, err)
+				}
+				continue
+			}
 			if err := entry.ugreen.RefreshAll(ctx); err != nil {
 				errs = append(errs, err)
 			}
 		case entry.zspace != nil:
+			if len(mappedPaths) > 0 {
+				if err := entry.zspace.RefreshPaths(ctx, mappedPaths); err != nil {
+					errs = append(errs, err)
+				}
+				continue
+			}
 			if err := entry.zspace.RefreshAll(ctx); err != nil {
 				errs = append(errs, err)
 			}

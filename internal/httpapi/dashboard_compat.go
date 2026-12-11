@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"sort"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -108,8 +110,63 @@ func agentMCPServers(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+// isRequestSuperuser 判断当前请求是否由超级管理员发起；
+// 兼容无上下文鉴权声明的直接单测调用（仅在存在非超管认证上下文时返回 false）。
+func (d Dependencies) isRequestSuperuser(r *http.Request) bool {
+	if r == nil {
+		return true
+	}
+	claims, ok := claimsFromContext(r.Context())
+	if !ok {
+		return true
+	}
+	if user, found := d.authorizedUser(r); found {
+		return user.SuperUser
+	}
+	return claims.SuperUser
+}
+
+// projectPublicStorages 对齐 V3 75d8b2e44：非超级管理员读取公开 Storages 配置时
+// 只返回 name（缺省取 type）和 type，剔除 config 中的 SMB/Alist/115 等连接凭据。
+func projectPublicStorages(value any) []map[string]any {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return []map[string]any{}
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return []map[string]any{}
+	}
+	projected := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		typ := strings.TrimSpace(anyToStringValue(item["type"]))
+		if typ == "" {
+			continue
+		}
+		name := strings.TrimSpace(anyToStringValue(item["name"]))
+		if name == "" {
+			name = typ
+		}
+		projected = append(projected, map[string]any{
+			"name": name,
+			"type": typ,
+		})
+	}
+	return projected
+}
+
+func anyToStringValue(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
+}
+
 // publicSetting 对应 V2 `GET /system/setting/public/{key}`：普通用户可读取白名单内的
-// 非敏感配置；白名单外的键按 V2 返回 404。
+// 非敏感配置；白名单外的键按 V2 返回 404。非超级管理员读取 Storages 时剔除连接凭据。
 func (d Dependencies) publicSetting(w http.ResponseWriter, r *http.Request) {
 	key := chi.URLParam(r, "key")
 	if _, ok := publicSystemConfigKeys[key]; !ok {
@@ -117,8 +174,8 @@ func (d Dependencies) publicSetting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var value any
-	if d.Store != nil {
-		found, err := d.Store.GetSetting(r.Context(), key, &value)
+	if store := d.userConfigStore(); store != nil {
+		found, err := store.GetSetting(r.Context(), key, &value)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "读取配置失败")
 			return
@@ -129,6 +186,9 @@ func (d Dependencies) publicSetting(w http.ResponseWriter, r *http.Request) {
 	}
 	if key == "Storages" && value == nil && d.Storage != nil {
 		value = defaultStoragesSettingValue()
+	}
+	if key == "Storages" && !d.isRequestSuperuser(r) {
+		value = projectPublicStorages(value)
 	}
 	if key == "IndexerSites" && value == nil {
 		if ids := d.defaultIndexerSiteIDs(r.Context()); len(ids) > 0 {

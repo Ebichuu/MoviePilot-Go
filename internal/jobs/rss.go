@@ -103,8 +103,9 @@ type RSSSweepArgs struct {
 // uninitialized zero value is passed only when the job has no recorded output;
 // an initialized empty SiteIDs slice represents a real round with no sites.
 type RSSSweepState struct {
-	Initialized bool  `json:"initialized"`
-	SiteIDs     []int `json:"site_ids"`
+	Initialized    bool  `json:"initialized"`
+	SiteIDs        []int `json:"site_ids"`
+	DefaultSiteIDs []int `json:"default_site_ids,omitempty"`
 }
 
 func (RSSSweepArgs) Kind() string { return rssSweepKind }

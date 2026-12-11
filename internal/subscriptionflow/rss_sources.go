@@ -107,6 +107,58 @@ func rssSiteIDIntersection(userSiteIDs, defaultSiteIDs []int, target map[int]str
 	return found
 }
 
+func dedupPositiveRSSSiteIDs(siteIDs []int) []int {
+	if len(siteIDs) == 0 {
+		return nil
+	}
+	seen := make(map[int]struct{}, len(siteIDs))
+	result := make([]int, 0, len(siteIDs))
+	for _, siteID := range siteIDs {
+		if siteID <= 0 {
+			continue
+		}
+		if _, exists := seen[siteID]; exists {
+			continue
+		}
+		seen[siteID] = struct{}{}
+		result = append(result, siteID)
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	return result
+}
+
+// effectiveRSSSiteIDs computes the single source of truth for a subscription's
+// effective RSS sites (Neo 71832d42). Both RSS site fetching and RSS candidate
+// matching must use the same effective site set so a disjoint selection never
+// causes mutually exclusive site filters.
+func effectiveRSSSiteIDs(userSiteIDs, defaultSiteIDs []int) ([]int, bool) {
+	users := dedupPositiveRSSSiteIDs(userSiteIDs)
+	defaults := dedupPositiveRSSSiteIDs(defaultSiteIDs)
+	switch {
+	case len(users) == 0:
+		return defaults, false
+	case len(defaults) == 0:
+		return users, false
+	default:
+		defaultSet := make(map[int]struct{}, len(defaults))
+		for _, siteID := range defaults {
+			defaultSet[siteID] = struct{}{}
+		}
+		intersection := make([]int, 0, len(users))
+		for _, siteID := range users {
+			if _, ok := defaultSet[siteID]; ok {
+				intersection = append(intersection, siteID)
+			}
+		}
+		if len(intersection) > 0 {
+			return intersection, false
+		}
+		return defaults, true
+	}
+}
+
 func normalizedRSSSiteIDs(siteIDs []int) []int {
 	unique := make(map[int]struct{}, len(siteIDs))
 	for _, siteID := range siteIDs {

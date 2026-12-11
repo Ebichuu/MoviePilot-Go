@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
@@ -28,6 +29,8 @@ const (
 	defaultU115Timeout         = 30 * time.Second
 	u115MaxBody                = 8 << 20
 	u115MaxListItems           = 10_000
+	u115RateLimitCooldown      = 3600 * time.Second
+	u115UsageCacheTTL          = 300 * time.Second
 )
 
 // U115Config 是 115 网盘 Open API 适配器的配置切片。
@@ -58,10 +61,13 @@ type u115AuthState struct {
 type U115Provider struct {
 	client *http.Client
 
-	mu        sync.Mutex
-	config    U115Config
-	authState u115AuthState
-	now       func() time.Time
+	mu              sync.Mutex
+	config          U115Config
+	authState       u115AuthState
+	now             func() time.Time
+	limitUntil      time.Time
+	usageCache      *Usage
+	usageCacheUntil time.Time
 }
 
 // NewU115Provider 创建 115 网盘存储适配器。
@@ -204,12 +210,69 @@ func (p *U115Provider) applyTokens(ctx context.Context, data u115TokenData) erro
 	return nil
 }
 
+func (p *U115Provider) isRateLimited(now time.Time) (bool, time.Duration) {
+	p.mu.Lock()
+	until := p.limitUntil
+	p.mu.Unlock()
+	if now.Before(until) {
+		return true, until.Sub(now)
+	}
+	return false, 0
+}
+
+func (p *U115Provider) enterRateLimitCooldown(now time.Time, reason string) {
+	target := now.Add(u115RateLimitCooldown)
+	p.mu.Lock()
+	if target.After(p.limitUntil) {
+		p.limitUntil = target
+	}
+	p.mu.Unlock()
+	slog.Default().Warn("115 网盘触发风控限流，进入冷却期并直接快速失败（不阻塞工作线程）",
+		"reason", reason,
+		"cooldown_seconds", int(u115RateLimitCooldown/time.Second),
+	)
+}
+
+func isU115RateLimitPayload(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var env struct {
+		State   *bool           `json:"state"`
+		Code    json.RawMessage `json:"code"`
+		Errno   json.RawMessage `json:"errno"`
+		Message string          `json:"message"`
+		Error   string          `json:"error"`
+	}
+	if json.Unmarshal(raw, &env) != nil {
+		return false
+	}
+	if env.State != nil && *env.State {
+		return false
+	}
+	code := jsonRawToString(env.Code)
+	errno := jsonRawToString(env.Errno)
+	msg := env.Message + " " + env.Error
+	if code == "40500001" || errno == "40500001" || code == "990001" || errno == "990001" {
+		return true
+	}
+	return strings.Contains(msg, "达到访问上限") || strings.Contains(msg, "访问频率过高")
+}
+
 func (p *U115Provider) doForm(
 	ctx context.Context,
 	method, fullURL, bearer string,
 	values url.Values,
 	out any,
 ) error {
+	now := p.now()
+	if limited, remain := p.isRateLimited(now); limited {
+		slog.Default().Warn("115 网盘处于风控冷却中，跳过本次请求",
+			"url", fullURL,
+			"remaining_seconds", int(remain/time.Second),
+		)
+		return ErrOperationFailed
+	}
 	var bodyReader io.Reader
 	targetURL := fullURL
 	if method == http.MethodGet && len(values) > 0 {
@@ -241,7 +304,15 @@ func (p *U115Provider) doForm(
 	if err != nil {
 		return ErrOperationFailed
 	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		p.enterRateLimitCooldown(p.now(), "HTTP 429")
+		return ErrOperationFailed
+	}
 	if resp.StatusCode >= 400 {
+		return ErrOperationFailed
+	}
+	if isU115RateLimitPayload(raw) {
+		p.enterRateLimitCooldown(p.now(), "API 访问上限")
 		return ErrOperationFailed
 	}
 	if out != nil && len(raw) > 0 {
@@ -734,11 +805,27 @@ func (p *U115Provider) Copy(ctx context.Context, storageName, srcPath, dstPath s
 	return true, nil
 }
 
-// Usage 查询 115 网盘空间使用情况。
+// Usage 查询 115 网盘空间使用情况（带短期缓存并在风控冷却期间优先返回缓存，避免耗尽配额或阻塞线程）。
 func (p *U115Provider) Usage(ctx context.Context, storageName string) (Usage, error) {
 	if err := p.require(ctx, storageName); err != nil {
 		return Usage{}, err
 	}
+	now := p.now()
+	p.mu.Lock()
+	cached := p.usageCache
+	cacheValid := cached != nil && now.Before(p.usageCacheUntil)
+	inCooldown := now.Before(p.limitUntil)
+	p.mu.Unlock()
+	if cacheValid {
+		return *cached, nil
+	}
+	if inCooldown {
+		if cached != nil {
+			return *cached, nil
+		}
+		return Usage{}, ErrOperationFailed
+	}
+
 	accessToken, err := p.ensureAccessToken(ctx)
 	if err != nil {
 		return Usage{}, ErrOperationFailed
@@ -761,15 +848,27 @@ func (p *U115Provider) Usage(ctx context.Context, storageName string) (Usage, er
 		} `json:"data"`
 	}
 	if err := p.doForm(ctx, http.MethodGet, baseURL+"/open/user/info", accessToken, nil, &resp); err != nil {
+		if cached != nil {
+			return *cached, nil
+		}
 		return Usage{}, err
 	}
 	if resp.Code != 0 {
+		if cached != nil {
+			return *cached, nil
+		}
 		return Usage{}, ErrOperationFailed
 	}
-	return Usage{
+	usage := Usage{
 		Total:     resp.Data.SpaceInfo.AllTotal.Size,
 		Available: resp.Data.SpaceInfo.AllRemain.Size,
-	}, nil
+	}
+	p.mu.Lock()
+	copyUsage := usage
+	p.usageCache = &copyUsage
+	p.usageCacheUntil = p.now().Add(u115UsageCacheTTL)
+	p.mu.Unlock()
+	return usage, nil
 }
 
 // TransType 返回 V2 115 网盘支持的整理方式。

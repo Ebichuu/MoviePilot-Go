@@ -1560,6 +1560,7 @@ func usersDiffRunGoProbe(input usersDiffProbeInput) (usersDiffProbeOutput, error
 	authSvc := auth.NewService(store, "users-diff-jwt-secret-key-32bytes!", "users-diff-res-secret-key-32bytes!", time.Hour)
 	ssoSvc := httpapi.NewSSOService()
 	wpCache := httpapi.NewWallpaperCache()
+	loginThrottle := httpapi.NewLoginThrottle()
 
 	router := httpapi.NewRouter(httpapi.Dependencies{
 		Store:               store,
@@ -1570,6 +1571,7 @@ func usersDiffRunGoProbe(input usersDiffProbeInput) (usersDiffProbeOutput, error
 		SSO:                 ssoSvc,
 		Wallpapers:          wpCache,
 		PasskeyChallenges:   httpapi.NewPasskeyChallengeStore(),
+		LoginThrottle:       loginThrottle,
 		Config: config.Config{
 			APIToken:              input.APIToken,
 			AppDomain:             input.AppDomain,
@@ -1682,6 +1684,14 @@ func usersDiffRunGoProbe(input usersDiffProbeInput) (usersDiffProbeOutput, error
 		}
 
 		req := httptest.NewRequest(spec.Method, resolvedPath, bodyReader)
+		// v0.0.2 启用登录防爆破（V3 2165475dd）：前置 6 次输错密码/OTP 用例会锁定 alice/otp_user，
+		// 进入独立 OTP 挑战与成功登录测试阶段前清除限流记录，避免跨阶段互相干扰。
+		if spec.ID == "login:otp_required_no_code" {
+			loginThrottle.RecordSuccess(httpapi.BuildLoginThrottleKey("192.0.2.1", "alice"))
+		}
+		if spec.ID == "login:otp_required_valid_code" {
+			loginThrottle.RecordSuccess(httpapi.BuildLoginThrottleKey("192.0.2.1", "otp_user"))
+		}
 		for k, v := range spec.Headers {
 			req.Header.Set(k, usersDiffResolveTemplate(v, vars))
 		}

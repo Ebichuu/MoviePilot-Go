@@ -1,16 +1,21 @@
 package subscriptionflow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/jobs"
+	"github.com/moviepilot-go/moviepilot-go/internal/media"
+	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
 
@@ -541,4 +546,224 @@ func (s *rssFlowStore) TrimRSSCacheItems(context.Context, int64, int) (int, erro
 		s.trimErrors = s.trimErrors[1:]
 	}
 	return deleted, err
+}
+
+func TestRSSHandlerMatchFallsBackToGlobalSitesWhenDisjoint(t *testing.T) {
+	t.Parallel()
+	cutoff := time.Date(2026, 8, 16, 8, 45, 0, 0, time.UTC)
+	target := rssActiveMovieTarget(cutoff)
+	delete(target.Config, "resolution")
+	// Subscription selects site 9, which is not in global RssSites [7].
+	target.Config["sites"] = []any{9}
+
+	store := newRSSMatchFlowStore(target)
+	store.ready = true
+	store.rssSites = []int{7}
+	store.rssSitesFound = true
+	store.snapshots[7] = []database.RSSItem{
+		rssCachedItem(7, 701, "global-site-7", "Example.Movie.2026.1080p.WEB-DL", 10, cutoff.Add(-time.Minute), "res-site-7"),
+	}
+	store.snapshots[9] = []database.RSSItem{
+		rssCachedItem(9, 901, "stale-site-9", "Example.Movie.2026.2160p.WEB-DL", 1, cutoff.Add(-time.Minute), "res-site-9"),
+	}
+
+	submission := &subscriptionFlowSubmission{}
+	handler := mustRSSMatchHandler(t, store, []rssFlowAdapter{
+		rssMatchAdapter(7, "site-7"),
+		rssMatchAdapter(9, "site-9"),
+	}, submission)
+
+	var logBuf bytes.Buffer
+	handler.SetLogger(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+
+	if err := handler.HandleRSSMatch(t.Context(), jobs.RSSMatchArgs{
+		Key: "global", Cutoff: cutoff, ExpectedSiteIDs: []int{7},
+	}); err != nil {
+		t.Fatalf("HandleRSSMatch() error = %v", err)
+	}
+	if submission.calls != 1 {
+		t.Fatalf("submissions = %d, want 1", submission.calls)
+	}
+	if submission.plan.SiteID != 7 {
+		t.Fatalf("submitted SiteID = %d, want 7 (fallback to global RssSites)", submission.plan.SiteID)
+	}
+	if !strings.Contains(logBuf.String(), "已改用全局订阅站点") {
+		t.Fatalf("expected fallback warning log, got %q", logBuf.String())
+	}
+}
+
+type rssTestMediaDetailLookup struct {
+	detail metadata.Media
+}
+
+func (l rssTestMediaDetailLookup) Detail(_ context.Context, _, _ string) (metadata.Media, error) {
+	return l.detail, nil
+}
+
+type rssTestMediaRecognizer struct {
+	match metadata.Match
+	found bool
+}
+
+func (r rssTestMediaRecognizer) Recognize(_ context.Context, _ metadata.Query) (metadata.Match, bool, error) {
+	return r.match, r.found, nil
+}
+
+func TestRSSHandlerMatchesChineseSubscriptionAgainstEnglishReleaseByMediaIDAndAliases(t *testing.T) {
+	t.Parallel()
+
+	cutoff := time.Date(2026, 12, 11, 8, 45, 0, 0, time.UTC)
+	season := 1
+
+	newSherlockTarget := func() database.Subscription {
+		target := rssActiveMovieTarget(cutoff)
+		target.Name = "神探夏洛克"
+		target.Year = "2010"
+		target.MediaType = string(media.TypeTV)
+		target.MediaSource = "themoviedb"
+		target.MediaID = "19885"
+		target.Season = &season
+		delete(target.Config, "resolution")
+		delete(target.Config, "aliases")
+		target.Config["total_episode"] = 3
+		target.Config["start_episode"] = 1
+		target.Config["sites"] = []any{7}
+		return target
+	}
+
+	newSherlockStore := func(target database.Subscription) *rssMatchFlowStore {
+		store := newRSSMatchFlowStore(target)
+		store.ready = true
+		store.rssSites = []int{7}
+		store.rssSitesFound = true
+		store.reflectUpserts = true
+		store.episodes = []subscription.SubscriptionEpisode{
+			{SubscriptionID: target.ID, Season: 1, Episode: 1, State: subscription.SubscriptionEpisodeIndexed},
+			{SubscriptionID: target.ID, Season: 1, Episode: 2, State: subscription.SubscriptionEpisodeIndexed},
+			{SubscriptionID: target.ID, Season: 1, Episode: 3, State: subscription.SubscriptionEpisodeMissing},
+		}
+		return store
+	}
+
+	t.Run("matches English RSS release by recognized TMDB media ID", func(t *testing.T) {
+		target := newSherlockTarget()
+		store := newSherlockStore(target)
+		store.snapshots[7] = []database.RSSItem{
+			rssCachedItem(7, 801, "sherlock-e03", "Sherlock.S01E03.1080p.WEB-DL.H264.mkv", 10, cutoff.Add(-time.Minute), "res-sherlock-e03"),
+		}
+
+		submission := &subscriptionFlowSubmission{}
+		handler := mustRSSMatchHandler(t, store, []rssFlowAdapter{rssMatchAdapter(7, "site-7")}, submission)
+		// 仅提供剧集季数信息（不含英文别名），证明命中完全来自识别到的 TMDB 编号 19885。
+		handler.subscription.mediaDetails = rssTestMediaDetailLookup{
+			detail: metadata.Media{
+				Source:     "themoviedb",
+				ID:         "19885",
+				Type:       "tv",
+				Title:      "神探夏洛克",
+				SeasonInfo: []metadata.SeasonInfo{{SeasonNumber: 1, EpisodeCount: 3}},
+			},
+		}
+		handler.mediaRecognizer = rssTestMediaRecognizer{
+			found: true,
+			match: metadata.Match{
+				Media: metadata.Media{
+					Source: "themoviedb",
+					ID:     "19885",
+					TMDBID: "19885",
+					Title:  "神探夏洛克",
+				},
+				Score: 100,
+			},
+		}
+
+		if err := handler.HandleRSSMatch(t.Context(), jobs.RSSMatchArgs{
+			Key: "global", Cutoff: cutoff, ExpectedSiteIDs: []int{7},
+		}); err != nil {
+			t.Fatalf("HandleRSSMatch() error = %v", err)
+		}
+		if submission.calls != 1 {
+			t.Fatalf("submissions = %d, want 1 (should match by recognized TMDB ID)", submission.calls)
+		}
+		if len(submission.episodes) != 1 || submission.episodes[0] != (subscription.Episode{Season: 1, Episode: 3}) {
+			t.Fatalf("submitted episodes = %+v, want S01E03", submission.episodes)
+		}
+	})
+
+	t.Run("matches English RSS release via TMDB alias fallback when RSS recognition fails", func(t *testing.T) {
+		target := newSherlockTarget()
+		store := newSherlockStore(target)
+		item := rssCachedItem(7, 802, "sherlock-e03-unrec", "Sherlock.S01E03.1080p.WEB-DL.H264.mkv", 10, cutoff.Add(-time.Minute), "res-sherlock-e03-unrec")
+		item.MediaRecognizeFailCount = rssMaxMediaRecognizeFailures
+		store.snapshots[7] = []database.RSSItem{item}
+
+		submission := &subscriptionFlowSubmission{}
+		handler := mustRSSMatchHandler(t, store, []rssFlowAdapter{rssMatchAdapter(7, "site-7")}, submission)
+		handler.subscription.mediaDetails = rssTestMediaDetailLookup{
+			detail: metadata.Media{
+				Source:        "themoviedb",
+				ID:            "19885",
+				Type:          "tv",
+				Title:         "神探夏洛克",
+				EnglishTitle:  "Sherlock",
+				OriginalTitle: "Sherlock",
+				SeasonInfo:    []metadata.SeasonInfo{{SeasonNumber: 1, EpisodeCount: 3}},
+			},
+		}
+
+		if err := handler.HandleRSSMatch(t.Context(), jobs.RSSMatchArgs{
+			Key: "global", Cutoff: cutoff, ExpectedSiteIDs: []int{7},
+		}); err != nil {
+			t.Fatalf("HandleRSSMatch() error = %v", err)
+		}
+		if submission.calls != 1 {
+			t.Fatalf("submissions = %d, want 1 (should match by enriched English alias fallback)", submission.calls)
+		}
+		if len(submission.episodes) != 1 || submission.episodes[0] != (subscription.Episode{Season: 1, Episode: 3}) {
+			t.Fatalf("submitted episodes = %+v, want S01E03", submission.episodes)
+		}
+	})
+
+	t.Run("rejects RSS release recognized as a different TMDB ID", func(t *testing.T) {
+		target := newSherlockTarget()
+		store := newSherlockStore(target)
+		store.snapshots[7] = []database.RSSItem{
+			rssCachedItem(7, 803, "other-show-e03", "Sherlock.S01E03.1080p.WEB-DL.H264.mkv", 10, cutoff.Add(-time.Minute), "res-other-e03"),
+		}
+
+		submission := &subscriptionFlowSubmission{}
+		handler := mustRSSMatchHandler(t, store, []rssFlowAdapter{rssMatchAdapter(7, "site-7")}, submission)
+		handler.subscription.mediaDetails = rssTestMediaDetailLookup{
+			detail: metadata.Media{
+				Source:        "themoviedb",
+				ID:            "19885",
+				Type:          "tv",
+				Title:         "神探夏洛克",
+				EnglishTitle:  "Sherlock",
+				OriginalTitle: "Sherlock",
+				SeasonInfo:    []metadata.SeasonInfo{{SeasonNumber: 1, EpisodeCount: 3}},
+			},
+		}
+		handler.mediaRecognizer = rssTestMediaRecognizer{
+			found: true,
+			match: metadata.Match{
+				Media: metadata.Media{
+					Source: "themoviedb",
+					ID:     "99999",
+					TMDBID: "99999",
+					Title:  "Other Sherlock",
+				},
+				Score: 100,
+			},
+		}
+
+		if err := handler.HandleRSSMatch(t.Context(), jobs.RSSMatchArgs{
+			Key: "global", Cutoff: cutoff, ExpectedSiteIDs: []int{7},
+		}); err != nil {
+			t.Fatalf("HandleRSSMatch() error = %v", err)
+		}
+		if submission.calls != 0 {
+			t.Fatalf("submissions = %d, want 0 (different TMDB ID must be rejected)", submission.calls)
+		}
+	})
 }

@@ -371,7 +371,11 @@ func (c *Coordinator) recordTMDBSearchEntry(query Query, storageKey string, item
 		entry.TMDBID = parseTMDBNumericID(*best)
 		entry.PosterPath = strings.TrimSpace(best.PosterURL)
 	}
-	c.tmdbTracker.record(entry, c.cacheTTL)
+	ttl := c.cacheTTL
+	if best == nil || entry.TMDBID == 0 {
+		ttl = c.emptyCacheTTL()
+	}
+	c.tmdbTracker.record(entry, ttl)
 }
 
 func (c *Coordinator) recordTMDBDetailEntry(id, storageKey string, item Media) {

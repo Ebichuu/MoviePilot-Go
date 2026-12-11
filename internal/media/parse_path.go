@@ -8,7 +8,7 @@ import (
 )
 
 var (
-	seasonDirPattern   = regexp.MustCompile(`(?i)^(?:season|s|第)\s*0*(\d{1,3})\s*季?$`)
+	seasonDirPattern   = regexp.MustCompile(`(?i)^(?:season|s|第)\s*0*(\d{1,3})\s*季?(?:\s*\(\d{4}\))?$`)
 	specialDirPattern  = regexp.MustCompile(`(?i)^(?:specials?|sp|ova|oad|extra|extras|season\s*0+|s0+)$`)
 	bareEpisodePattern = regexp.MustCompile(`(?i)^(?:(?:ep?|episode|第)\s*0*(\d{1,4})(?:\s*[集话話])?|(\d{1,4})(?:v\d)?)$`)
 	genericParentDirs  = map[string]struct{}{

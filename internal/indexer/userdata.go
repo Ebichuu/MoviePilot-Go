@@ -32,6 +32,7 @@ type SiteUserData struct {
 	Upload                int64     `json:"upload"`
 	Download              int64     `json:"download"`
 	Ratio                 float64   `json:"ratio"`
+	RatioNull             bool      `json:"-"`
 	Seeding               int64     `json:"seeding"`
 	Leeching              int64     `json:"leeching"`
 	SeedingSize           int64     `json:"seeding_size"`

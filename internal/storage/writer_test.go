@@ -262,3 +262,73 @@ func TestU115MoveCopyAndOSSUpload(t *testing.T) {
 		t.Fatalf("u115 OSS upload mismatch: initCalls=%d signVal=%q auth=%q cb=%q body=%q", initCalls, gotSignVal, gotOSSAuth, gotOSSCB, string(gotOSSBody))
 	}
 }
+
+func TestU115UploadRefreshesSTSTokenOnSecurityTokenExpired(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	var tokenCalls, ossCalls int
+	var lastSTSToken string
+	var gotBody []byte
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/open/folder/get_info":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"state": true, "code": 0,
+				"data": map[string]any{"file_id": "200", "file_name": "电影", "file_category": "0"},
+			})
+		case "/open/upload/init":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"state": true, "code": 0,
+				"data": map[string]any{
+					"status": 1,
+					"bucket": "u115-bucket",
+					"object": "oss/retry.mkv",
+				},
+			})
+		case "/open/upload/get_token":
+			tokenCalls++
+			tok := "sts-expired"
+			if tokenCalls >= 2 {
+				tok = "sts-fresh"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"state": true, "code": 0,
+				"data": map[string]any{
+					"endpoint":        srv.URL,
+					"AccessKeyId":     "ak-test",
+					"AccessKeySecret": "sk-secret",
+					"SecurityToken":   tok,
+				},
+			})
+		case "/oss/retry.mkv":
+			ossCalls++
+			lastSTSToken = r.Header.Get("x-oss-security-token")
+			gotBody, _ = io.ReadAll(r.Body)
+			if ossCalls == 1 {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`<Error><Code>SecurityTokenExpired</Code></Error>`))
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	u115, err := NewU115Provider(U115Config{BaseURL: srv.URL, AccessToken: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := u115.Write(ctx, "u115", "/电影/retry.mkv", strings.NewReader("payload-after-refresh"), 21); err != nil {
+		t.Fatalf("Write() error = %v", err)
+	}
+	if tokenCalls != 2 || ossCalls != 2 {
+		t.Fatalf("tokenCalls=%d ossCalls=%d, want 2 each", tokenCalls, ossCalls)
+	}
+	if lastSTSToken != "sts-fresh" || string(gotBody) != "payload-after-refresh" {
+		t.Fatalf("lastSTSToken=%q body=%q", lastSTSToken, string(gotBody))
+	}
+}

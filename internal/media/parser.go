@@ -187,34 +187,40 @@ func effectiveOptions(options Options) Options {
 }
 
 var (
-	seasonEpisodeRE      = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S(\d{1,3})(?:\s*-\s*S?(\d{1,3}))?(?:\s*EP?(\d{1,4})(?:\s*-\s*(?:EP?|S?\d{1,3}\s*EP?)?(\d{1,4}))?)?`)
-	seasonRE             = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S(\d{1,3})(?:\s*-\s*S?(\d{1,3}))?(?:[^A-Za-z0-9]|$)`)
-	standaloneEpisodeRE  = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])EP?(\d{1,4})(?:v\d+)?(?:\s*-\s*(?:EP?)?(\d{1,4})(?:v\d+)?)?(?:[^A-Za-z0-9]|$)`)
-	yearRE               = regexp.MustCompile(`(?:^|[^0-9])(19\d{2}|20\d{2})(?:[^0-9]|$)`)
-	resolutionRE         = regexp.MustCompile(`(?i)(?:^|[^0-9])(2160|1440|1080|720|576|480)(?:[pi]|)(?:[^0-9A-Za-z]|$)`)
-	fourKRE              = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:4K|UHD)(?:[^A-Za-z0-9]|$)`)
-	fpsRE                = regexp.MustCompile(`(?i)(?:^|[^0-9])(\d{2,3})\s*FPS(?:[^A-Za-z0-9]|$)`)
-	chineseSeasonRE      = regexp.MustCompile(`第\s*([0-9零〇一二两三四五六七八九十百千万]+)\s*季`)
-	chineseEpisodeRE     = regexp.MustCompile(`第\s*([0-9零〇一二两三四五六七八九十百千万]+)\s*[集话話期幕]`)
-	bracketEpisodeRE     = regexp.MustCompile(`[\[【](\d{1,4})(?:v\d+)?[\]】]`)
-	animeHyphenEpisodeRE = regexp.MustCompile(`(?:^|\s)-\s*(\d{1,4})(?:v\d+)?(?:\s*(?:END|FIN|完结))?\s*(?:[\[【(]|$)`)
-	rangeFinRE           = regexp.MustCompile(`(?i)(?:^|[^0-9])\[?\s*(\d{1,4})\s*-\s*(\d{1,4})\s*(?:FIN|END|完结)(?:\s*\])?(?:[^0-9]|$)`)
-	trailingGroupRE      = regexp.MustCompile(`(?i)[-@]([A-Za-z0-9]+(?:@[A-Za-z0-9]+)?)$`)
-	trailingBracketTagRE = regexp.MustCompile(`(?:\s*\[[^\]]*\])+$`)
-	crc32TokenRE         = regexp.MustCompile(`^(?i)[0-9a-f]{8}$`)
-	crc32WrappedRE       = regexp.MustCompile(`(?i)[(\[]\s*[0-9a-f]{8}\s*[)\]]`)
-	metaTagRE            = regexp.MustCompile(`(?i)\{?\[([^\]]+)\]\}?`)
-	bracketRE            = regexp.MustCompile(`\[([^\]]+)\]|【([^】]+)】`)
-	codecRE              = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(H\.?26[45]|X26[45]|HEVC|AVC|AV1|VC-?1|XVID|DIVX)(?:[^A-Za-z0-9]|$)`)
-	bitRE                = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(8|10|12|16)\s*BIT(?:S)?(?:[^A-Za-z0-9]|$)`)
-	audioRE              = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])((?:DTS(?:-?HD(?:\s+MA)?)?|TRUEHD|ATMOS|EAC3|DDP?|AC3|AAC|FLAC|LPCM|OPUS|VORBIS)(?:\s*[+.]?\s*\d(?:\.\d)?)*(?:\s*MA)?)(?:[^A-Za-z0-9]|$)`)
-	partRE               = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(PART|CD|DVD|DISC|DISK)[ ._-]?((?:0?[0-9]|[1-9][0-9]?|[ABC]|I{1,3}))(?:[^A-Za-z0-9]|$)`)
-	subtitlePromoRE      = regexp.MustCompile(`^(?:\s*(?:\(新\)|（新）|\[(?:热门|置顶|推荐|免费|2X免费|50%|30%|官方|禁转|驻站|限转|首发)\]|剩余时间\s*[:：]\s*(?:\d+\s*天)?\s*(?:\d+\s*时|\d+\s*小时)?\s*(?:\d+\s*分(?:钟)?)?))+`)
-	subtitleBadgeRE      = regexp.MustCompile(`^(?:\s*(?:驻站|禁转|限转|官方|首发|国语|粤语|台配|中字|双语|简繁|HDR|分集|完结|短剧|合集))+`)
-	subtitleShowTag      = regexp.MustCompile(`^(?:\s*(?:泰剧|韩剧|日剧|美剧|英剧|港剧|台剧|国产剧|日漫|国漫|\d{4}年\d{1,2}月新番)\s*[:：|]\s*)+`)
-	subtitleMetaKey      = regexp.MustCompile(`^(?:导演|主演|演员|类型|类别|编剧|制片|地区|语言|上映|首播|集数|片长)\s*[:：]`)
-	subtitleRegionRE     = regexp.MustCompile(`\s*[(（](?:台|港|新|马|陆|内地|港台)[)）]\s*$`)
-	subtitleTotalEp      = regexp.MustCompile(`全\s*(\d{1,4})\s*[集话話期]`)
+	seasonEpisodeRE        = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S(\d{1,3})(?:\s*-\s*S?(\d{1,3}))?(?:\s*EP?(\d{1,4})(?:\s*-\s*(?:EP?|S?\d{1,3}\s*EP?)?(\d{1,4}))?)?`)
+	seasonRE               = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])S(\d{1,3})(?:\s*-\s*S?(\d{1,3}))?(?:[^A-Za-z0-9]|$)`)
+	standaloneEpisodeRE    = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])EP?(\d{1,4})(?:v\d+)?(?:\s*-\s*(?:EP?)?(\d{1,4})(?:v\d+)?)?(?:[^A-Za-z0-9]|$)`)
+	yearRE                 = regexp.MustCompile(`(?:^|[^0-9])(19\d{2}|20\d{2})(?:[^0-9]|$)`)
+	resolutionRE           = regexp.MustCompile(`(?i)(?:^|[^0-9])(2160|1440|1080|720|576|480)(?:[pi]|)(?:[^0-9A-Za-z]|$)`)
+	fourKRE                = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:4K|UHD)(?:[^A-Za-z0-9]|$)`)
+	fpsRE                  = regexp.MustCompile(`(?i)(?:^|[^0-9])(\d{2,3})\s*FPS(?:[^A-Za-z0-9]|$)`)
+	chineseSeasonRE        = regexp.MustCompile(`第\s*([0-9零〇一二两三四五六七八九十百千万弐参]+)\s*季`)
+	chineseEpisodeRE       = regexp.MustCompile(`第\s*([0-9零〇一二两三四五六七八九十百千万]+)\s*[集话話期幕]`)
+	chineseEpisodeNoPeriod = regexp.MustCompile(`第\s*([0-9零〇一二两三四五六七八九十百千万]+)\s*[集话話幕]`)
+	chinesePeriodRE        = regexp.MustCompile(`第\s*([0-9零〇一二两三四五六七八九十百千万弐参]+)\s*期`)
+	seasonDirFullWithYear  = regexp.MustCompile(`(?i)^(?:season\s+|s)0*(\d{1,3})(?:\s*\(\d{4}\))?$`)
+	hashEpisodeRE          = regexp.MustCompile(`(^|[\s\[【(（])#(\d{1,4})($|[\s\]】)）._-])`)
+	japaneseKanaRE         = regexp.MustCompile(`[\x{3040}-\x{30ff}]`)
+	subtitleBracketRangeRE = regexp.MustCompile(`(?i)(?:^|[^0-9])[\[【]\s*(\d{1,3})\s*[-~～–—至]\s*(\d{1,3})\s*(?:(?:Fin|End)|完[结結])?\s*[\]】](?:[^0-9]|$)`)
+	bracketEpisodeRE       = regexp.MustCompile(`[\[【](\d{1,4})(?:v\d+)?[\]】]`)
+	animeHyphenEpisodeRE   = regexp.MustCompile(`(?:^|\s)-\s*(\d{1,4})(?:v\d+)?(?:\s*(?:END|FIN|完结))?\s*(?:[\[【(]|$)`)
+	rangeFinRE             = regexp.MustCompile(`(?i)(?:^|[^0-9])\[?\s*(\d{1,4})\s*[-~～–—至]\s*(\d{1,4})\s*(?:FIN|END|完[结結])(?:\s*\])?(?:[^0-9]|$)`)
+	trailingGroupRE        = regexp.MustCompile(`(?i)[-@]([A-Za-z0-9]+(?:@[A-Za-z0-9]+)?)$`)
+	trailingBracketTagRE   = regexp.MustCompile(`(?:\s*\[[^\]]*\])+$`)
+	crc32TokenRE           = regexp.MustCompile(`^(?i)[0-9a-f]{8}$`)
+	crc32WrappedRE         = regexp.MustCompile(`(?i)[(\[]\s*[0-9a-f]{8}\s*[)\]]`)
+	metaTagRE              = regexp.MustCompile(`(?i)\{?\[([^\]]+)\]\}?`)
+	bracketRE              = regexp.MustCompile(`\[([^\]]+)\]|【([^】]+)】`)
+	codecRE                = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(H\.?26[45]|X26[45]|HEVC|AVC|AV1|VC-?1|XVID|DIVX)(?:[^A-Za-z0-9]|$)`)
+	bitRE                  = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(8|10|12|16)\s*BIT(?:S)?(?:[^A-Za-z0-9]|$)`)
+	audioRE                = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])((?:DTS(?:-?HD(?:\s+MA)?)?|TRUEHD|ATMOS|EAC3|DDP?|AC3|AAC|FLAC|LPCM|OPUS|VORBIS)(?:\s*[+.]?\s*\d(?:\.\d)?)*(?:\s*MA)?)(?:[^A-Za-z0-9]|$)`)
+	partRE                 = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(PART|CD|DVD|DISC|DISK)[ ._-]?((?:0?[0-9]|[1-9][0-9]?|[ABC]|I{1,3}))(?:[^A-Za-z0-9]|$)`)
+	subtitlePromoRE        = regexp.MustCompile(`^(?:\s*(?:\(新\)|（新）|\[(?:热门|置顶|推荐|免费|2X免费|50%|30%|官方|禁转|驻站|限转|首发)\]|剩余时间\s*[:：]\s*(?:\d+\s*天)?\s*(?:\d+\s*时|\d+\s*小时)?\s*(?:\d+\s*分(?:钟)?)?))+`)
+	subtitleBadgeRE        = regexp.MustCompile(`^(?:\s*(?:驻站|禁转|限转|官方|首发|国语|粤语|台配|中字|双语|简繁|HDR|分集|完结|短剧|合集))+`)
+	subtitleShowTag        = regexp.MustCompile(`^(?:\s*(?:泰剧|韩剧|日剧|美剧|英剧|港剧|台剧|国产剧|日漫|国漫|\d{4}年\d{1,2}月新番)\s*[:：|]\s*)+`)
+	subtitleMetaKey        = regexp.MustCompile(`^(?:导演|主演|演员|类型|类别|编剧|制片|地区|语言|上映|首播|集数|片长)\s*[:：]`)
+	subtitleRegionRE       = regexp.MustCompile(`\s*[(（](?:台|港|新|马|陆|内地|港台)[)）]\s*$`)
+	subtitleTotalEp        = regexp.MustCompile(`全\s*(\d{1,4})\s*[集话話期]`)
 )
 
 var noiseBracketWords = map[string]struct{}{
@@ -238,6 +244,16 @@ func Parse(title string, options Options) ParseResult {
 	working = extractMetaTags(working, &result)
 	working, result.IsFile = splitMediaExtension(strings.TrimSpace(working))
 	result.OrgString = strings.TrimSpace(working)
+	// 季目录全名（如 "Season 5 (2026)"、"S05 (2026)"、"Season 5"）只识别季号，不把季名/年份当剧集名（V3 e70211088）。
+	if m := seasonDirFullWithYear.FindStringSubmatch(strings.TrimSpace(working)); m != nil {
+		if sn, err := strconv.Atoi(m[1]); err == nil && sn >= 0 {
+			result.Type = TypeTV
+			result.BeginSeason = sn
+			return result
+		}
+	}
+	// 将独立的 "#数字" 集号规整为 "E数字"，保留 C#10 / #10a 原样不误伤（Neo）。
+	working = normalizeHashEpisode(working)
 	result.Customization = extractCustomization(working, opts.Customization)
 	if result.Customization == "" && rawWorking != working {
 		result.Customization = extractCustomization(rawWorking, opts.Customization)
@@ -350,7 +366,7 @@ func ParseWithSubtitle(title, subtitle string, options Options) ParseResult {
 		var applied []string
 		sub, applied = applyCustomWords(sub, opts.CustomWords)
 		if len(applied) > 0 {
-			result.AppliedWords = append(result.AppliedWords, applied...)
+			result.AppliedWords = mergeUniqueWords(result.AppliedWords, applied)
 		}
 	}
 	if result.Customization == "" && len(opts.Customization) > 0 {
@@ -361,30 +377,7 @@ func ParseWithSubtitle(title, subtitle string, options Options) ParseResult {
 	sub = strings.TrimSpace(subtitleBadgeRE.ReplaceAllString(sub, ""))
 	sub = strings.TrimSpace(subtitleShowTag.ReplaceAllString(sub, ""))
 
-	if result.BeginSeason == 0 {
-		if match := chineseSeasonRE.FindStringSubmatch(sub); match != nil {
-			result.BeginSeason = parseNumber(match[1])
-			if result.Type == TypeUnknown {
-				result.Type = TypeTV
-			}
-		}
-	}
-	if result.BeginEpisode == 0 {
-		if match := chineseEpisodeRE.FindStringSubmatch(sub); match != nil {
-			result.BeginEpisode = parseNumber(match[1])
-			if result.Type == TypeUnknown {
-				result.Type = TypeTV
-			}
-		} else if match := subtitleTotalEp.FindStringSubmatch(sub); match != nil {
-			if total, err := strconv.Atoi(match[1]); err == nil && total > 0 && total <= 5000 {
-				result.BeginEpisode = 1
-				result.EndEpisode = total
-				if result.Type == TypeUnknown {
-					result.Type = TypeTV
-				}
-			}
-		}
-	}
+	applySubtitleSeasonEpisodes(&result, sub)
 
 	// 对齐 V2 `MetaVideo.__init__`：仅在无英文片名，或英文片名为中文拼音且词数与中文片名等长时从副标题补全中文名。
 	if result.ChineseName == "" {
@@ -1276,8 +1269,208 @@ func titleCase(value string) string {
 }
 
 func parseNumber(value string) int {
-	result, _ := parseLocalizedNumber(value)
+	normalized := strings.NewReplacer("弐", "二", "参", "三").Replace(strings.TrimSpace(value))
+	result, _ := parseLocalizedNumber(normalized)
 	return result
+}
+
+func normalizeHashEpisode(title string) string {
+	if !strings.Contains(title, "#") {
+		return title
+	}
+	return hashEpisodeRE.ReplaceAllStringFunc(title, func(m string) string {
+		parts := hashEpisodeRE.FindStringSubmatch(m)
+		if len(parts) != 4 {
+			return m
+		}
+		ep, err := strconv.Atoi(parts[2])
+		if err != nil || ep <= 0 || (ep >= 1900 && ep <= 2155) {
+			return m
+		}
+		return parts[1] + "E" + parts[2] + parts[3]
+	})
+}
+
+func mergeUniqueWords(base, extra []string) []string {
+	merged := make([]string, 0, len(base)+len(extra))
+	seen := make(map[string]struct{}, len(base)+len(extra))
+	for _, w := range base {
+		if _, ok := seen[w]; !ok {
+			seen[w] = struct{}{}
+			merged = append(merged, w)
+		}
+	}
+	for _, w := range extra {
+		if _, ok := seen[w]; !ok {
+			seen[w] = struct{}{}
+			merged = append(merged, w)
+		}
+	}
+	return merged
+}
+
+func isPrecededBySubtitleNegation(text string, matchStart int) bool {
+	if matchStart <= 0 || matchStart > len(text) {
+		return false
+	}
+	prefix := strings.TrimRightFunc(text[:matchStart], unicode.IsSpace)
+	for _, neg := range []string{"不包含", "不包括", "不含"} {
+		if strings.HasSuffix(prefix, neg) {
+			return true
+		}
+	}
+	return false
+}
+
+func isPrecededByAllQuantifier(text string, matchStart int) bool {
+	if matchStart <= 0 || matchStart > len(text) {
+		return false
+	}
+	prefix := strings.TrimRightFunc(text[:matchStart], unicode.IsSpace)
+	return strings.HasSuffix(prefix, "全") || strings.HasSuffix(prefix, "共")
+}
+
+func isJapaneseSeasonPeriod(alias string, period int, priorSeasons map[int]bool) bool {
+	if period < 0 || period > 100 {
+		return false
+	}
+	if japaneseKanaRE.MatchString(alias) {
+		return true
+	}
+	if priorSeasons[period] {
+		// 平行译名片段（如 "王者天下 第五季 / Kingdom 第5期"）不含「第M季」但与前序片段季号一致，按季处理；
+		// 同一片段直书 "奔跑吧 第二季 第2期" 的综艺保持按期数（集数）识别。
+		hasOwnSeason := false
+		for _, loc := range chineseSeasonRE.FindAllStringSubmatchIndex(alias, -1) {
+			if !isPrecededBySubtitleNegation(alias, loc[0]) && !isPrecededByAllQuantifier(alias, loc[0]) {
+				hasOwnSeason = true
+				break
+			}
+		}
+		if !hasOwnSeason {
+			return true
+		}
+	}
+	return false
+}
+
+func applySubtitleSeasonEpisodes(result *ParseResult, sub string) {
+	type epCandidate struct {
+		priority int // 0 = explicit range/集/话/全N集, 1 = variety 第N期
+		pos      int
+		begin    int
+		end      int
+	}
+	var best *epCandidate
+	consider := func(c epCandidate) {
+		if best == nil || c.priority < best.priority || (c.priority == best.priority && c.pos < best.pos) {
+			copyC := c
+			best = &copyC
+		}
+	}
+
+	sections := strings.FieldsFunc(sub, func(r rune) bool {
+		return r == '|' || r == '｜' || r == '\n'
+	})
+	offset := 0
+	for _, section := range sections {
+		priorSeasons := make(map[int]bool)
+		if result.BeginSeason > 0 {
+			priorSeasons[result.BeginSeason] = true
+		}
+		for _, alias := range strings.Split(section, "/") {
+			// 1. 非否定的「第N季」
+			for _, loc := range chineseSeasonRE.FindAllStringSubmatchIndex(alias, -1) {
+				if isPrecededBySubtitleNegation(alias, loc[0]) || isPrecededByAllQuantifier(alias, loc[0]) {
+					continue
+				}
+				s := parseNumber(alias[loc[2]:loc[3]])
+				if s > 0 && s <= 100 {
+					priorSeasons[s] = true
+					if result.BeginSeason == 0 {
+						result.BeginSeason = s
+						if result.Type == TypeUnknown {
+							result.Type = TypeTV
+						}
+					}
+					break
+				}
+			}
+			// 2. 日番「第N期」季号（含日文假名或与平行译名季号一致）
+			for _, loc := range chinesePeriodRE.FindAllStringSubmatchIndex(alias, -1) {
+				if isPrecededBySubtitleNegation(alias, loc[0]) || isPrecededByAllQuantifier(alias, loc[0]) {
+					continue
+				}
+				p := parseNumber(alias[loc[2]:loc[3]])
+				if p > 0 && isJapaneseSeasonPeriod(alias, p, priorSeasons) {
+					if result.BeginSeason == 0 {
+						result.BeginSeason = p
+						if result.Type == TypeUnknown {
+							result.Type = TypeTV
+						}
+					}
+					break
+				}
+			}
+
+			// 3. 集数解析（主标题已有集号时不覆盖）
+			if result.BeginEpisode == 0 {
+				// Fin/End 集数范围（优先于期数）
+				for _, loc := range rangeFinRE.FindAllStringSubmatchIndex(alias, -1) {
+					b, _ := strconv.Atoi(alias[loc[2]:loc[3]])
+					e, _ := strconv.Atoi(alias[loc[4]:loc[5]])
+					if b > 0 && b <= e && e < 10000 && !(b >= 1900 && e <= 2155) {
+						consider(epCandidate{priority: 0, pos: offset + loc[0], begin: b, end: e})
+					}
+				}
+				// 方括号集数范围 [01-12] / 【01-12】
+				for _, loc := range subtitleBracketRangeRE.FindAllStringSubmatchIndex(alias, -1) {
+					b, _ := strconv.Atoi(alias[loc[2]:loc[3]])
+					e, _ := strconv.Atoi(alias[loc[4]:loc[5]])
+					if b > 0 && b < e && e < 1000 && !(b >= 1900 && e <= 2155) {
+						consider(epCandidate{priority: 0, pos: offset + loc[0], begin: b, end: e})
+					}
+				}
+				// 非否定的「第N集/话/幕」
+				for _, loc := range chineseEpisodeNoPeriod.FindAllStringSubmatchIndex(alias, -1) {
+					if isPrecededBySubtitleNegation(alias, loc[0]) || isPrecededByAllQuantifier(alias, loc[0]) {
+						continue
+					}
+					ep := parseNumber(alias[loc[2]:loc[3]])
+					if ep > 0 && ep < 10000 {
+						consider(epCandidate{priority: 0, pos: offset + loc[0], begin: ep})
+					}
+				}
+				// 「全N集/话/期」
+				for _, loc := range subtitleTotalEp.FindAllStringSubmatchIndex(alias, -1) {
+					if total, err := strconv.Atoi(alias[loc[2]:loc[3]]); err == nil && total > 0 && total <= 5000 {
+						consider(epCandidate{priority: 0, pos: offset + loc[0], begin: 1, end: total})
+					}
+				}
+				// 综艺「第N期」（排除日番季号）
+				for _, loc := range chinesePeriodRE.FindAllStringSubmatchIndex(alias, -1) {
+					if isPrecededBySubtitleNegation(alias, loc[0]) || isPrecededByAllQuantifier(alias, loc[0]) {
+						continue
+					}
+					p := parseNumber(alias[loc[2]:loc[3]])
+					if p <= 0 || p >= 10000 || isJapaneseSeasonPeriod(alias, p, priorSeasons) {
+						continue
+					}
+					consider(epCandidate{priority: 1, pos: offset + loc[0], begin: p})
+				}
+			}
+			offset += len(alias) + 1
+		}
+		offset++
+	}
+
+	if result.BeginEpisode == 0 && best != nil {
+		result.BeginEpisode = best.begin
+		result.EndEpisode = best.end
+		if result.Type == TypeUnknown {
+			result.Type = TypeTV
+		}
+	}
 }
 
 func numberFromMatch(value string, indexes []int, group int) int {

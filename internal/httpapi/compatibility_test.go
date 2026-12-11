@@ -270,7 +270,7 @@ func TestSystemMessageRouteAcceptsResourceCookieAndStartsSSE(t *testing.T) {
 
 func TestNotificationRoutesRequireBearerAndPreserveV2Shapes(t *testing.T) {
 	authService := auth.NewService(nil, "compat-jwt-secret", "compat-resource-secret", time.Hour)
-	token := accessTokenForTest(t, authService, auth.User{ID: 7, Username: "alice"})
+	token := accessTokenForTest(t, authService, auth.User{ID: 7, Username: "alice", SuperUser: true})
 	handler := NewRouter(Dependencies{
 		Config:              config.Config{MaxRequestBody: 1 << 20, Location: time.UTC},
 		Auth:                authService,

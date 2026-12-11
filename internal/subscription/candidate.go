@@ -43,6 +43,8 @@ type Query struct {
 	Aliases         []string
 	Year            string
 	MediaType       media.MediaType
+	MediaSource     string
+	MediaID         string
 	IMDBID          string
 	Season          *int
 	MissingEpisodes []Episode
@@ -167,20 +169,22 @@ func MatchV2DownloadCandidates(query Query, resources []indexer.Resource) ([]Can
 }
 
 type candidateQuery struct {
-	query          Query
-	targetNames    []string
-	sites          map[int]int
-	missing        map[Episode]struct{}
-	filter         media.FilterRule
-	hasFilter      bool
-	include        []*regexp2.Regexp
-	exclude        []*regexp2.Regexp
-	quality        *regexp2.Regexp
-	resolution     *regexp2.Regexp
-	effect         *regexp2.Regexp
-	normalizedYear string
-	normalizedIMDB string
-	limit          int
+	query                 Query
+	targetNames           []string
+	sites                 map[int]int
+	missing               map[Episode]struct{}
+	filter                media.FilterRule
+	hasFilter             bool
+	include               []*regexp2.Regexp
+	exclude               []*regexp2.Regexp
+	quality               *regexp2.Regexp
+	resolution            *regexp2.Regexp
+	effect                *regexp2.Regexp
+	normalizedYear        string
+	normalizedIMDB        string
+	normalizedMediaSource string
+	normalizedMediaID     string
+	limit                 int
 }
 
 func prepareCandidateQuery(query Query) (candidateQuery, error) {
@@ -217,13 +221,15 @@ func prepareCandidateQuery(query Query) (candidateQuery, error) {
 	}
 
 	prepared := candidateQuery{
-		query:          query,
-		targetNames:    normalizedCandidateNames(append([]string{query.Title}, query.Aliases...)),
-		sites:          make(map[int]int, len(query.SiteIDs)),
-		missing:        make(map[Episode]struct{}, len(query.MissingEpisodes)),
-		normalizedYear: strings.TrimSpace(query.Year),
-		normalizedIMDB: strings.ToLower(strings.TrimSpace(query.IMDBID)),
-		limit:          limit,
+		query:                 query,
+		targetNames:           normalizedCandidateNames(append([]string{query.Title}, query.Aliases...)),
+		sites:                 make(map[int]int, len(query.SiteIDs)),
+		missing:               make(map[Episode]struct{}, len(query.MissingEpisodes)),
+		normalizedYear:        strings.TrimSpace(query.Year),
+		normalizedIMDB:        strings.ToLower(strings.TrimSpace(query.IMDBID)),
+		normalizedMediaSource: normalizeCandidateMediaSource(query.MediaSource),
+		normalizedMediaID:     normalizeCandidateMediaID(query.MediaID),
+		limit:                 limit,
 	}
 	if len(prepared.targetNames) == 0 {
 		return candidateQuery{}, ErrInvalidCandidateQuery
@@ -325,16 +331,28 @@ func (q candidateQuery) match(resource indexer.Resource) (Candidate, bool) {
 	if catType := resourceCategoryMediaType(resource.Category); catType != media.TypeUnknown && catType != q.query.MediaType {
 		return Candidate{}, false
 	}
+	mediaIDMatched, mediaIDConflict := matchRecognizedMediaIdentity(
+		q.normalizedMediaSource, q.normalizedMediaID, resource,
+	)
+	if mediaIDConflict {
+		return Candidate{}, false
+	}
 	matchScore := candidateNameScore(q.targetNames, parsed)
 	if matchScore == 0 && strings.TrimSpace(resource.Description) != "" {
 		matchScore = candidateDescriptionScore(q.targetNames, resource.Description)
 	}
+	if matchScore == 0 && strings.TrimSpace(resource.RecognizedMediaTitle) != "" {
+		matchScore = candidateNameScore(q.targetNames, media.Parse(resource.RecognizedMediaTitle, media.Options{}))
+	}
 	resourceIMDB := strings.ToLower(strings.TrimSpace(resource.IMDBID))
 	imdbMatch := q.normalizedIMDB != "" && resourceIMDB != "" && q.normalizedIMDB == resourceIMDB
-	if matchScore == 0 && !imdbMatch {
+	if mediaIDMatched {
+		matchScore = max(matchScore, 1180)
+	}
+	if matchScore == 0 && !imdbMatch && !mediaIDMatched {
 		return Candidate{}, false
 	}
-	if q.normalizedYear != "" {
+	if q.normalizedYear != "" && !mediaIDMatched {
 		parsedYear := strings.TrimSpace(parsed.Year)
 		if q.query.MediaType == media.TypeMovie {
 			if parsedYear == "" {
@@ -375,6 +393,68 @@ func (q candidateQuery) match(resource indexer.Resource) (Candidate, bool) {
 		MatchScore: matchScore, QualityScore: candidateQualityScore(filterText, parsed, q.query.QualityOrder),
 		siteRank: siteRank,
 	}, true
+}
+
+func normalizeCandidateMediaSource(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "tmdb", "themoviedb":
+		return "themoviedb"
+	case "douban":
+		return "douban"
+	case "bangumi":
+		return "bangumi"
+	case "anilist":
+		return "anilist"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+func normalizeCandidateMediaID(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if idx := strings.LastIndex(trimmed, ":"); idx >= 0 {
+		prefix := strings.ToLower(strings.TrimSpace(trimmed[:idx]))
+		if prefix == "movie" || prefix == "tv" || prefix == "tmdb" || prefix == "themoviedb" || prefix == "douban" || prefix == "bangumi" || prefix == "anilist" {
+			trimmed = strings.TrimSpace(trimmed[idx+1:])
+		}
+	}
+	return trimmed
+}
+
+// matchRecognizedMediaIdentity 对齐 V2 app/chain/subscribe.py:1914-1962：
+// RSS 条目已识别出媒体编号时，优先按 TMDB/豆瓣编号与订阅比对；同源编号不一致时拒绝防串剧。
+func matchRecognizedMediaIdentity(
+	querySource, queryID string,
+	resource indexer.Resource,
+) (matched bool, conflict bool) {
+	if querySource == "" || queryID == "" {
+		return false, false
+	}
+	resSource := normalizeCandidateMediaSource(resource.RecognizedMediaSource)
+	resID := normalizeCandidateMediaID(resource.RecognizedMediaID)
+	resTMDB := normalizeCandidateMediaID(resource.RecognizedTMDBID)
+	if querySource == "themoviedb" {
+		if resSource == "themoviedb" && resID != "" {
+			if resID == queryID {
+				return true, false
+			}
+			return false, true
+		}
+		if resTMDB != "" {
+			if resTMDB == queryID {
+				return true, false
+			}
+			return false, true
+		}
+		return false, false
+	}
+	if resSource == querySource && resID != "" {
+		if resID == queryID {
+			return true, false
+		}
+		return false, true
+	}
+	return false, false
 }
 
 func (q candidateQuery) coveredEpisodes(title string, parsed media.ParseResult) ([]Episode, bool) {

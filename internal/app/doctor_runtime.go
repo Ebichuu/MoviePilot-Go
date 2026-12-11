@@ -4,15 +4,19 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/cache"
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/doctor"
+	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/notification"
 )
+
+const doctorComponentProbeTimeout = 5 * time.Second
 
 // newDoctorRunner 装配在线自检。
 //
@@ -25,6 +29,8 @@ func newDoctorRunner(
 	registry *notification.Registry,
 	reconcile *downloadflow.ReconciliationHandler,
 	discover *metadata.Discover,
+	downloads *downloadRuntime,
+	mediaServers *mediaServerRuntime,
 ) *doctor.Runner {
 	probes := doctor.Probes{Environment: cfg.Environment}
 	if db != nil {
@@ -48,7 +54,88 @@ func newDoctorRunner(
 			return metadataDoctorProbes(ctx, discover)
 		}
 	}
+	if downloads != nil {
+		probes.Downloaders = func() []doctor.ComponentProbe {
+			return downloaderDoctorProbes(downloads)
+		}
+	}
+	if mediaServers != nil {
+		probes.MediaServers = func() []doctor.ComponentProbe {
+			return mediaServerDoctorProbes(mediaServers)
+		}
+	}
 	return &doctor.Runner{Probes: probes}
+}
+
+func downloaderClientTypeName(client downloadClient) string {
+	switch client.(type) {
+	case *downloader.QBittorrent:
+		return "qbittorrent"
+	case *downloader.Transmission:
+		return "transmission"
+	case *downloader.RTorrent:
+		return "rtorrent"
+	default:
+		return "downloader"
+	}
+}
+
+func downloaderDoctorProbes(runtime *downloadRuntime) []doctor.ComponentProbe {
+	clients := runtime.snapshotClients("")
+	if len(clients) == 0 {
+		return []doctor.ComponentProbe{}
+	}
+	out := make([]doctor.ComponentProbe, 0, len(clients))
+	for _, entry := range clients {
+		probeCtx, cancel := context.WithTimeout(context.Background(), doctorComponentProbeTimeout)
+		_, err := entry.client.ListDownloading(probeCtx)
+		cancel()
+		probe := doctor.ComponentProbe{
+			Name: entry.name,
+			Type: downloaderClientTypeName(entry.client),
+			OK:   err == nil,
+		}
+		if err != nil {
+			probe.Error = err.Error()
+		}
+		out = append(out, probe)
+	}
+	return out
+}
+
+func mediaServerDoctorProbes(runtime *mediaServerRuntime) []doctor.ComponentProbe {
+	entries := runtime.entriesSnapshot("")
+	if len(entries) == 0 {
+		return []doctor.ComponentProbe{}
+	}
+	out := make([]doctor.ComponentProbe, 0, len(entries))
+	for _, entry := range entries {
+		probeCtx, cancel := context.WithTimeout(context.Background(), doctorComponentProbeTimeout)
+		var err error
+		switch {
+		case entry.client != nil:
+			_, err = entry.client.ListLibraries(probeCtx)
+		case entry.trime != nil:
+			_, err = entry.trime.ListLibraries(probeCtx)
+		case entry.ugreen != nil:
+			_, err = entry.ugreen.ListLibraries(probeCtx)
+		case entry.zspace != nil:
+			_, err = entry.zspace.ListLibraries(probeCtx)
+		default:
+			err = fmt.Errorf("媒体服务器客户端未初始化")
+		}
+		cancel()
+		probe := doctor.ComponentProbe{
+			Name: entry.setting.Name,
+			Type: entry.setting.Type,
+			OK:   err == nil,
+		}
+		if err != nil {
+			probe.Error = err.Error()
+		}
+		out = append(out, probe)
+	}
+	return out
 }
 
 // notificationDoctorProbe 统计「配置了几个渠道」与「真的能被业务通知选中几个渠道」。

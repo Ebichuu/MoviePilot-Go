@@ -293,6 +293,8 @@ func candidateQuery(target persistedSubscription) (subscription.Query, string, e
 		Aliases:     configTextSlice(target.Config, "aliases"),
 		Year:        target.Year,
 		MediaType:   mediaType,
+		MediaSource: target.MediaSource,
+		MediaID:     target.MediaID,
 		Season:      target.Season,
 		SiteIDs:     configIntSlice(target.Config, "sites"),
 		Include:     v2AdditionalPattern(configText(target.Config, "include")),

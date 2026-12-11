@@ -169,8 +169,8 @@ func builtinAuthSiteCatalog() (order []string, defs map[string]authSiteDef) {
 			def: authSiteDef{
 				Name:    "HD杜比 (HDDolby)",
 				Params:  nexusParams("id", "用户ID"),
-				baseURL: "https://www.hddolby.com",
-				domain:  "hddolby.com",
+				baseURL: "https://www.uhddolby.com",
+				domain:  "uhddolby.com",
 				userKey: "id",
 				kind:    "nexusphp",
 			},
@@ -744,7 +744,8 @@ func (d Dependencies) isEnvSiteAuthConfigured() bool {
 func (d Dependencies) supportingSites(w http.ResponseWriter, r *http.Request) {
 	result := map[string]any{
 		"m-team.cc":        map[string]any{"name": "馒头 (M-Team)", "url": "https://kp.m-team.cc/", "public": false},
-		"hddolby.com":      map[string]any{"name": "HD杜比 (HDDolby)", "url": "https://www.hddolby.com/", "public": false},
+		"colapt.com":       map[string]any{"name": "可乐 (Cola)", "url": "https://www.colapt.com/", "public": false},
+		"uhddolby.com":     map[string]any{"name": "HD杜比 (HDDolby)", "url": "https://www.uhddolby.com/", "public": false},
 		"haidan.video":     map[string]any{"name": "海胆之家 (HaiDan)", "url": "https://www.haidan.video/", "public": false},
 		"rousi.zip":        map[string]any{"name": "RousiPro", "url": "https://rousi.zip/", "public": false},
 		"sunnypt.top":      map[string]any{"name": "SunnyPT", "url": "https://sunnypt.top/", "public": false},

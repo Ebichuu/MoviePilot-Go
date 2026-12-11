@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -194,33 +195,54 @@ func (c *Client) loginLocked(ctx context.Context) error {
 			return fmt.Errorf("飞牛访问码校验失败: HTTP %d", resp.StatusCode)
 		}
 	}
-	var loginData struct {
-		Token string `json:"token"`
-	}
-	err := c.doLocked(ctx, http.MethodPost, "/login", nil, map[string]any{
-		"username": c.cfg.Username,
-		"password": c.cfg.Password,
-		"app_name": "trimemedia-web",
-	}, &loginData)
+	token, err := c.attemptLoginAtCurrentBase(ctx)
 	if err != nil {
 		// 若带 `/v` 失败且原始 BaseURL 本身不带 `/v`，回退尝试原始 BaseURL。
-		if strings.HasSuffix(c.resolvedURL, "/v") && c.resolvedURL != c.cfg.BaseURL {
+		if strings.HasSuffix(c.resolvedURL, "/v") && c.resolvedURL != c.cfg.BaseURL && !errors.Is(err, errTrimeAPIError) {
 			c.resolvedURL = c.cfg.BaseURL
-			err = c.doLocked(ctx, http.MethodPost, "/login", nil, map[string]any{
-				"username": c.cfg.Username,
-				"password": c.cfg.Password,
-				"app_name": "trimemedia-web",
-			}, &loginData)
+			token, err = c.attemptLoginAtCurrentBase(ctx)
 		}
 		if err != nil {
 			return err
 		}
 	}
-	if strings.TrimSpace(loginData.Token) == "" {
+	if strings.TrimSpace(token) == "" {
 		return errors.New("飞牛登录未返回 token")
 	}
-	c.token = strings.TrimSpace(loginData.Token)
+	c.token = strings.TrimSpace(token)
 	return nil
+}
+
+// attemptLoginAtCurrentBase 优先走飞牛新版 v2 登录协议（POST /api/v2/user/loginByPassword，
+// 密码传 SHA256 小写十六进制摘要）；仅在 v2 接口不可用（如旧版服务端 404）时回退 v1 明文登录。
+func (c *Client) attemptLoginAtCurrentBase(ctx context.Context) (string, error) {
+	var loginData struct {
+		Token string `json:"token"`
+	}
+	passSum := sha256.Sum256([]byte(c.cfg.Password))
+	passHash := hex.EncodeToString(passSum[:])
+	v2Err := c.doLockedWithPrefix(ctx, "/api/v2", http.MethodPost, "/user/loginByPassword", nil, map[string]any{
+		"username": c.cfg.Username,
+		"password": passHash,
+		"app_name": "trimemedia-web",
+	}, &loginData)
+	if v2Err == nil {
+		return loginData.Token, nil
+	}
+	// v2 接口已返回业务错误码（如账号密码错误），回退 v1 也无法成功，直接返回。
+	if errors.Is(v2Err, errTrimeAPIError) {
+		return "", v2Err
+	}
+	// v2 接口不可用（旧版服务端 404 等），回退 v1 明文登录。
+	loginData.Token = ""
+	if v1Err := c.doLockedWithPrefix(ctx, "/api/v1", http.MethodPost, "/login", nil, map[string]any{
+		"username": c.cfg.Username,
+		"password": c.cfg.Password,
+		"app_name": "trimemedia-web",
+	}, &loginData); v1Err != nil {
+		return "", v1Err
+	}
+	return loginData.Token, nil
 }
 
 func (c *Client) ensureLoggedIn(ctx context.Context) error {
@@ -336,11 +358,92 @@ func (c *Client) ListEpisodes(ctx context.Context, seasonGUID string) ([]Item, e
 	return items, nil
 }
 
+// ScanLibrary 扫描指定飞牛媒体库（`/mdb/scan/{guid}`）。
+func (c *Client) ScanLibrary(ctx context.Context, guid string) error {
+	guid = strings.TrimSpace(guid)
+	if guid == "" {
+		return errors.New("飞牛媒体库 GUID 不能为空")
+	}
+	if err := c.ensureLoggedIn(ctx); err != nil {
+		return err
+	}
+	// 对齐 V2 trimemedia.py：先查询运行任务，避免服务端误报 -14 Task duplicate。
+	_ = c.call(ctx, http.MethodGet, "/task/running", nil, nil, nil)
+	return c.call(ctx, http.MethodPost, "/mdb/scan/"+url.PathEscape(guid), nil, map[string]any{}, nil)
+}
+
+// RefreshPaths 按目标文件路径匹配所属飞牛媒体库并逐库扫描，任一路径未命中或单库扫描失败时回落全库扫描。
+func (c *Client) RefreshPaths(ctx context.Context, paths []string) error {
+	cleaned := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if norm := normalizeTrimePath(p); norm != "" {
+			cleaned = append(cleaned, norm)
+		}
+	}
+	if len(cleaned) == 0 {
+		return c.RefreshAll(ctx)
+	}
+	libs, err := c.ListLibraries(ctx)
+	if err != nil || len(libs) == 0 {
+		return c.RefreshAll(ctx)
+	}
+	seen := make(map[string]struct{}, len(cleaned))
+	matchedGUIDs := make([]string, 0, len(cleaned))
+	for _, target := range cleaned {
+		bestGUID := ""
+		bestLen := -1
+		for _, lib := range libs {
+			guid := strings.TrimSpace(lib.GUID)
+			if guid == "" {
+				continue
+			}
+			for _, dir := range lib.DirList {
+				normDir := normalizeTrimePath(dir)
+				if normDir == "" {
+					continue
+				}
+				if target == normDir || strings.HasPrefix(target, normDir+"/") || (normDir == "/" && strings.HasPrefix(target, "/")) {
+					if len(normDir) > bestLen {
+						bestLen = len(normDir)
+						bestGUID = guid
+					}
+				}
+			}
+		}
+		if bestGUID == "" {
+			return c.RefreshAll(ctx)
+		}
+		if _, dup := seen[bestGUID]; !dup {
+			seen[bestGUID] = struct{}{}
+			matchedGUIDs = append(matchedGUIDs, bestGUID)
+		}
+	}
+	_ = c.call(ctx, http.MethodGet, "/task/running", nil, nil, nil)
+	for _, guid := range matchedGUIDs {
+		if err := c.call(ctx, http.MethodPost, "/mdb/scan/"+url.PathEscape(guid), nil, map[string]any{}, nil); err != nil {
+			return c.RefreshAll(ctx)
+		}
+	}
+	return nil
+}
+
+func normalizeTrimePath(raw string) string {
+	s := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
+	for strings.Contains(s, "//") {
+		s = strings.ReplaceAll(s, "//", "/")
+	}
+	if len(s) > 1 {
+		s = strings.TrimRight(s, "/")
+	}
+	return s
+}
+
 // RefreshAll 扫描所有飞牛媒体库。
 func (c *Client) RefreshAll(ctx context.Context) error {
 	if err := c.ensureLoggedIn(ctx); err != nil {
 		return err
 	}
+	_ = c.call(ctx, http.MethodGet, "/task/running", nil, nil, nil)
 	return c.call(ctx, http.MethodPost, "/mdb/scanall", nil, nil, nil)
 }
 
@@ -369,12 +472,23 @@ func (c *Client) call(ctx context.Context, method, api string, params map[string
 	return err
 }
 
-var errTrimeAuthExpired = errors.New("trimemedia auth expired")
+var (
+	errTrimeAuthExpired = errors.New("trimemedia auth expired")
+	errTrimeAPIError    = errors.New("trimemedia api error")
+)
 
 func (c *Client) doLocked(ctx context.Context, method, api string, params map[string]string, body any, out any) error {
-	apiPath := "/api/v1" + api
+	return c.doLockedWithPrefix(ctx, "/api/v1", method, api, params, body, out)
+}
+
+func (c *Client) doLockedWithPrefix(ctx context.Context, prefix, method, api string, params map[string]string, body any, out any) error {
+	prefix = strings.TrimRight(prefix, "/")
+	if prefix == "" {
+		prefix = "/api/v1"
+	}
+	apiPath := prefix + api
 	if !strings.HasPrefix(api, "/") {
-		apiPath = "/api/v1/" + api
+		apiPath = prefix + "/" + api
 	}
 	fullURL := c.resolvedURL + apiPath
 	var rawBody []byte
@@ -446,7 +560,7 @@ func (c *Client) doLocked(ctx context.Context, method, api string, params map[st
 		return errTrimeAuthExpired
 	}
 	if envelope.Code != 0 {
-		return fmt.Errorf("trimemedia error %d: %s", envelope.Code, envelope.Msg)
+		return fmt.Errorf("%w %d: %s", errTrimeAPIError, envelope.Code, envelope.Msg)
 	}
 	if out != nil && len(envelope.Data) > 0 && string(envelope.Data) != "null" {
 		return json.Unmarshal(envelope.Data, out)

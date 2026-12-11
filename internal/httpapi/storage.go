@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -85,6 +86,190 @@ func writeStorageFailure(w http.ResponseWriter, err error) {
 	}
 }
 
+func isSafeStorageChildName(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || trimmed == "." || trimmed == ".." {
+		return false
+	}
+	return !strings.ContainsAny(trimmed, `/\`+"\x00")
+}
+
+func splitStorageQualifiedPath(rawPath, defaultStorage string) (string, string) {
+	storageName := strings.ToLower(strings.TrimSpace(defaultStorage))
+	if storageName == "" {
+		storageName = "local"
+	}
+	trimmed := strings.TrimSpace(rawPath)
+	if idx := strings.Index(trimmed, ":"); idx >= 2 {
+		prefix := strings.ToLower(strings.TrimSpace(trimmed[:idx]))
+		if isSubtitleStorageScheme(prefix) {
+			rest := trimmed[idx+1:]
+			if rest == "" {
+				rest = "/"
+			}
+			return prefix, rest
+		}
+	}
+	return storageName, trimmed
+}
+
+func evalPathWithAncestors(target string) string {
+	cleaned := filepath.Clean(target)
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return filepath.Clean(resolved)
+	}
+	var tail []string
+	cur := cleaned
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cleaned
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := append([]string{resolved}, tail...)
+			return filepath.Clean(filepath.Join(parts...))
+		}
+	}
+}
+
+func isLocalPathWithin(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func (d Dependencies) resolveManageLocalPath(storageName, rawPath string) (string, bool) {
+	p := strings.TrimSpace(rawPath)
+	if p == "" || p == "/" {
+		root := d.localStorageRoot(storageName)
+		if root == "" {
+			return "", false
+		}
+		return evalPathWithAncestors(filepath.FromSlash(root)), true
+	}
+	native := filepath.FromSlash(strings.ReplaceAll(p, `\`, "/"))
+	if filepath.IsAbs(native) {
+		return evalPathWithAncestors(native), true
+	}
+	root := d.localStorageRoot(storageName)
+	if root == "" {
+		return "", false
+	}
+	joined := filepath.Join(filepath.FromSlash(root), strings.TrimLeft(native, `/\`))
+	return evalPathWithAncestors(joined), true
+}
+
+func (d Dependencies) isManageStoragePathAllowed(ctx context.Context, reqStorage, reqPath string) bool {
+	store := d.userConfigStore()
+	if store == nil {
+		return false
+	}
+	var dirs []struct {
+		Storage        string `json:"storage"`
+		DownloadPath   string `json:"download_path"`
+		LibraryStorage string `json:"library_storage"`
+		LibraryPath    string `json:"library_path"`
+	}
+	found, err := store.GetSetting(ctx, "Directories", &dirs)
+	if err != nil || !found || len(dirs) == 0 {
+		return false
+	}
+	targetStorage, targetRaw := splitStorageQualifiedPath(reqPath, reqStorage)
+	if targetStorage == "local" {
+		targetAbs, ok := d.resolveManageLocalPath(targetStorage, targetRaw)
+		if !ok {
+			return false
+		}
+		for _, dir := range dirs {
+			for _, pair := range [][2]string{
+				{dir.DownloadPath, dir.Storage},
+				{dir.LibraryPath, dir.LibraryStorage},
+			} {
+				if strings.TrimSpace(pair[0]) == "" {
+					continue
+				}
+				rootStorage, rootRaw := splitStorageQualifiedPath(pair[0], pair[1])
+				if rootStorage != "local" {
+					continue
+				}
+				rootAbs, rootOK := d.resolveManageLocalPath(rootStorage, rootRaw)
+				if !rootOK {
+					continue
+				}
+				if isLocalPathWithin(rootAbs, targetAbs) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	targetClean := path.Clean("/" + strings.TrimLeft(strings.ReplaceAll(targetRaw, `\`, "/"), "/"))
+	for _, dir := range dirs {
+		for _, pair := range [][2]string{
+			{dir.DownloadPath, dir.Storage},
+			{dir.LibraryPath, dir.LibraryStorage},
+		} {
+			if strings.TrimSpace(pair[0]) == "" {
+				continue
+			}
+			rootStorage, rootRaw := splitStorageQualifiedPath(pair[0], pair[1])
+			if rootStorage != targetStorage {
+				continue
+			}
+			rootClean := path.Clean("/" + strings.TrimLeft(strings.ReplaceAll(rootRaw, `\`, "/"), "/"))
+			if targetClean == rootClean || strings.HasPrefix(targetClean, strings.TrimRight(rootClean, "/")+"/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ensureManageStoragePath 对齐 V3 914abf627：超级管理员保留完整文件管理范围，
+// 非超级管理员（含仅具 manage 权限用户）只能访问已配置的下载或媒体库目录。
+func (d Dependencies) ensureManageStoragePath(w http.ResponseWriter, r *http.Request, reqStorage, reqPath string) bool {
+	if d.isRequestSuperuser(r) {
+		return true
+	}
+	if !d.isManageStoragePathAllowed(r.Context(), reqStorage, reqPath) {
+		writeError(w, http.StatusForbidden, "管理用户只能操作已配置的存储目录")
+		return false
+	}
+	return true
+}
+
+func storageChildPath(reqStorage, parentPath, childName string) string {
+	storageName, raw := splitStorageQualifiedPath(parentPath, reqStorage)
+	if storageName == "local" {
+		if strings.TrimSpace(raw) == "" {
+			return childName
+		}
+		return filepath.ToSlash(filepath.Join(filepath.FromSlash(raw), childName))
+	}
+	cleanParent := path.Clean("/" + strings.TrimLeft(strings.ReplaceAll(raw, `\`, "/"), "/"))
+	return path.Join(cleanParent, childName)
+}
+
+func storageSiblingPath(reqStorage, targetPath, newName string) string {
+	storageName, raw := splitStorageQualifiedPath(targetPath, reqStorage)
+	if storageName == "local" {
+		parent := filepath.Dir(filepath.FromSlash(strings.TrimSpace(raw)))
+		if parent == "." {
+			return newName
+		}
+		return filepath.ToSlash(filepath.Join(parent, newName))
+	}
+	cleanTarget := path.Clean("/" + strings.TrimLeft(strings.ReplaceAll(raw, `\`, "/"), "/"))
+	return path.Join(path.Dir(cleanTarget), newName)
+}
+
 // storageList 复刻 V2 `/storage/list`（app/api/endpoints/storage.py:90–114）。
 func (d Dependencies) storageList(w http.ResponseWriter, r *http.Request) {
 	provider := d.storageProvider()
@@ -94,6 +279,9 @@ func (d Dependencies) storageList(w http.ResponseWriter, r *http.Request) {
 	}
 	input, ok := d.decodeFileItem(w, r)
 	if !ok {
+		return
+	}
+	if !d.ensureManageStoragePath(w, r, input.Storage, input.Path) {
 		return
 	}
 	items, err := provider.List(
@@ -176,6 +364,14 @@ func (d Dependencies) storageMkdir(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, Response{Success: false})
 		return
 	}
+	if !isSafeStorageChildName(name) {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "目录名不能包含路径分隔符"})
+		return
+	}
+	if !d.ensureManageStoragePath(w, r, input.Storage, input.Path) ||
+		!d.ensureManageStoragePath(w, r, input.Storage, storageChildPath(input.Storage, input.Path, name)) {
+		return
+	}
 	created, err := provider.Mkdir(r.Context(), input.Storage, input.Path, name)
 	if err != nil {
 		writeStorageFailure(w, err)
@@ -193,6 +389,9 @@ func (d Dependencies) storageDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	input, ok := d.decodeFileItem(w, r)
 	if !ok {
+		return
+	}
+	if !d.ensureManageStoragePath(w, r, input.Storage, input.Path) {
 		return
 	}
 	deleted, err := provider.Delete(r.Context(), input.Storage, input.Path)
@@ -217,6 +416,14 @@ func (d Dependencies) storageRename(w http.ResponseWriter, r *http.Request) {
 	newName := strings.TrimSpace(r.URL.Query().Get("new_name"))
 	if newName == "" {
 		writeJSON(w, http.StatusOK, Response{Success: false, Message: "新名称为空"})
+		return
+	}
+	if !isSafeStorageChildName(newName) {
+		writeJSON(w, http.StatusOK, Response{Success: false, Message: "名称不能包含路径分隔符"})
+		return
+	}
+	if !d.ensureManageStoragePath(w, r, input.Storage, input.Path) ||
+		!d.ensureManageStoragePath(w, r, input.Storage, storageSiblingPath(input.Storage, input.Path, newName)) {
 		return
 	}
 	recursive := strings.EqualFold(r.URL.Query().Get("recursive"), "true")
@@ -265,6 +472,9 @@ func (d Dependencies) storageDownload(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !d.ensureManageStoragePath(w, r, input.Storage, input.Path) {
+		return
+	}
 	file, contentType, err := opener.Open(r.Context(), input.Storage, input.Path)
 	if err != nil {
 		writeStorageFailure(w, err)
@@ -284,6 +494,9 @@ func (d Dependencies) storageImage(w http.ResponseWriter, r *http.Request) {
 	}
 	input, ok := d.decodeFileItem(w, r)
 	if !ok {
+		return
+	}
+	if !d.ensureManageStoragePath(w, r, input.Storage, input.Path) {
 		return
 	}
 	file, _, err := opener.Open(r.Context(), input.Storage, input.Path)

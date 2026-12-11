@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestU115ProviderAuthAndOperations(t *testing.T) {
@@ -173,5 +174,80 @@ func TestU115ProviderAuthAndOperations(t *testing.T) {
 	}
 	if persisted["access_token"] != "oauth-tok" {
 		t.Fatalf("expected oauth token persisted, got %+v", persisted)
+	}
+}
+
+func TestU115RateLimitFastFailAndUsageCache(t *testing.T) {
+	t.Parallel()
+	var infoCalls, listCalls int
+	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/open/user/info":
+			infoCalls++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"rt_space_info": map[string]any{
+						"all_total":  map[string]any{"size": 100000},
+						"all_remain": map[string]any{"size": 25000},
+					},
+				},
+			})
+		case "/open/ufile/files":
+			listCalls++
+			w.WriteHeader(http.StatusTooManyRequests)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	provider, err := NewU115Provider(U115Config{
+		BaseURL:     srv.URL,
+		AccessToken: "tok-115",
+		ExpiresIn:   7200,
+		RefreshTime: now.Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider.now = func() time.Time { return now }
+
+	// Warm usage cache
+	u1, err := provider.Usage(t.Context(), "u115")
+	if err != nil || u1.Total != 100000 || u1.Available != 25000 {
+		t.Fatalf("initial Usage = (%+v, %v)", u1, err)
+	}
+
+	// Trigger HTTP 429 on List; must return immediately without sleeping 3600s
+	start := time.Now()
+	if _, err := provider.List(t.Context(), "u115", "/", "name", ""); err == nil {
+		t.Fatal("expected error on HTTP 429")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("rate limit blocked for %v, expected immediate fast-fail", elapsed)
+	}
+	if listCalls != 1 {
+		t.Fatalf("listCalls = %d, want 1", listCalls)
+	}
+
+	// Subsequent List during cooldown must fail fast without hitting server
+	if _, err := provider.List(t.Context(), "u115", "/", "name", ""); err == nil {
+		t.Fatal("expected fast-fail during cooldown")
+	}
+	if listCalls != 1 {
+		t.Fatalf("cooldown should skip HTTP call, got listCalls = %d", listCalls)
+	}
+
+	// Usage during cooldown (even past 300s cache TTL) returns cached value without hitting server
+	now = now.Add(10 * time.Minute)
+	u2, err := provider.Usage(t.Context(), "u115")
+	if err != nil || u2.Total != 100000 || u2.Available != 25000 {
+		t.Fatalf("cooldown Usage = (%+v, %v), want cached usage", u2, err)
+	}
+	if infoCalls != 1 {
+		t.Fatalf("infoCalls = %d, want 1", infoCalls)
 	}
 }

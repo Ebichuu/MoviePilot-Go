@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -202,6 +203,90 @@ func (c *Client) RefreshAll(ctx context.Context) error {
 	defer cancel()
 
 	return c.postRefresh(ctx, c.endpoint("/Library/Refresh"))
+}
+
+// RefreshPaths refreshes every Emby/Jellyfin library matching the given file paths
+// (longest-prefix match across VirtualFolders Locations). Unlike V2's premature
+// return bug (Neo 0b75f40f), all matched libraries are refreshed; falls back to
+// RefreshAll when paths are empty, libraries cannot be queried, or any path is unmatched.
+func (c *Client) RefreshPaths(ctx context.Context, paths []string) error {
+	cleaned := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if norm := normalizeRefreshPath(p); norm != "" {
+			cleaned = append(cleaned, norm)
+		}
+	}
+	if len(cleaned) == 0 {
+		return c.RefreshAll(ctx)
+	}
+	libs, err := c.ListLibraries(ctx)
+	if err != nil || len(libs) == 0 {
+		return c.RefreshAll(ctx)
+	}
+	seen := make(map[string]struct{}, len(cleaned))
+	matchedIDs := make([]string, 0, len(cleaned))
+	for _, target := range cleaned {
+		bestID := ""
+		bestLen := -1
+		for _, lib := range libs {
+			id := strings.TrimSpace(lib.ItemID)
+			if id == "" {
+				continue
+			}
+			for _, loc := range lib.Locations {
+				if prefLen, ok := matchRefreshPathPrefix(target, loc); ok && prefLen > bestLen {
+					bestLen = prefLen
+					bestID = id
+				}
+			}
+		}
+		if bestID == "" {
+			return c.RefreshAll(ctx)
+		}
+		if _, dup := seen[bestID]; !dup {
+			seen[bestID] = struct{}{}
+			matchedIDs = append(matchedIDs, bestID)
+		}
+	}
+	var errs []error
+	for _, id := range matchedIDs {
+		if err := c.RefreshItem(ctx, id); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func normalizeRefreshPath(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, `\`, "/")
+	for strings.Contains(s, "//") {
+		s = strings.ReplaceAll(s, "//", "/")
+	}
+	if len(s) > 1 {
+		s = strings.TrimRight(s, "/")
+	}
+	return s
+}
+
+func matchRefreshPathPrefix(target, root string) (int, bool) {
+	normRoot := normalizeRefreshPath(root)
+	if normRoot == "" {
+		return 0, false
+	}
+	if normRoot == "/" {
+		return 1, strings.HasPrefix(target, "/")
+	}
+	if target == normRoot {
+		return len(normRoot), true
+	}
+	if strings.HasPrefix(target, normRoot+"/") {
+		return len(normRoot), true
+	}
+	return 0, false
 }
 
 // Authenticate 使用 Emby / Jellyfin 的 Users/AuthenticateByName 校验账号密码（对齐 V2 辅助认证）。

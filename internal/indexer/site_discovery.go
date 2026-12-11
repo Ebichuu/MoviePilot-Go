@@ -93,13 +93,13 @@ func (c *HTTPClient) FetchSiteFaviconDirect(
 	return iconURL, base64.StdEncoding.EncodeToString(response.Body), nil
 }
 
-// DiscoverSiteRSS reads an advertised RSS or Atom feed from the site page.
-// It returns an empty URL when the page does not advertise a feed.
+// DiscoverSiteRSS reads an advertised RSS or Atom feed from the site page,
+// falling back to known site RSS discovery endpoints (StarSpace / HDChina-hdwing).
 func (c *HTTPClient) DiscoverSiteRSS(
 	ctx context.Context,
 	baseURL, cookie, userAgent string,
 ) (string, error) {
-	base, document, _, err := c.siteDiscoveryDocument(ctx, baseURL, cookie, userAgent)
+	base, document, headers, err := c.siteDiscoveryDocument(ctx, baseURL, cookie, userAgent)
 	if err != nil {
 		return "", err
 	}
@@ -121,7 +121,80 @@ func (c *HTTPClient) DiscoverSiteRSS(
 		feedURL = resolved
 		return false
 	})
-	return feedURL, nil
+	if feedURL != "" {
+		return feedURL, nil
+	}
+	return c.discoverSiteRSSRecipe(ctx, base, headers)
+}
+
+func (c *HTTPClient) discoverSiteRSSRecipe(ctx context.Context, base *url.URL, headers http.Header) (string, error) {
+	if c == nil || base == nil {
+		return "", nil
+	}
+	host := strings.TrimPrefix(strings.ToLower(base.Hostname()), "www.")
+	switch host {
+	case "star-space.net":
+		// 星空 RSS 生成页使用 GET p_rss/rss_create.php（V3 6d9e5f3dc）
+		endpoint, err := resolveSiteURL(base, "/p_rss/rss_create.php")
+		if err != nil {
+			return "", nil
+		}
+		resp, err := c.getResponseLimited(ctx, endpoint, headers, maxSiteDiscoveryHTMLBytes)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			return "", nil
+		}
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(string(resp.Body)))
+		if err != nil {
+			return "", nil
+		}
+		href := strings.TrimSpace(doc.Find(`a[href*="rss.php?key="]`).First().AttrOr("href", ""))
+		if href == "" {
+			return "", nil
+		}
+		resolved, err := resolveSiteURL(base, href)
+		if err != nil {
+			return "", nil
+		}
+		return resolved, nil
+	case "hdwing.org", "hdchina.org":
+		// 瓷器重开站后域名为 hdwing.org，RSS 生成接口为 getrss.php（V3 0851b373d）
+		endpoint, err := resolveSiteURL(base, "/getrss.php")
+		if err != nil {
+			return "", nil
+		}
+		form := url.Values{
+			"inclbookmarked": {"0"},
+			"items_per_page": {"50"},
+			"showrows":       {"50"},
+			"ismalldescr":    {"1"},
+			"isize":          {"1"},
+			"iuplder":        {"1"},
+			"trackerssl":     {"1"},
+			"linktype":       {"dl"},
+			"exp":            {"180"},
+		}
+		postHeaders := headers.Clone()
+		postHeaders.Set("Content-Type", "application/x-www-form-urlencoded")
+		body, err := c.do(ctx, http.MethodPost, endpoint, postHeaders, []byte(form.Encode()))
+		if err != nil {
+			return "", nil
+		}
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(string(body)))
+		if err != nil {
+			return "", nil
+		}
+		href := strings.TrimSpace(doc.Find("a.faqlink[href]").First().AttrOr("href", ""))
+		if href == "" {
+			return "", nil
+		}
+		resolved, err := resolveSiteURL(base, href)
+		if err != nil {
+			return "", nil
+		}
+		return resolved, nil
+	default:
+		return "", nil
+	}
 }
 
 // TestSiteLoginPage performs the bounded generic login-page probe used when a

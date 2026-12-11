@@ -43,11 +43,31 @@ func (h *RSSHandler) recognizeRSSResources(ctx context.Context, items []indexer.
 			}
 			continue
 		}
-		if found && strings.TrimSpace(match.Media.Title) != "" {
-			resource.RecognizedMediaTitle = match.Media.Title
+		if found {
+			applyRecognizedMedia(resource, match.Media)
 		}
 	}
 	return nil
+}
+
+func applyRecognizedMedia(resource *indexer.Resource, item metadata.Media) {
+	if resource == nil {
+		return
+	}
+	if title := strings.TrimSpace(item.Title); title != "" {
+		resource.RecognizedMediaTitle = title
+	}
+	if src := strings.TrimSpace(item.Source); src != "" {
+		resource.RecognizedMediaSource = src
+	}
+	if id := strings.TrimSpace(item.ID); id != "" {
+		resource.RecognizedMediaID = id
+	}
+	if tmdbID := strings.TrimSpace(item.TMDBID); tmdbID != "" {
+		resource.RecognizedTMDBID = tmdbID
+	} else if strings.EqualFold(strings.TrimSpace(item.Source), "tmdb") || strings.EqualFold(strings.TrimSpace(item.Source), "themoviedb") {
+		resource.RecognizedTMDBID = strings.TrimSpace(item.ID)
+	}
 }
 
 func (h *RSSHandler) refreshRSSCandidateMediaTitles(

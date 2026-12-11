@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
@@ -121,9 +122,11 @@ type schedulerRuntime struct {
 	activeSubscribeSearch func(context.Context) (int, error)
 	logger                *slog.Logger
 
-	startedAt    time.Time
-	nowFn        func() time.Time
-	holdDuration time.Duration
+	startedAt              time.Time
+	nowFn                  func() time.Time
+	holdDuration           time.Duration
+	baseCtx                context.Context
+	subscribeSearchRunning atomic.Bool
 
 	taskMu sync.RWMutex
 	tasks  map[string]*customTaskState
@@ -184,6 +187,7 @@ func (s *schedulerRuntime) Start(ctx context.Context) {
 	if s == nil || ctx == nil {
 		return
 	}
+	s.baseCtx = ctx
 	now := s.currentTime()
 	s.syncSiteDataRefreshInterval()
 	s.armPeriodicNextRun("random_wallpager", defaultWallpaperScheduleInterval, now)
@@ -746,7 +750,11 @@ func (s *schedulerRuntime) runSchedulerInner(ctx context.Context, jobID string) 
 	case "subscribe_search", "subscribe":
 		if s.isSubscribeSearchEnabled() && s.activeSubscribeSearch != nil {
 			s.markCustomTaskTriggered("subscribe_search", "正在准备搜索所有活动订阅...")
-			go s.executeSubscribeSearch(context.Background(), true)
+			runParent := s.baseCtx
+			if runParent == nil {
+				runParent = context.Background()
+			}
+			go s.executeSubscribeSearch(runParent, true)
 			if s.jobs != nil {
 				_ = s.jobs.EnqueueSubscriptionSearchSweep(ctx)
 			}
@@ -958,10 +966,18 @@ func (s *schedulerRuntime) executeSubscribeSearch(parentCtx context.Context, man
 	if s == nil || s.activeSubscribeSearch == nil {
 		return
 	}
-	runCtx, cancel := context.WithTimeout(parentCtx, 15*time.Minute)
-	defer cancel()
+	if !s.subscribeSearchRunning.CompareAndSwap(false, true) {
+		if s.logger != nil {
+			s.logger.Info("订阅搜索正在执行中，跳过重复触发")
+		}
+		return
+	}
+	defer s.subscribeSearchRunning.Store(false)
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
 	s.beginCustomTask("subscribe_search", 15, "正在检索所有活动订阅资源...")
-	count, err := s.activeSubscribeSearch(runCtx)
+	count, err := s.activeSubscribeSearch(parentCtx)
 	if err != nil {
 		if s.logger != nil {
 			s.logger.Warn("执行全量订阅搜索失败", "error", err)

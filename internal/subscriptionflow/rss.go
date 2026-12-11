@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/url"
 	"sort"
 	"strings"
@@ -103,6 +104,7 @@ type RSSHandler struct {
 	adapters        AdapterProvider
 	enqueuer        RSSPollEnqueuer
 	mediaRecognizer RSSMediaRecognizer
+	logger          *slog.Logger
 	pollInterval    atomic.Int64
 	now             func() time.Time
 }
@@ -152,6 +154,22 @@ func (h *RSSHandler) SetPollInterval(interval time.Duration) error {
 	return nil
 }
 
+// SetLogger attaches an optional structured logger for RSS match diagnostics.
+func (h *RSSHandler) SetLogger(logger *slog.Logger) {
+	if h == nil {
+		return
+	}
+	h.logger = logger
+}
+
+func (h *RSSHandler) logWarn(msg string, args ...any) {
+	if h != nil && h.logger != nil {
+		h.logger.Warn(msg, args...)
+		return
+	}
+	slog.Default().Warn(msg, args...)
+}
+
 // HandleRSSSweep owns the complete non-reentrant V2 refresh round. It keeps
 // the fixed-key River job active until every due poll has completed and the
 // full subscription snapshot has been matched.
@@ -185,7 +203,11 @@ func (h *RSSHandler) HandleRSSSweep(
 			return jobs.RSSSweepState{Initialized: true, SiteIDs: []int{}}, nil
 		}
 		sources := selectedRSSSources(allSources, selectedSiteIDs, len(selectedSiteIDs) == 0)
-		state = jobs.RSSSweepState{Initialized: true, SiteIDs: rssSourceIDs(sources)}
+		state = jobs.RSSSweepState{
+			Initialized:    true,
+			SiteIDs:        rssSourceIDs(sources),
+			DefaultSiteIDs: dedupPositiveRSSSiteIDs(defaultSiteIDs),
+		}
 	} else if !validRSSSweepState(state) {
 		return state, ErrRSSStorage
 	}
@@ -234,7 +256,7 @@ func (h *RSSHandler) HandleRSSSweep(
 	if !ready {
 		return state, jobs.ErrRSSSweepPending
 	}
-	if err := h.matchRSSSubscriptions(ctx, cutoff.UTC(), sources); err != nil {
+	if err := h.matchRSSSubscriptions(ctx, cutoff.UTC(), sources, state.DefaultSiteIDs); err != nil {
 		return state, err
 	}
 	return state, h.trimRSSCaches(ctx, sources)
@@ -351,7 +373,14 @@ func (h *RSSHandler) matchRSSSubscriptions(
 	ctx context.Context,
 	cutoff time.Time,
 	sources map[int]rssSource,
+	defaultSiteIDsInput ...[]int,
 ) error {
+	var defaultSiteIDs []int
+	if len(defaultSiteIDsInput) > 0 {
+		defaultSiteIDs = defaultSiteIDsInput[0]
+	} else if _, err := h.store.GetSetting(ctx, rssSitesSetting, &defaultSiteIDs); err != nil {
+		return stableContextError(ctx, err, ErrRSSStorage)
+	}
 	recognitionAttempted := make(map[int64]struct{})
 	var afterUpdatedAt time.Time
 	var afterID int64
@@ -378,7 +407,7 @@ func (h *RSSHandler) matchRSSSubscriptions(
 			return err
 		}
 		for _, target := range targets {
-			if _, err := h.matchRSSTarget(ctx, sources, pageResources, target); err != nil {
+			if _, err := h.matchRSSTarget(ctx, sources, pageResources, target, defaultSiteIDs); err != nil {
 				return err
 			}
 			afterUpdatedAt = target.UpdatedAt.UTC()
@@ -445,14 +474,24 @@ func (h *RSSHandler) retryRSSMediaRecognition(
 		return ctx.Err()
 	}
 	canonicalTitle := ""
+	recognizedSource := ""
+	recognizedID := ""
+	recognizedTMDB := ""
 	if recognizeErr == nil && found {
-		canonicalTitle = strings.TrimSpace(match.Media.Title)
+		applyRecognizedMedia(resource, match.Media)
+		canonicalTitle = strings.TrimSpace(resource.RecognizedMediaTitle)
+		recognizedSource = strings.TrimSpace(resource.RecognizedMediaSource)
+		recognizedID = strings.TrimSpace(resource.RecognizedMediaID)
+		recognizedTMDB = strings.TrimSpace(resource.RecognizedTMDBID)
 	}
-	if err := h.store.UpdateRSSItemMediaRecognition(ctx, item.ID, canonicalTitle); err != nil {
+	if identityUpdater, ok := h.store.(interface {
+		UpdateRSSItemMediaIdentity(ctx context.Context, id int64, title, source, mediaID, tmdbID string) error
+	}); ok {
+		if err := identityUpdater.UpdateRSSItemMediaIdentity(ctx, item.ID, canonicalTitle, recognizedSource, recognizedID, recognizedTMDB); err != nil {
+			return stableContextError(ctx, err, ErrRSSStorage)
+		}
+	} else if err := h.store.UpdateRSSItemMediaRecognition(ctx, item.ID, canonicalTitle); err != nil {
 		return stableContextError(ctx, err, ErrRSSStorage)
-	}
-	if canonicalTitle != "" {
-		resource.RecognizedMediaTitle = canonicalTitle
 	}
 	return nil
 }
@@ -462,45 +501,55 @@ func (h *RSSHandler) matchRSSTarget(
 	sources map[int]rssSource,
 	resourcesBySite map[int][]indexer.Resource,
 	target database.Subscription,
+	defaultSiteIDsInput ...[]int,
 ) (bool, error) {
 	query, matchable, err := h.prepareRSSTarget(ctx, &target)
 	if err != nil || !matchable {
 		return false, err
 	}
+	var defaultSiteIDs []int
+	if len(defaultSiteIDsInput) > 0 {
+		defaultSiteIDs = defaultSiteIDsInput[0]
+	} else if _, err := h.store.GetSetting(ctx, rssSitesSetting, &defaultSiteIDs); err != nil {
+		return false, stableContextError(ctx, err, ErrRSSStorage)
+	}
+	effectiveSites, fellBack := effectiveRSSSiteIDs(query.SiteIDs, defaultSiteIDs)
+	if fellBack {
+		h.logWarn(
+			"订阅选择的站点均不在全局订阅站点中，已改用全局订阅站点",
+			"subscription_id", target.ID,
+			"subscription_name", target.Name,
+			"configured_sites", query.SiteIDs,
+			"default_sites", defaultSiteIDs,
+		)
+	}
+	query.SiteIDs = effectiveSites
 	query, err = h.subscription.withV2DefaultCandidateFilters(ctx, target.Config, query)
 	if err != nil {
 		return false, stableContextError(ctx, err, ErrRSSStorage)
 	}
 	perSiteCap := min(database.RSSCacheItemsPerSite(), subscription.MaxCandidateLimit)
 	query.Limit = perSiteCap
-	candidates := make([]subscription.Candidate, 0, perSiteCap)
-	for _, source := range orderedRSSSources(sources) {
-		if !rssQueryAllowsSite(query, source.siteID) {
-			continue
+	candidates, matchErr := matchRSSSiteResources(sources, resourcesBySite, query, perSiteCap)
+	if matchErr != nil {
+		if errors.Is(matchErr, subscription.ErrInvalidCandidateQuery) {
+			return false, nil
 		}
-		cachedResources := resourcesBySite[source.siteID]
-		resources := make([]indexer.Resource, 0, len(candidates)+len(cachedResources))
-		for _, candidate := range candidates {
-			resources = append(resources, candidate.Resource)
-		}
-		resources = append(resources, cachedResources...)
-		candidates, err = subscription.MatchV2DownloadCandidates(query, resources)
-		if err != nil {
-			if errors.Is(err, subscription.ErrInvalidCandidateQuery) {
-				return false, nil
-			}
-			return false, ErrRSSMatch
-		}
-		if query.MediaType == media.TypeTV {
-			// V2 RSS matching rejects multi-season TV resources before selection.
-			matched := candidates[:0]
-			for _, candidate := range candidates {
-				if len(candidate.Parsed.SeasonList()) > 1 {
-					continue
+		return false, ErrRSSMatch
+	}
+	// 对齐 V2 app/chain/subscribe.py:1914-1962：当按编号和订阅原标题首轮未命中时，
+	// 复用 enrichQueryWithMediaAliases 懒加载影片完整中英文原名/别名按标题兜底匹配。
+	if len(candidates) == 0 && h.subscription != nil && h.subscription.mediaDetails != nil &&
+		!query.TVMissingContainerEmpty && query.TVRecoveredTarget == nil &&
+		rssSourcesHaveResources(sources, resourcesBySite, query) {
+		if _, enriched := h.subscription.enrichQueryWithMediaAliases(ctx, target, &query, query.Title); enriched {
+			candidates, matchErr = matchRSSSiteResources(sources, resourcesBySite, query, perSiteCap)
+			if matchErr != nil {
+				if errors.Is(matchErr, subscription.ErrInvalidCandidateQuery) {
+					return false, nil
 				}
-				matched = append(matched, candidate)
+				return false, ErrRSSMatch
 			}
-			candidates = matched
 		}
 	}
 	candidates, err = h.subscription.filterV2SubscriptionCandidates(ctx, target, candidates)
@@ -851,17 +900,7 @@ func v2RSSRefreshSiteIDs(
 	defaults := normalizedRSSSiteIDs(defaultSiteIDs)
 	selected := make(map[int]struct{})
 	for _, configured := range snapshot.SiteSelections {
-		userSiteIDs := normalizedRSSSiteIDs(configured)
-		effective := userSiteIDs
-		switch {
-		case len(userSiteIDs) == 0:
-			effective = defaults
-		case len(defaults) == 0:
-		case rssSiteIDIntersection(userSiteIDs, defaults, selected):
-			continue
-		default:
-			effective = defaults
-		}
+		effective, _ := effectiveRSSSiteIDs(configured, defaults)
 		for _, siteID := range effective {
 			selected[siteID] = struct{}{}
 		}
@@ -974,18 +1013,77 @@ func filterRSSItemsByHistoricalSignatures(cached map[string]struct{}, items []in
 	return filtered
 }
 
-// rssResourceSnapshot keeps the V2 context title inside the existing bounded
-// resource JSON without exposing it through the public indexer model/API.
+// rssResourceSnapshot keeps the V2 context title and recognized media identity
+// inside the existing bounded resource JSON without exposing it through the public indexer API.
 type rssResourceSnapshot struct {
 	indexer.Resource
-	V2MediaTitle string `json:"_v2_media_title,omitempty"`
+	V2MediaTitle  string `json:"_v2_media_title,omitempty"`
+	V2MediaSource string `json:"_v2_media_source,omitempty"`
+	V2MediaID     string `json:"_v2_media_id,omitempty"`
+	V2TMDBID      string `json:"_v2_tmdb_id,omitempty"`
 }
 
 func marshalRSSResource(resource indexer.Resource) ([]byte, error) {
 	return json.Marshal(rssResourceSnapshot{
-		Resource:     resource,
-		V2MediaTitle: resource.RecognizedMediaTitle,
+		Resource:      resource,
+		V2MediaTitle:  resource.RecognizedMediaTitle,
+		V2MediaSource: resource.RecognizedMediaSource,
+		V2MediaID:     resource.RecognizedMediaID,
+		V2TMDBID:      resource.RecognizedTMDBID,
 	})
+}
+
+func matchRSSSiteResources(
+	sources map[int]rssSource,
+	resourcesBySite map[int][]indexer.Resource,
+	query subscription.Query,
+	perSiteCap int,
+) ([]subscription.Candidate, error) {
+	candidates := make([]subscription.Candidate, 0, perSiteCap)
+	for _, source := range orderedRSSSources(sources) {
+		if !rssQueryAllowsSite(query, source.siteID) {
+			continue
+		}
+		cachedResources := resourcesBySite[source.siteID]
+		resources := make([]indexer.Resource, 0, len(candidates)+len(cachedResources))
+		for _, candidate := range candidates {
+			resources = append(resources, candidate.Resource)
+		}
+		resources = append(resources, cachedResources...)
+		matchedCandidates, err := subscription.MatchV2DownloadCandidates(query, resources)
+		if err != nil {
+			return nil, err
+		}
+		candidates = matchedCandidates
+		if query.MediaType == media.TypeTV {
+			// V2 RSS matching rejects multi-season TV resources before selection.
+			matched := candidates[:0]
+			for _, candidate := range candidates {
+				if len(candidate.Parsed.SeasonList()) > 1 {
+					continue
+				}
+				matched = append(matched, candidate)
+			}
+			candidates = matched
+		}
+	}
+	return candidates, nil
+}
+
+func rssSourcesHaveResources(
+	sources map[int]rssSource,
+	resourcesBySite map[int][]indexer.Resource,
+	query subscription.Query,
+) bool {
+	for _, source := range sources {
+		if !rssQueryAllowsSite(query, source.siteID) {
+			continue
+		}
+		if len(resourcesBySite[source.siteID]) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func restoreRSSResource(item database.RSSItem) (indexer.Resource, bool) {
@@ -995,9 +1093,9 @@ func restoreRSSResource(item database.RSSItem) (indexer.Resource, bool) {
 	}
 	resource := snapshot.Resource
 	resource.RecognizedMediaTitle = snapshot.V2MediaTitle
-	if strings.TrimSpace(item.RecognizedMediaTitle) != "" {
-		resource.RecognizedMediaTitle = strings.TrimSpace(item.RecognizedMediaTitle)
-	}
+	resource.RecognizedMediaSource = strings.TrimSpace(snapshot.V2MediaSource)
+	resource.RecognizedMediaID = strings.TrimSpace(snapshot.V2MediaID)
+	resource.RecognizedTMDBID = strings.TrimSpace(snapshot.V2TMDBID)
 	if strings.TrimSpace(item.RecognizedMediaTitle) != "" {
 		resource.RecognizedMediaTitle = strings.TrimSpace(item.RecognizedMediaTitle)
 	}

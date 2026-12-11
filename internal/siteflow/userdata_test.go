@@ -176,6 +176,58 @@ func userDataRatioLevel(ratio float64, level string) indexer.SiteUserData {
 	return indexer.SiteUserData{Ratio: ratio, UserLevel: &level}
 }
 
+func TestServiceAfterSiteUserDataRefreshSkipsColaRawRatioWarning(t *testing.T) {
+	t.Parallel()
+
+	level := "User"
+	tests := []struct {
+		name        string
+		siteURL     string
+		domain      string
+		wantWarning bool
+	}{
+		{name: "cola www url suppresses ratio warning", siteURL: "https://www.colapt.com/", domain: "colapt.com", wantWarning: false},
+		{name: "cola bare domain suppresses ratio warning", siteURL: "https://www.colapt.com/", domain: "", wantWarning: false},
+		{name: "similar invalid domain still warns", siteURL: "https://colapt.com.invalid/", domain: "colapt.com.invalid", wantWarning: true},
+		{name: "m-team still warns", siteURL: "https://kp.m-team.cc/", domain: "m-team.cc", wantWarning: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			history := &siteHistoryFake{seen: map[string]struct{}{}}
+			sender := &siteSenderFake{}
+			service := newSiteFlowTestService(t, history, sender, nil)
+			data := indexer.SiteUserData{
+				Domain:        tt.domain,
+				Ratio:         0.13,
+				UserLevel:     &level,
+				MessageUnread: 1,
+				MessageUnreadContents: [][]any{
+					{"新消息", "2026-10-19", "正文"},
+				},
+			}
+			if err := service.AfterSiteUserDataRefresh(t.Context(), 42, "Cola", tt.siteURL, data); err != nil {
+				t.Fatal(err)
+			}
+			hasWarning := false
+			hasUnread := false
+			for _, msg := range sender.messages {
+				if msg.Title == "【站点分享率低预警】" {
+					hasWarning = true
+				}
+				if msg.Title == "【站点 Cola 消息】" {
+					hasUnread = true
+				}
+			}
+			if !hasUnread {
+				t.Fatalf("expected unread site message to still be delivered, got %+v", sender.messages)
+			}
+			if hasWarning != tt.wantWarning {
+				t.Fatalf("ratio warning sent=%v, want %v (messages=%+v)", hasWarning, tt.wantWarning, sender.messages)
+			}
+		})
+	}
+}
+
 type siteHistoryFake struct {
 	plans      []notificationhistory.Plan
 	seen       map[string]struct{}

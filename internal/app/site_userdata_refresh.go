@@ -183,6 +183,10 @@ func isSiteCookieExpiredError(err error) bool {
 
 func databaseSiteUserData(data indexer.SiteUserData) database.SiteUserData {
 	bonus, upload, download, ratio := data.Bonus, float64(data.Upload), float64(data.Download), data.Ratio
+	var ratioPtr *float64
+	if !data.RatioNull {
+		ratioPtr = &ratio
+	}
 	seeding, leeching := float64(data.Seeding), float64(data.Leeching)
 	seedingSize, leechingSize := float64(data.SeedingSize), float64(data.LeechingSize)
 	messageUnread := data.MessageUnread
@@ -199,7 +203,7 @@ func databaseSiteUserData(data indexer.SiteUserData) database.SiteUserData {
 	}
 	return database.SiteUserData{
 		Domain: data.Domain, Username: data.Username, UserID: userID, UserLevel: data.UserLevel, JoinAt: data.JoinAt,
-		Bonus: &bonus, Upload: &upload, Download: &download, Ratio: &ratio,
+		Bonus: &bonus, Upload: &upload, Download: &download, Ratio: ratioPtr,
 		Seeding: &seeding, Leeching: &leeching, SeedingSize: &seedingSize, LeechingSize: &leechingSize,
 		SeedingInfo: seedingInfo, MessageUnread: &messageUnread, MessageUnreadContents: messageContents,
 		ErrMsg: data.ErrMsg, UpdatedDay: data.UpdatedDay, UpdatedTime: updatedTime,

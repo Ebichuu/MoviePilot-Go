@@ -132,9 +132,54 @@ func documentedParityConditions() []ParityCondition {
 			Case:       "plex:refresh_library_by_items_multi_folder",
 			Category:   ConditionCategoryUpstreamV2Bug,
 			CodeRef:    "coverage.go:130",
-			V2Behavior: "app/modules/plex/plex.py:475-478 places `return None` inside the `for path, lib_key in result_dict.items()` loop, so multi-folder batches only refresh the first folder and skip the rest.",
-			GoBehavior: "Deduplicates (sectionKey, parentDir) and refreshes every matched folder in internal/mediaserver/plex/client.go RefreshPaths (falling back to /library/sections/all/refresh if any path is unmatched).",
-			Reason:     "Confirmed upstream MoviePilot v2.15.6 premature-return bug in Plex targeted directory refresh loop.",
+			V2Behavior: "In v2.15.6, core code never invokes refresh_library_by_items directly (post-transfer refresh is driven by the MediaServerRefresh plugin). When invoked, app/modules/plex/plex.py:475-478, app/modules/emby/emby.py:620+, and app/modules/zspace/zspace.py:714+ all place `return` inside the refresh loop, so multi-folder/multi-library batches only refresh the first target and skip the rest.",
+			GoBehavior: "Integrates post-transfer refresh into core runtime: Plex RefreshPaths deduplicates and refreshes every matched (sectionKey, parentDir); Emby/Jellyfin, Trimemedia, Ugreen, and Zspace RefreshPaths deduplicate and refresh every matched library without premature return (falling back to full-library refresh if any path is unmatched; Neo 0b75f40f).",
+			Reason:     "Confirmed upstream MoviePilot v2.15.6 premature-return bug in plugin-invoked Plex/Emby/Zspace refresh loops; Go fixes the loop and integrates per-library/per-folder refresh natively.",
+		},
+		{
+			Domain:     "bg_subscribe_refresh_rss",
+			Case:       "subscribe:rss_disjoint_site_fallback",
+			Category:   ConditionCategoryUpstreamV2Bug,
+			CodeRef:    "coverage.go:140",
+			V2Behavior: "app/chain/subscribe.py:1676-1694 get_sub_sites falls back to global RssSites when subscription sites are disjoint, but match() line 1826-1828 filters domains by raw subscribe.sites while line 1879 filters site IDs by get_sub_sites, creating mutually exclusive filters that never match.",
+			GoBehavior: "internal/subscriptionflow/rss_sources.go effectiveRSSSiteIDs computes the effective site set once and applies it uniformly to both RSS fetching and candidate matching, logging a warning on fallback (Neo 71832d42).",
+			Reason:     "Confirmed upstream MoviePilot v2.15.6 mutually exclusive site filter bug when subscription sites and global RssSites have no intersection.",
+		},
+		{
+			Domain:     "transfer",
+			Case:       "meta:season_dir_with_year",
+			Category:   ConditionCategoryUpstreamV2Bug,
+			CodeRef:    "coverage.go:150",
+			V2Behavior: "v2.15.6 SEASON_FULL_RE rejects year suffixes on season directories (e.g. 'Season 5 (2026)', 'S05 (2026)'), misclassifying season folders as TV show root directories.",
+			GoBehavior: "internal/media/parser.go & parse_path.go recognize 'Season N (YYYY)' / 'SNN (YYYY)' as pure season directories with empty title/year and inherit show name/year from parent folder (V3 e70211088).",
+			Reason:     "Confirmed upstream MoviePilot v2.15.6 recognition bug on season directories with year suffix.",
+		},
+		{
+			Domain:     "search",
+			Case:       "meta:subtitle_fin_range_and_jp_period",
+			Category:   ConditionCategoryUpstreamV2Bug,
+			CodeRef:    "coverage.go:160",
+			V2Behavior: "v2.15.6 treats Japanese anime '第N期' in subtitles as a single episode even when a Fin/bracket episode range ([01-12Fin]/[01-12]) is present or when it denotes a season alongside Japanese kana / parallel season alias.",
+			GoBehavior: "internal/media/parser.go prioritizes Fin and bracket episode ranges over '第N期', treats Japanese anime '第N期'/'第弐期' as season rather than single episode, and keeps Chinese variety show '第N期' as episode (V3 cb9c7646b, Neo 48e7762c).",
+			Reason:     "Confirmed upstream MoviePilot v2.15.6 subtitle period vs Fin/bracket episode range misrecognition bug.",
+		},
+		{
+			Domain:     "search",
+			Case:       "meta:subtitle_negated_season_episode",
+			Category:   ConditionCategoryUpstreamV2Bug,
+			CodeRef:    "coverage.go:170",
+			V2Behavior: "v2.15.6 subtitle season/episode regex matches negated clauses like '不包含 第二季', '不含第2季', '不含第13集' as resource season/episode.",
+			GoBehavior: "internal/media/parser.go ignores subtitle season/episode matches preceded by '不包含'/'不包括'/'不含' while keeping affirmed season/episode markers (V3 4df028d49).",
+			Reason:     "Confirmed upstream MoviePilot v2.15.6 negated subtitle season/episode bug.",
+		},
+		{
+			Domain:     "search",
+			Case:       "meta:hash_number_episode",
+			Category:   ConditionCategoryUpstreamV2Bug,
+			CodeRef:    "coverage.go:180",
+			V2Behavior: "v2.15.6 does not recognize standalone '#10' / '#09' episode notation in titles.",
+			GoBehavior: "internal/media/parser.go normalizes standalone '#N' markers to 'EN' while ignoring embedded tokens like 'C#10' or '#10a'.",
+			Reason:     "Confirmed upstream MoviePilot v2.15.6 missing standalone '#N' episode recognition.",
 		},
 
 		// ---- CLOSED_SOURCE_V2_STUB ----
@@ -184,7 +229,7 @@ func documentedParityConditions() []ParityCondition {
 			Reason:     "Closed-source SitesHelper is absent from OSS V2; stubbing site metadata enables live two-sided HTML parsing and notification parity checks.",
 		},
 
-		// ---- INTENTIONAL_COMPAT_DIFF (AI-exclusion scope boundary only) ----
+		// ---- INTENTIONAL_COMPAT_DIFF (AI-exclusion scope boundary & v0.0.2 security hardening) ----
 		{
 			Domain:     "api",
 			Case:       "workflow:event_types",
@@ -211,6 +256,24 @@ func documentedParityConditions() []ParityCondition {
 			V2Behavior: "GET /api/v1/search/recommend is an AI-agent recommendation endpoint (disabled when AI_AGENT_ENABLE=false).",
 			GoBehavior: "Returns HTTP 200 Response{success:false} because AI recommendation is excluded by design.",
 			Reason:     "AI/LLM/Agent capabilities are outside Go's design scope; comparator verifies honest disabled envelope.",
+		},
+		{
+			Domain:     "api_users_mfa",
+			Case:       "login:brute_force_throttle",
+			Category:   ConditionCategoryIntentionalCompat,
+			CodeRef:    "diff_api_users.go:200",
+			V2Behavior: "v2.15.6 has no login failure rate limiting and accepts unlimited consecutive wrong password attempts without HTTP 429 lockout.",
+			GoBehavior: "Enforces in-memory LoginThrottle keyed by (direct remote IP, normalized username): 5 consecutive failures trigger a 30s lockout doubling up to 15m with HTTP 429 and Retry-After; MFA challenges after valid password do not count, and login success clears the record (V3 2165475dd).",
+			Reason:     "Intentional v0.0.2 security hardening against password brute-force attacks.",
+		},
+		{
+			Domain:     "api_auth",
+			Case:       "security:tightened_permissions_and_redaction",
+			Category:   ConditionCategoryIntentionalCompat,
+			CodeRef:    "coverage.go:270",
+			V2Behavior: "v2.15.6 allows any authenticated user to invoke /media/scrape/{storage}, DELETE /history/download, DELETE /transfer/queue, DELETE /message/notification, DELETE /subscribe/share/{id}, /subscribe/follow, read raw Storages config on /system/setting/public/Storages, read site secrets on /site/rss and /site/domain/{url}, and pass unvalidated paths/separators in storage endpoints.",
+			GoBehavior: "Requires manage permission on scrape/download-history-delete/transfer-queue-delete/subscribe-share-delete/subscribe-follow and superuser on notification-clear; confines non-superuser manage storage access to configured Directories and blocks path separators in mkdir/rename; strips Storages config and site cookie/apikey/token/rss for non-superusers (V3 914abf627, 873c4c708, 75d8b2e44, 3bdf09dc6).",
+			Reason:     "Intentional v0.0.2 security hardening closing confirmed v2.15.6 privilege-escalation and credential-exposure gaps.",
 		},
 
 		// ---- HARNESS_NORMALIZATION ----

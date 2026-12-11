@@ -36,8 +36,13 @@ func NewHDDolbyAdapter(client *HTTPClient, id int, name, baseURL string, config 
 	}
 	apiURL := configString(config, "api_url")
 	if apiURL == "" {
-		host := strings.TrimPrefix(site.Hostname(), "www.")
-		apiURL = site.Scheme + "://api." + host
+		host := strings.TrimPrefix(strings.ToLower(site.Hostname()), "www.")
+		if host == "uhddolby.com" {
+			// 新域名 www.uhddolby.com 未配置 api 子域名，直接使用主站地址（Neo dd7ff451）
+			apiURL = site.Scheme + "://www.uhddolby.com"
+		} else {
+			apiURL = site.Scheme + "://api." + host
+		}
 	}
 	api, err := validateBaseURL(apiURL, client.allowPrivate)
 	if err != nil {
@@ -75,12 +80,24 @@ func (a *HDDolbyAdapter) SignInWithCode(ctx context.Context, username, password,
 	return signInNexusPHPForm(ctx, a.client, a.site, a.headers, "/takelogin.php", username, password, code)
 }
 
+func hddolbyAPIEndpoint(apiBase *url.URL, subPath string) (string, error) {
+	if apiBase == nil {
+		return "", errors.New("HDDolby API 地址未初始化")
+	}
+	subPath = strings.TrimLeft(strings.TrimSpace(subPath), "/")
+	basePath := strings.TrimRight(apiBase.Path, "/")
+	if basePath == "" {
+		return resolveSiteURL(apiBase, "/api/v1/"+subPath)
+	}
+	return resolveSiteURL(apiBase, basePath+"/"+subPath)
+}
+
 func (a *HDDolbyAdapter) Search(ctx context.Context, query Query) ([]Resource, error) {
 	if query.Page < 0 {
 		query.Page = 0
 	}
 	limit := min(max(query.Limit, 1), hddolbyPageSize)
-	endpoint, err := resolveSiteURL(a.api, "/api/v1/torrent/search")
+	endpoint, err := hddolbyAPIEndpoint(a.api, "torrent/search")
 	if err != nil {
 		return nil, err
 	}

@@ -432,6 +432,35 @@ func siteView(site database.Site) map[string]any {
 	}
 }
 
+// sanitizedSiteView 对齐 V3 3bdf09dc6：非超级管理员通过 /site/rss 或 /site/domain 读取站点时，
+// 剔除 cookie/apikey/token/rss 等认证凭据字段，保留站点选择和前端展示所需的非敏感字段。
+func sanitizedSiteView(site database.Site) map[string]any {
+	view := siteView(site)
+	delete(view, "cookie")
+	delete(view, "apikey")
+	delete(view, "token")
+	delete(view, "rss")
+	if cfg, ok := view["config"].(map[string]any); ok {
+		cleaned := make(map[string]any, len(cfg))
+		for k, v := range cfg {
+			switch strings.ToLower(strings.TrimSpace(k)) {
+			case "rss", "cookie", "apikey", "api_key", "token", "passkey", "password", "authkey":
+				continue
+			}
+			cleaned[k] = v
+		}
+		view["config"] = cleaned
+	}
+	return view
+}
+
+func (d Dependencies) readableSiteView(r *http.Request, site database.Site) map[string]any {
+	if d.isRequestSuperuser(r) {
+		return siteView(site)
+	}
+	return sanitizedSiteView(site)
+}
+
 func applySiteConfigFields(config map[string]any, input siteRequest) {
 	if input.Pri.Set {
 		config["pri"] = input.Pri.Value

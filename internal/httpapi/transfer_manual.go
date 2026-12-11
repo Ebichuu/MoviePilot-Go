@@ -115,6 +115,24 @@ func (d Dependencies) manualTransfer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
+		// 本地普通目录作为 source_path 传入时，对齐 V2 语义复用目录展开整理流程，不再报「目标不是普通文件」。
+		if strings.EqualFold(storageName, "local") {
+			candidateSource := d.resolveLocalStoragePath(source)
+			if info, statErr := os.Stat(candidateSource); statErr == nil && info.IsDir() && !organization.IsBluRayDir(candidateSource) {
+				dirReq := v2Req
+				dirReq.FileItem = &v2ManualFileItem{
+					Storage: dtFlexString(storageName),
+					Path:    dtFlexString(source),
+					Type:    dtFlexString("dir"),
+				}
+				dirReq.TargetStorage = dtFlexString(targetStorage)
+				dirReq.TargetPath = dtFlexString(target)
+				dirReq.TransferType = dtFlexString(modeStr)
+				dirReq.OverwriteMode = dtFlexString(overwriteMode)
+				d.handleV2ManualTransfer(w, r, dirReq)
+				return
+			}
+		}
 		// 本地存储且源文件/蓝光原盘目录在本地磁盘存在时，统一走共享整理管线（含 BDMV、字幕音轨随迁、洗版删旧）。
 		useLocalOrganizer := false
 		resolvedSource := source

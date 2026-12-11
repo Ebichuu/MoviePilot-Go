@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha1"
@@ -197,6 +198,28 @@ type doubanCelebrity struct {
 	Character string         `json:"character"`
 	Roles     []string       `json:"roles"`
 	Avatar    doubanAvatar   `json:"avatar"`
+}
+
+// UnmarshalJSON 兼容豆瓣详情接口的对象数组（{"id":...,"name":...}）与合集/推荐接口的
+// 纯字符串数组（["导演名"]），避免探索页与 /system/doctor 反序列化失败。
+func (c *doubanCelebrity) UnmarshalJSON(value []byte) error {
+	trimmed := bytes.TrimSpace(value)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*c = doubanCelebrity{}
+		return nil
+	}
+	var rawName string
+	if err := json.Unmarshal(trimmed, &rawName); err == nil {
+		*c = doubanCelebrity{Name: strings.TrimSpace(rawName)}
+		return nil
+	}
+	type alias doubanCelebrity
+	var obj alias
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return err
+	}
+	*c = doubanCelebrity(obj)
+	return nil
 }
 
 type doubanSubject struct {

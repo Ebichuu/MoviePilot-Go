@@ -25,11 +25,11 @@
 - **其他第三方通知渠道**（仅保留 Telegram 与 WebPush，不包含微信 / Slack / Bark / SynologyChat / VoceChat 等）
 - **国产 NAS 专属影视墙**（飞牛 / 绿联 / 极空间）
 
-完整的双边对比测试进度、14 项带条件放行清单以及与原版 `v2.15.6` 的运行时逐项对比表，见 [docs/parity.md](docs/parity.md)。
+完整的双边对比测试进度、21 项带条件放行清单以及与原版 `v2.15.6` 的运行时逐项对比表，见 [docs/parity.md](docs/parity.md)。
 
 ## 快速开始
 
-- **容器镜像**：`ghcr.io/ebichuu/moviepilot-go:v0.0.1`（或 `ghcr.io/ebichuu/moviepilot-go:latest`，支持 `linux/amd64` 与 `linux/arm64`）
+- **容器镜像**：`ghcr.io/ebichuu/moviepilot-go:v0.0.2`（或 `ghcr.io/ebichuu/moviepilot-go:latest`，支持 `linux/amd64` 与 `linux/arm64`）
 - **前置依赖**：需要 **PostgreSQL** 作为唯一数据库（不使用 SQLite）；**Redis** 为可选缓存，不配置也可正常启动。
 
 ### 方式一：直接使用本仓库的 `compose.yaml`（推荐）
@@ -60,7 +60,7 @@ services:
     restart: unless-stopped
 
   moviepilot-go:
-    image: ghcr.io/ebichuu/moviepilot-go:v0.0.1
+    image: ghcr.io/ebichuu/moviepilot-go:v0.0.2
     depends_on:
       postgres:
         condition: service_healthy

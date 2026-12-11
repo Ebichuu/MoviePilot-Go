@@ -566,7 +566,7 @@ func (d Dependencies) siteByDomain(w http.ResponseWriter, r *http.Request) {
 	var suffixMatch map[string]any
 	var suffixLen int
 	for _, site := range sites {
-		view := siteView(site)
+		view := d.readableSiteView(r, site)
 		domain := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(view["domain"].(string))), ".")
 		if domain == "" {
 			continue
@@ -801,7 +801,7 @@ func (d Dependencies) rssSites(w http.ResponseWriter, r *http.Request) {
 	}
 	result := make([]map[string]any, 0, len(sites))
 	for _, site := range sites {
-		result = append(result, siteView(site))
+		result = append(result, d.readableSiteView(r, site))
 	}
 	writeJSON(w, http.StatusOK, result)
 }

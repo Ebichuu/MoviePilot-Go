@@ -313,19 +313,24 @@ func (d Dependencies) defaultDirectoryForSubtitle(ctx context.Context) (string, 
 	sort.SliceStable(dirs, func(i, j int) bool {
 		return dirs[i].Priority < dirs[j].Priority
 	})
+	// 对齐 V3 dc9eab695：先按配置优先级选择具备 download_path 的目录，避免仅有 library_path 的目录抢占。
 	for _, dir := range dirs {
-		p := strings.TrimSpace(dir.DownloadPath)
-		if p == "" {
-			p = strings.TrimSpace(dir.LibraryPath)
+		if p := strings.TrimSpace(dir.DownloadPath); p != "" {
+			st := strings.ToLower(strings.TrimSpace(dir.Storage))
+			if st == "" {
+				st = "local"
+			}
+			return st, p
 		}
-		if p == "" {
-			continue
+	}
+	for _, dir := range dirs {
+		if p := strings.TrimSpace(dir.LibraryPath); p != "" {
+			st := strings.ToLower(strings.TrimSpace(dir.Storage))
+			if st == "" {
+				st = "local"
+			}
+			return st, p
 		}
-		st := strings.ToLower(strings.TrimSpace(dir.Storage))
-		if st == "" {
-			st = "local"
-		}
-		return st, p
 	}
 	return "", ""
 }

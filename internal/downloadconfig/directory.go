@@ -52,6 +52,78 @@ func AllowedLocalSavePath(directories []Directory, requested string) (string, bo
 	return "", false
 }
 
+// SelectDownloadDir 按配置优先级升序（同优先级保留配置顺序）选择首个匹配媒体类型/分类
+// 且配置了 download_path 的下载目录（对齐 V3 dc9eab695：类型或分类精确度不得盖过配置优先级）。
+func SelectDownloadDir(directories []Directory, mediaType, mediaCategory string) (Directory, bool) {
+	if len(directories) == 0 {
+		return Directory{}, false
+	}
+	type indexedDir struct {
+		idx      int
+		priority int
+		dir      Directory
+	}
+	candidates := make([]indexedDir, 0, len(directories))
+	for i, dir := range directories {
+		if dir.DownloadPath == nil || strings.TrimSpace(*dir.DownloadPath) == "" {
+			continue
+		}
+		prio := 0
+		if dir.Priority != nil {
+			prio = *dir.Priority
+		}
+		candidates = append(candidates, indexedDir{idx: i, priority: prio, dir: dir})
+	}
+	for i := 1; i < len(candidates); i++ {
+		cur := candidates[i]
+		j := i - 1
+		for j >= 0 && (candidates[j].priority > cur.priority ||
+			(candidates[j].priority == cur.priority && candidates[j].idx > cur.idx)) {
+			candidates[j+1] = candidates[j]
+			j--
+		}
+		candidates[j+1] = cur
+	}
+	wantType := normalizeDirectoryMediaType(mediaType)
+	wantCat := strings.TrimSpace(mediaCategory)
+	for _, item := range candidates {
+		if !directoryMatchesMedia(item.dir, wantType, wantCat) {
+			continue
+		}
+		return item.dir, true
+	}
+	return Directory{}, false
+}
+
+func directoryMatchesMedia(dir Directory, wantType, wantCategory string) bool {
+	if dir.MediaType != nil {
+		dirType := normalizeDirectoryMediaType(*dir.MediaType)
+		if dirType != "" && dirType != wantType {
+			return false
+		}
+	}
+	if dir.MediaCategory != nil {
+		dirCat := strings.TrimSpace(*dir.MediaCategory)
+		if dirCat != "" && !strings.EqualFold(dirCat, wantCategory) {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeDirectoryMediaType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "全部", "all":
+		return ""
+	case "movie", "movies", "电影":
+		return "movie"
+	case "tv", "series", "show", "电视剧":
+		return "tv"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
 func localPath(storageValue, pathValue *string) (string, bool) {
 	storage := ""
 	if storageValue != nil {

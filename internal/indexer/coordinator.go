@@ -45,7 +45,10 @@ type Resource struct {
 	// RecognizedMediaTitle is the compact V2 RSS context fact used only by the
 	// subscription matcher. It is intentionally excluded from public resource
 	// JSON; RSS persistence adds it under its private cache key.
-	RecognizedMediaTitle string `json:"-"`
+	RecognizedMediaTitle  string `json:"-"`
+	RecognizedMediaSource string `json:"-"`
+	RecognizedMediaID     string `json:"-"`
+	RecognizedTMDBID      string `json:"-"`
 }
 
 // ResolvedDownload 是二阶段下载解析后的有界种子文件。

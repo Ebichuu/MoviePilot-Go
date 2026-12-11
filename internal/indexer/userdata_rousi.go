@@ -36,7 +36,7 @@ func (a *RousiAdapter) FetchSiteUserData(ctx context.Context) (SiteUserData, err
 	} else if document, ok := decodeRousiUserDataJSON(body); ok {
 		if !rousiUserDataCodeZero(document["code"]) {
 			message, exists := document["message"]
-			if !exists {
+			if !exists || valueString(message) == "" {
 				result.ErrMsg = userDataString("未知错误")
 			} else {
 				result.ErrMsg = userDataString(message)

@@ -400,6 +400,51 @@ func validateHeaders(headers map[string]string) error {
 	return nil
 }
 
+func isSafeHTTPSUpgrade(previous, next *url.URL) bool {
+	if previous == nil || next == nil {
+		return false
+	}
+	if !strings.EqualFold(previous.Scheme, "http") || !strings.EqualFold(next.Scheme, "https") {
+		return false
+	}
+	if previous.User != nil || next.User != nil {
+		return false
+	}
+	prevHost := strings.TrimSuffix(strings.ToLower(previous.Hostname()), ".")
+	nextHost := strings.TrimSuffix(strings.ToLower(next.Hostname()), ".")
+	if prevHost == "" || prevHost != nextHost {
+		return false
+	}
+	prevPort := previous.Port()
+	nextPort := next.Port()
+	return (prevPort == "" || prevPort == "80") && (nextPort == "" || nextPort == "443")
+}
+
+func isSameOriginSiteURL(previous, next *url.URL) bool {
+	if previous == nil || next == nil {
+		return false
+	}
+	if !strings.EqualFold(previous.Scheme, next.Scheme) {
+		return false
+	}
+	prevHost := strings.TrimSuffix(strings.ToLower(previous.Hostname()), ".")
+	nextHost := strings.TrimSuffix(strings.ToLower(next.Hostname()), ".")
+	if prevHost == "" || prevHost != nextHost {
+		return false
+	}
+	return effectiveURLPort(previous) == effectiveURLPort(next)
+}
+
+func effectiveURLPort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	return "80"
+}
+
 func sameHostRedirect(request *http.Request, via []*http.Request) error {
 	if len(via) >= 3 {
 		return errors.New("站点重定向次数超过限制")
@@ -407,11 +452,26 @@ func sameHostRedirect(request *http.Request, via []*http.Request) error {
 	if len(via) == 0 {
 		return nil
 	}
-	previous := via[len(via)-1].URL
-	if !strings.EqualFold(previous.Scheme, request.URL.Scheme) || !strings.EqualFold(previous.Host, request.URL.Host) {
-		return errors.New("站点重定向到不同主机被拒绝")
+	prevReq := via[len(via)-1]
+	previous := prevReq.URL
+	if isSameOriginSiteURL(previous, request.URL) {
+		return nil
 	}
-	return nil
+	// 对齐 V3 82e2ea52c：允许同主机默认端口从 HTTP 升级到 HTTPS，并保留原请求凭据与 Referer；
+	// 跨主机、跨子域、非默认端口升级及 HTTPS 降级均拒绝。
+	if isSafeHTTPSUpgrade(previous, request.URL) {
+		for _, headerName := range []string{"Cookie", "Authorization", "Referer"} {
+			if request.Header.Get(headerName) == "" {
+				if vals := prevReq.Header.Values(headerName); len(vals) > 0 {
+					for _, v := range vals {
+						request.Header.Add(headerName, v)
+					}
+				}
+			}
+		}
+		return nil
+	}
+	return errors.New("站点重定向到不同主机被拒绝")
 }
 
 func validateBaseURL(value string, allowPrivate bool) (*url.URL, error) {
@@ -472,7 +532,7 @@ func resolveSiteURL(base *url.URL, raw string) (string, error) {
 		return "", errors.New("站点链接协议不受支持")
 	}
 	resolved := base.ResolveReference(parsed)
-	if !strings.EqualFold(base.Host, resolved.Host) || !strings.EqualFold(base.Scheme, resolved.Scheme) {
+	if !isSameOriginSiteURL(base, resolved) && !isSafeHTTPSUpgrade(base, resolved) {
 		return "", errors.New("站点链接跳转到不同主机被拒绝")
 	}
 	return resolved.String(), nil

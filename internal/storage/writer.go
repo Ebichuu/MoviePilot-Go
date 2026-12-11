@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
@@ -583,6 +584,8 @@ func computeFileRangeSHA1(f *os.File, signCheck string) (string, error) {
 	return strings.ToUpper(hex.EncodeToString(h.Sum(nil))), nil
 }
 
+const u115MaxSTSTokenRetries = 5
+
 func (p *U115Provider) uploadToOSS(
 	ctx context.Context,
 	baseURL, accessToken string,
@@ -590,96 +593,105 @@ func (p *U115Provider) uploadToOSS(
 	totalSize int64,
 	initData u115UploadInitData,
 ) error {
-	var tokenResp struct {
-		State bool `json:"state"`
-		Code  int  `json:"code"`
-		Data  struct {
-			Endpoint        string `json:"endpoint"`
-			AccessKeyID     string `json:"AccessKeyId"`
-			AccessKeySecret string `json:"AccessKeySecret"`
-			SecurityToken   string `json:"SecurityToken"`
-		} `json:"data"`
-	}
-	if err := p.doForm(ctx, http.MethodGet, baseURL+"/open/upload/get_token", accessToken, nil, &tokenResp); err != nil {
-		return ErrOperationFailed
-	}
-	if (!tokenResp.State && tokenResp.Code != 0) ||
-		strings.TrimSpace(tokenResp.Data.Endpoint) == "" ||
-		strings.TrimSpace(tokenResp.Data.AccessKeyID) == "" ||
-		strings.TrimSpace(tokenResp.Data.AccessKeySecret) == "" {
-		return ErrOperationFailed
-	}
+	for attempt := 0; attempt <= u115MaxSTSTokenRetries; attempt++ {
+		var tokenResp struct {
+			State bool `json:"state"`
+			Code  int  `json:"code"`
+			Data  struct {
+				Endpoint        string `json:"endpoint"`
+				AccessKeyID     string `json:"AccessKeyId"`
+				AccessKeySecret string `json:"AccessKeySecret"`
+				SecurityToken   string `json:"SecurityToken"`
+			} `json:"data"`
+		}
+		if err := p.doForm(ctx, http.MethodGet, baseURL+"/open/upload/get_token", accessToken, nil, &tokenResp); err != nil {
+			return ErrOperationFailed
+		}
+		if (!tokenResp.State && tokenResp.Code != 0) ||
+			strings.TrimSpace(tokenResp.Data.Endpoint) == "" ||
+			strings.TrimSpace(tokenResp.Data.AccessKeyID) == "" ||
+			strings.TrimSpace(tokenResp.Data.AccessKeySecret) == "" {
+			return ErrOperationFailed
+		}
 
-	rawEndpoint := strings.TrimSpace(tokenResp.Data.Endpoint)
-	bucket := strings.TrimSpace(initData.Bucket)
-	object := strings.TrimLeft(strings.TrimSpace(initData.Object), "/")
-	var targetURL string
-	if strings.HasPrefix(strings.ToLower(rawEndpoint), "http://") {
-		targetURL = fmt.Sprintf("%s/%s", strings.TrimRight(rawEndpoint, "/"), object)
-	} else {
-		host := strings.TrimRight(strings.TrimPrefix(rawEndpoint, "https://"), "/")
-		targetURL = fmt.Sprintf("https://%s.%s/%s", bucket, host, object)
-	}
+		rawEndpoint := strings.TrimSpace(tokenResp.Data.Endpoint)
+		bucket := strings.TrimSpace(initData.Bucket)
+		object := strings.TrimLeft(strings.TrimSpace(initData.Object), "/")
+		var targetURL string
+		if strings.HasPrefix(strings.ToLower(rawEndpoint), "http://") {
+			targetURL = fmt.Sprintf("%s/%s", strings.TrimRight(rawEndpoint, "/"), object)
+		} else {
+			host := strings.TrimRight(strings.TrimPrefix(rawEndpoint, "https://"), "/")
+			targetURL = fmt.Sprintf("https://%s.%s/%s", bucket, host, object)
+		}
 
-	if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, targetURL, io.NewSectionReader(tmpFile, 0, totalSize))
+		if err != nil {
+			return ErrOperationFailed
+		}
+		req.ContentLength = totalSize
+		contentType := "application/octet-stream"
+		dateStr := time.Now().UTC().Format(http.TimeFormat)
+		req.Header.Set("Content-Type", contentType)
+		req.Header.Set("Date", dateStr)
+
+		ossHeaders := map[string]string{}
+		if st := strings.TrimSpace(tokenResp.Data.SecurityToken); st != "" {
+			req.Header.Set("x-oss-security-token", st)
+			ossHeaders["x-oss-security-token"] = st
+		}
+		if cb := strings.TrimSpace(initData.Callback.Callback); cb != "" {
+			encodedCB := base64.StdEncoding.EncodeToString([]byte(cb))
+			req.Header.Set("x-oss-callback", encodedCB)
+			ossHeaders["x-oss-callback"] = encodedCB
+		}
+		if cbVar := strings.TrimSpace(initData.Callback.CallbackVar); cbVar != "" {
+			encodedVar := base64.StdEncoding.EncodeToString([]byte(cbVar))
+			req.Header.Set("x-oss-callback-var", encodedVar)
+			ossHeaders["x-oss-callback-var"] = encodedVar
+		}
+
+		// 阿里云 OSS V1 HMAC-SHA1 签名。
+		keys := make([]string, 0, len(ossHeaders))
+		for k := range ossHeaders {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var canonHeaders strings.Builder
+		for _, k := range keys {
+			canonHeaders.WriteString(k)
+			canonHeaders.WriteByte(':')
+			canonHeaders.WriteString(ossHeaders[k])
+			canonHeaders.WriteByte('\n')
+		}
+		stringToSign := fmt.Sprintf("PUT\n\n%s\n%s\n%s/%s/%s",
+			contentType, dateStr, canonHeaders.String(), bucket, object)
+		mac := hmac.New(sha1.New, []byte(strings.TrimSpace(tokenResp.Data.AccessKeySecret)))
+		_, _ = mac.Write([]byte(stringToSign))
+		signature := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+		req.Header.Set("Authorization", fmt.Sprintf("OSS %s:%s", strings.TrimSpace(tokenResp.Data.AccessKeyID), signature))
+
+		resp, err := p.client.Do(req)
+		if err != nil {
+			return ErrOperationFailed
+		}
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return nil
+		}
+		if resp.StatusCode == http.StatusForbidden &&
+			strings.Contains(string(respBody), "SecurityTokenExpired") &&
+			attempt < u115MaxSTSTokenRetries {
+			slog.Default().Warn("115 网盘上传凭证过期（SecurityTokenExpired），刷新凭证后重试",
+				"attempt", attempt+1,
+				"object", object,
+			)
+			continue
+		}
 		return ErrOperationFailed
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, targetURL, tmpFile)
-	if err != nil {
-		return ErrOperationFailed
-	}
-	req.ContentLength = totalSize
-	contentType := "application/octet-stream"
-	dateStr := time.Now().UTC().Format(http.TimeFormat)
-	req.Header.Set("Content-Type", contentType)
-	req.Header.Set("Date", dateStr)
-
-	ossHeaders := map[string]string{}
-	if st := strings.TrimSpace(tokenResp.Data.SecurityToken); st != "" {
-		req.Header.Set("x-oss-security-token", st)
-		ossHeaders["x-oss-security-token"] = st
-	}
-	if cb := strings.TrimSpace(initData.Callback.Callback); cb != "" {
-		encodedCB := base64.StdEncoding.EncodeToString([]byte(cb))
-		req.Header.Set("x-oss-callback", encodedCB)
-		ossHeaders["x-oss-callback"] = encodedCB
-	}
-	if cbVar := strings.TrimSpace(initData.Callback.CallbackVar); cbVar != "" {
-		encodedVar := base64.StdEncoding.EncodeToString([]byte(cbVar))
-		req.Header.Set("x-oss-callback-var", encodedVar)
-		ossHeaders["x-oss-callback-var"] = encodedVar
-	}
-
-	// 阿里云 OSS V1 HMAC-SHA1 签名。
-	keys := make([]string, 0, len(ossHeaders))
-	for k := range ossHeaders {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var canonHeaders strings.Builder
-	for _, k := range keys {
-		canonHeaders.WriteString(k)
-		canonHeaders.WriteByte(':')
-		canonHeaders.WriteString(ossHeaders[k])
-		canonHeaders.WriteByte('\n')
-	}
-	stringToSign := fmt.Sprintf("PUT\n\n%s\n%s\n%s/%s/%s",
-		contentType, dateStr, canonHeaders.String(), bucket, object)
-	mac := hmac.New(sha1.New, []byte(strings.TrimSpace(tokenResp.Data.AccessKeySecret)))
-	_, _ = mac.Write([]byte(stringToSign))
-	signature := base64.StdEncoding.EncodeToString(mac.Sum(nil))
-	req.Header.Set("Authorization", fmt.Sprintf("OSS %s:%s", strings.TrimSpace(tokenResp.Data.AccessKeyID), signature))
-
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return ErrOperationFailed
-	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	_ = resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return ErrOperationFailed
-	}
-	return nil
+	return ErrOperationFailed
 }
 
 func spoolForUpload(reader io.Reader, preBytes int64) (*os.File, int64, string, error) {

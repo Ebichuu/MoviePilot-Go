@@ -233,7 +233,7 @@ func (a *HaidanAdapter) TestSite(ctx context.Context) error {
 }
 
 func (a *HDDolbyAdapter) TestSite(ctx context.Context) error {
-	endpoint, err := resolveSiteURL(a.api, "/api/v1/user/data")
+	endpoint, err := hddolbyAPIEndpoint(a.api, "user/data")
 	if err != nil {
 		return err
 	}

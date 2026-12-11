@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -145,6 +146,66 @@ func (s *Store) UpdateRSSItemMediaRecognition(ctx context.Context, itemID int64,
 				ELSE LEAST(media_recognize_fail_count+1, $3) END,
 			updated_at=now()
 		WHERE id=$1`, itemID, canonicalTitle, maxRSSMediaRecognizeFailures)
+	if err != nil {
+		return rssPersistenceError(ctx)
+	}
+	if result.RowsAffected() == 1 {
+		return nil
+	}
+	var exists bool
+	if err := s.db.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM site_rss_items WHERE id=$1)`, itemID).Scan(&exists); err != nil {
+		return rssPersistenceError(ctx)
+	}
+	if !exists {
+		return ErrRSSItemNotFound
+	}
+	return nil
+}
+
+// UpdateRSSItemMediaIdentity 在更新识别标题和失败计数的同时，把识别到的规范媒体编号
+// 写入 resource JSONB 的内部键（_v2_media_source/_v2_media_id/_v2_tmdb_id），
+// 供 RSS 追更按 V2 语义优先按 TMDB/豆瓣编号匹配。
+func (s *Store) UpdateRSSItemMediaIdentity(
+	ctx context.Context,
+	itemID int64,
+	canonicalTitle, mediaSource, mediaID, tmdbID string,
+) error {
+	if err := validateRSSStore(s, ctx); err != nil {
+		return err
+	}
+	canonicalTitle = strings.TrimSpace(canonicalTitle)
+	mediaSource = strings.TrimSpace(mediaSource)
+	mediaID = strings.TrimSpace(mediaID)
+	tmdbID = strings.TrimSpace(tmdbID)
+	if itemID < 1 || len(canonicalTitle) > maxRSSTitle {
+		return ErrInvalidRSSInput
+	}
+	patch := map[string]string{}
+	if canonicalTitle != "" {
+		patch["_v2_media_title"] = canonicalTitle
+	}
+	if mediaSource != "" {
+		patch["_v2_media_source"] = mediaSource
+	}
+	if mediaID != "" {
+		patch["_v2_media_id"] = mediaID
+	}
+	if tmdbID != "" {
+		patch["_v2_tmdb_id"] = tmdbID
+	}
+	patchJSON, err := json.Marshal(patch)
+	if err != nil {
+		return ErrInvalidRSSInput
+	}
+	recognized := canonicalTitle != "" || (mediaSource != "" && mediaID != "") || tmdbID != ""
+	result, err := s.db.Pool.Exec(ctx, `
+		UPDATE site_rss_items
+		SET recognized_media_title=CASE WHEN $2 <> '' THEN $2 ELSE recognized_media_title END,
+			resource=CASE WHEN $5::jsonb <> '{}'::jsonb THEN COALESCE(resource, '{}'::jsonb) || $5::jsonb ELSE resource END,
+			media_recognize_fail_count=CASE WHEN $4 THEN 0
+				ELSE LEAST(media_recognize_fail_count+1, $3) END,
+			updated_at=now()
+		WHERE id=$1`, itemID, canonicalTitle, maxRSSMediaRecognizeFailures, recognized, string(patchJSON))
 	if err != nil {
 		return rssPersistenceError(ctx)
 	}
