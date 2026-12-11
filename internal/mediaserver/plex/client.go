@@ -14,24 +14,22 @@ import (
 )
 
 const (
-	defaultTimeout      = 30 * time.Second
-	maxResponseBytes    = 16 << 20
-	maxSectionLimit     = 500
-	defaultSignInURL    = "https://plex.tv/users/sign_in.json"
-	defaultResourcesURL = "https://plex.tv/api/v2/resources?includeHttps=1"
+	defaultTimeout   = 30 * time.Second
+	maxResponseBytes = 16 << 20
+	maxSectionLimit  = 500
+	defaultSignInURL = "https://plex.tv/users/sign_in.json"
 )
 
 // Client 是线程安全的 Plex HTTP JSON API 客户端。
 type Client struct {
-	baseURL      *url.URL
-	playHost     *url.URL
-	signInURL    string
-	resourcesURL string
-	token        string
-	timeout      time.Duration
-	client       *http.Client
-	machineMu    sync.RWMutex
-	machineID    string
+	baseURL   *url.URL
+	playHost  *url.URL
+	signInURL string
+	token     string
+	timeout   time.Duration
+	client    *http.Client
+	machineMu sync.RWMutex
+	machineID string
 }
 
 // NewClient 校验配置并创建 Plex 客户端。
@@ -59,19 +57,14 @@ func NewClient(cfg Config) (*Client, error) {
 	if signInURL == "" {
 		signInURL = defaultSignInURL
 	}
-	resourcesURL := strings.TrimSpace(cfg.ResourcesURL)
-	if resourcesURL == "" {
-		resourcesURL = defaultResourcesURL
-	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	return &Client{
-		baseURL:      baseURL,
-		playHost:     playHost,
-		signInURL:    signInURL,
-		resourcesURL: resourcesURL,
-		token:        token,
-		timeout:      timeout,
-		client:       &http.Client{Transport: transport, Timeout: timeout},
+		baseURL:   baseURL,
+		playHost:  playHost,
+		signInURL: signInURL,
+		token:     token,
+		timeout:   timeout,
+		client:    &http.Client{Transport: transport, Timeout: timeout},
 	}, nil
 }
 

@@ -99,6 +99,24 @@ func TestClientRefreshPathsMatchesLibraryAndFallsBack(t *testing.T) {
 		}
 	})
 
+	t.Run("multiple files in two different folders trigger two targeted refreshes", func(t *testing.T) {
+		reset()
+		paths := []string{
+			"/media/tv/Show/Season 01/Show - S01E01.mkv",
+			"/media/tv/Show/Season 02/Show - S02E01.mkv",
+		}
+		if err := client.RefreshPaths(context.Background(), paths); err != nil {
+			t.Fatalf("RefreshPaths: %v", err)
+		}
+		want := []string{
+			"/library/sections/2/refresh?path=/media/tv/Show/Season 01",
+			"/library/sections/2/refresh?path=/media/tv/Show/Season 02",
+		}
+		if got := calls(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("calls = %#v, want %#v", got, want)
+		}
+	})
+
 	t.Run("nested library picks longest matching section", func(t *testing.T) {
 		reset()
 		if err := client.RefreshPaths(context.Background(), []string{"/media/special/4k/Dune/Dune.mkv"}); err != nil {
@@ -148,10 +166,17 @@ func TestClientRefreshPathsMatchesLibraryAndFallsBack(t *testing.T) {
 	})
 }
 
-func TestClientAuthenticateOwnerSharedAndUnauthorized(t *testing.T) {
+func TestClientAuthenticateDirectTokenOnlyNoResourcesLookup(t *testing.T) {
 	t.Parallel()
 
+	var mu sync.Mutex
+	var plexTVPaths []string
+	var pmsPaths []string
+
 	plexTV := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		plexTVPaths = append(plexTVPaths, r.URL.Path)
+		mu.Unlock()
 		switch r.URL.Path {
 		case "/users/sign_in.json":
 			if err := r.ParseForm(); err != nil {
@@ -167,15 +192,10 @@ func TestClientAuthenticateOwnerSharedAndUnauthorized(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"user": map[string]any{"username": "owner_plex", "authToken": "owner-tok"},
 				})
-			case login == "family@example.com" && pass == "FamilyPass!":
+			case login == "shared@example.com" && pass == "SharedPass!":
 				w.WriteHeader(http.StatusCreated)
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"user": map[string]any{"username": "family_plex", "authentication_token": "family-plextv-tok"},
-				})
-			case login == "stranger@example.com" && pass == "StrangerPass!":
-				w.WriteHeader(http.StatusCreated)
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"user": map[string]any{"username": "stranger", "authToken": "stranger-tok"},
+					"user": map[string]any{"username": "shared_plex", "authentication_token": "shared-account-tok"},
 				})
 			default:
 				w.WriteHeader(http.StatusUnauthorized)
@@ -183,12 +203,7 @@ func TestClientAuthenticateOwnerSharedAndUnauthorized(t *testing.T) {
 			}
 		case "/api/v2/resources":
 			w.Header().Set("Content-Type", "application/json")
-			switch r.Header.Get("X-Plex-Token") {
-			case "family-plextv-tok":
-				_, _ = w.Write([]byte(`[{"clientIdentifier":"server-machine-42","accessToken":"family-shared-server-tok","provides":"server"}]`))
-			default:
-				_, _ = w.Write([]byte(`[{"clientIdentifier":"other-server-99","accessToken":"other-tok","provides":"server"}]`))
-			}
+			_, _ = w.Write([]byte(`[{"clientIdentifier":"server-machine-42","accessToken":"shared-server-tok","provides":"server"}]`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -196,33 +211,23 @@ func TestClientAuthenticateOwnerSharedAndUnauthorized(t *testing.T) {
 	t.Cleanup(plexTV.Close)
 
 	pms := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		pmsPaths = append(pmsPaths, r.URL.Path)
+		mu.Unlock()
 		tok := r.Header.Get("X-Plex-Token")
-		switch r.URL.Path {
-		case "/identity":
-			if tok != "admin-server-tok" {
-				w.WriteHeader(http.StatusUnauthorized)
-				return
-			}
+		if r.URL.Path == "/" && tok == "owner-tok" {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"MediaContainer":{"machineIdentifier":"server-machine-42"}}`))
-		case "/":
-			if tok == "owner-tok" || tok == "family-shared-server-tok" {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"MediaContainer":{"machineIdentifier":"server-machine-42"}}`))
-				return
-			}
-			w.WriteHeader(http.StatusUnauthorized)
-		default:
-			w.WriteHeader(http.StatusNotFound)
+			return
 		}
+		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	t.Cleanup(pms.Close)
 
 	client, err := NewClient(Config{
-		BaseURL:      pms.URL,
-		Token:        "admin-server-tok",
-		SignInURL:    plexTV.URL + "/users/sign_in.json",
-		ResourcesURL: plexTV.URL + "/api/v2/resources?includeHttps=1",
+		BaseURL:   pms.URL,
+		Token:     "admin-server-tok",
+		SignInURL: plexTV.URL + "/users/sign_in.json",
 	})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
@@ -236,17 +241,25 @@ func TestClientAuthenticateOwnerSharedAndUnauthorized(t *testing.T) {
 		}
 	})
 
-	t.Run("shared family member logs in via per-server shared resource token", func(t *testing.T) {
-		tok, name, ok, err := client.Authenticate(context.Background(), "family@example.com", "FamilyPass!")
-		if err != nil || !ok || tok != "family-shared-server-tok" || name != "family_plex" {
-			t.Fatalf("Authenticate family = (%q, %q, %v, %v)", tok, name, ok, err)
-		}
-	})
+	t.Run("direct server 401 fails immediately without calling resources endpoint", func(t *testing.T) {
+		mu.Lock()
+		plexTVPaths = nil
+		pmsPaths = nil
+		mu.Unlock()
 
-	t.Run("valid plex.tv stranger without access to this server is rejected", func(t *testing.T) {
-		tok, name, ok, err := client.Authenticate(context.Background(), "stranger@example.com", "StrangerPass!")
+		tok, name, ok, err := client.Authenticate(context.Background(), "shared@example.com", "SharedPass!")
 		if err != nil || ok || tok != "" || name != "" {
-			t.Fatalf("Authenticate stranger = (%q, %q, %v, %v), want rejected", tok, name, ok, err)
+			t.Fatalf("Authenticate direct-401 = (%q, %q, %v, %v), want rejected", tok, name, ok, err)
+		}
+		mu.Lock()
+		gotPlexTV := append([]string(nil), plexTVPaths...)
+		gotPMS := append([]string(nil), pmsPaths...)
+		mu.Unlock()
+		if !reflect.DeepEqual(gotPlexTV, []string{"/users/sign_in.json"}) {
+			t.Fatalf("plex.tv requests = %#v, want only [/users/sign_in.json] (must not call /api/v2/resources)", gotPlexTV)
+		}
+		if !reflect.DeepEqual(gotPMS, []string{"/"}) {
+			t.Fatalf("pms requests = %#v, want only [/] (must not call /identity or retry)", gotPMS)
 		}
 	})
 

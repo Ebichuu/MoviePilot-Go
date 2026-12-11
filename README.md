@@ -91,7 +91,7 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
 | `api_search` | Priority-2 | `ALIGNED` | `18/18` | `3 项条件` | 标题/媒体/TMDB/豆瓣搜索、最近搜索结果缓存与站点过滤查询 |
 | `api_media` | Priority-2 | `ALIGNED` | `52/52` | `0`（严格一致） | 媒体识别、详情/季集/演职员、本地刮削、TMDB/豆瓣/Bangumi 与字幕查询接口 |
 | `api_message_webhook` | Priority-2 | `ALIGNED` | `32/32` | `0`（严格一致） | Web/Telegram 消息收发、通知设置与历史、WebPush 订阅/410 清理及 Emby/Jellyfin/Plex Webhook |
-| `api_mediaserver` | Priority-2 | `ALIGNED` | `28/28` | `1 项条件` | 媒体服务器列表/媒体库、最近入库、继续观看、入库确认、播放链接与条目同步接口 |
+| `api_mediaserver` | Priority-2 | `ALIGNED` | `28/28` | `2 项条件` | 媒体服务器列表/媒体库、最近入库、继续观看、入库确认、播放链接与条目同步接口 |
 | `api_dashboard` | Priority-2 | `ALIGNED` | `24/24` | `0`（严格一致） | 仪表板统计、资源占用（CPU/内存/网络/存储）、下载器概况、日程进度与整理趋势（含 `2` 令牌接口） |
 | `api_site_read` | Priority-2 | `ALIGNED` | `31/31` | `1 项条件` | 站点列表/详情/图标/统计/用户数据、站点分类/资源浏览、认证与支持列表只读接口 |
 | `api_recommend_discover` | Priority-3 | `ALIGNED` | `40/40` | `0`（严格一致） | `/recommend/*`、`/discover/*`、`/anilist/*`（28 个推荐/探索/AniList 展示接口，基于本地伪造 TMDB/豆瓣/Bangumi/AniList 服务双边实测） |
@@ -110,15 +110,16 @@ PostgreSQL 作为唯一数据源，River 负责后台持久化任务队列与周
 
 ### 带条件一致 / 放行差异清单
 
-下表与 [`tools/v2-parity/coverage.go`](tools/v2-parity/coverage.go) 中的 `documentedParityConditions()` 一一对应，并由 `TestDocumentedParityConditions` 持续校验每条记录的域、分类与源码行号引用（共 **13** 项）：
+下表与 [`tools/v2-parity/coverage.go`](tools/v2-parity/coverage.go) 中的 `documentedParityConditions()` 一一对应，并由 `TestDocumentedParityConditions` 持续校验每条记录的域、分类与源码行号引用（共 **14** 项）：
 
-#### 1. 上游 V2 缺陷（`UPSTREAM_V2_BUG`，3 项）
+#### 1. 上游 V2 缺陷（`UPSTREAM_V2_BUG`，4 项）
 
 | 域 | 用例 | 源码位置 | V2 行为 | Go 行为 | 原因 |
 | --- | --- | --- | --- | --- | --- |
 | `api` | `cookiecloud:get_missing_uuid` | `diff_api.go:610` | `app/api/servcookie.py:107` 调用 `anyio.Path.exists()` 缺少 `await`，触发 `FileNotFoundError`（HTTP 500） | 返回 HTTP 404 `{"success":false,"message":"Item not found","data":null}` | 已确认的上游 `v2.15.6` 漏 `await` 缺陷；Go 按原版 108 行意图返回 404 |
 | `api_storage` | `storage:qrcode_local`, `storage:check_local` | `diff_api_files.go:1479` | `filemanager/__init__.py:197,217` 返回 `None` 导致 `storage.py:34,66` 解包崩溃（HTTP 500） | 返回 HTTP 200 `{"success":false,"message":"..."}`，与 `/storage/auth_url/local` 一致 | 已确认的上游 `v2.15.6` `None` 解包缺陷 |
 | `api_mediaserver` | `mediaserver:exists_local_tv_season_hit` | `diff_api_msg_ms.go:2350` | `app/db/mediaserver_oper.py:126` 用 `int` 季号查 JSON 字符串键 `seasoninfo`，误判 `success=false` | 统一键类型命中季信息，返回 `success=true` 及 `data.item.id="emby-series-1"` | 已确认的上游 `v2.15.6` JSON 键 `int` vs `str` 缺陷 |
+| `api_mediaserver` | `plex:refresh_library_by_items_multi_folder` | `coverage.go:130` | `app/modules/plex/plex.py:475-478` 将 `return None` 写在 `for` 循环体内，一次整理涉及多个文件夹时仅刷新第一个文件夹，其余被跳过 | `internal/mediaserver/plex/client.go` `RefreshPaths` 按 `(sectionKey, parentDir)` 去重后逐个刷新所有命中的文件夹（任一路径未命中时回落为全库刷新） | 已确认的上游 `v2.15.6` 循环内提前 `return` 缺陷 |
 
 #### 2. 原版闭源模块替身（`CLOSED_SOURCE_V2_STUB`，5 项）
 
@@ -266,7 +267,7 @@ moviepilot-go migrate-v2 --db /path/to/moviepilot.db             # 写库前自�
 
 ## 第二阶段待办
 
-第一阶段以与原版 MoviePilot V2 `v2.15.6`（及官方前端 `v2.15.6`）行为完全一致为原则，以下 6 项安全加固统一延期至第二阶段与前端改动协同落地：
+第一阶段以与原版 MoviePilot V2 `v2.15.6`（及官方前端 `v2.15.6`）行为完全一致为原则，以下 7 项安全加固与增强统一延期至第二阶段协同落地：
 
 1. **站点只读接口凭据脱敏**：当前站点列表/详情接口（`GET /api/v1/site/`、`GET /api/v1/site/{siteid}` 等）按 V2 原版明文返回 `cookie`、`apikey`、`token`，以兼容原版前端的站点备份导出与站点编辑表单（存储层 `sites.secrets` 仍维持加密落库，保存时 `null` 保留原值）。第二阶段连同前端改造为默认脱敏显示、按需显式查看或加密导出。
 2. **`GET /api/v1/mfa/status/{username}` 鉴权收敛**：当前按 V2 原版保持公开免登录访问。第二阶段结合登录流程改造，收敛为仅允许本人或超级管理员查询（或由登录步骤内部协商），避免未认证的用户名与 MFA 状态枚举。
@@ -274,6 +275,7 @@ moviepilot-go migrate-v2 --db /path/to/moviepilot.db             # 写库前自�
 4. **图片代理拦截响应状态码显式化**：当前保留与 V2 一致的域名白名单、私网/SSRF 与图片内容校验，拦截或失败时按 V2 返回 HTTP `200` + `null`（合法图片与 V2 一致返回 `X-Content-Type-Options: nosniff`）。第二阶段连同前端图片占位/错误处理改为返回显式 HTTP `4xx`/`502` 错误语义。
 5. **登录失败锁定（防爆破）**：原版 V2 `v2.15.6` 无登录/两步验证失败计数与锁定，原版前端 `v2.15.6` 亦未处理 HTTP `429` / `Retry-After` 锁定提示。第一阶段已移除登录防爆破与 `X-Forwarded-For` 内网可信源判断；第二阶段连同前端倒计时锁定提示与反向代理信任配置一起重新落地。
 6. **已删除/已停用用户的令牌全接口实时吊销**：原版 V2 `v2.15.6` 的约 112 个 `verify_token` 接口仅校验 JWT 签名与有效期、不查用户表（已删除或已停用用户的未过期令牌仍放行），且 `get_current_active_superuser` 未校验 `is_active`。第一阶段按 V2 逐档对齐，仅在需要当前用户的接口实时拦截；第二阶段统一为全接口检查账号存在与启用状态（或引入令牌版本/吊销表）。
+7. **Plex 共享好友/家庭成员账号辅助认证支持**：原版 V2 `v2.15.6`（`app/modules/plex/plex.py:66-85`）在辅助认证时仅拿用户自己的 `plex.tv` `authToken` 直连本机 Plex 服务器，共享服务器给好友/家庭成员时直连可能返回 `401`。第一阶段按 V2 严格保持直连校验不放行；第二阶段再作为显式配置开关评估是否通过 `/api/v2/resources` 换取共享服务器令牌放行。
 
 ## 版本注入
 

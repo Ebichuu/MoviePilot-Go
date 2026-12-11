@@ -127,6 +127,15 @@ func documentedParityConditions() []ParityCondition {
 			GoBehavior: "Normalizes season key lookup and returns success=true with data.item.id=\"emby-series-1\".",
 			Reason:     "Confirmed upstream MoviePilot v2.15.6 int-vs-str JSON key bug in local media server season lookup.",
 		},
+		{
+			Domain:     "api_mediaserver",
+			Case:       "plex:refresh_library_by_items_multi_folder",
+			Category:   ConditionCategoryUpstreamV2Bug,
+			CodeRef:    "coverage.go:130",
+			V2Behavior: "app/modules/plex/plex.py:475-478 places `return None` inside the `for path, lib_key in result_dict.items()` loop, so multi-folder batches only refresh the first folder and skip the rest.",
+			GoBehavior: "Deduplicates (sectionKey, parentDir) and refreshes every matched folder in internal/mediaserver/plex/client.go RefreshPaths (falling back to /library/sections/all/refresh if any path is unmatched).",
+			Reason:     "Confirmed upstream MoviePilot v2.15.6 premature-return bug in Plex targeted directory refresh loop.",
+		},
 
 		// ---- CLOSED_SOURCE_V2_STUB ----
 		{

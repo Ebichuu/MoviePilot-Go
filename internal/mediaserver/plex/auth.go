@@ -11,11 +11,10 @@ import (
 
 const maxAuthResponseBytes = 1 << 20
 
-// Authenticate 对齐 V2 `Plex.authenticate`：
-//  1. 通过 Plex.tv `/users/sign_in.json` 校验用户名/邮箱与密码，拿到账号 token 与规范用户名；
-//  2. 使用该 token 访问当前 Plex 服务器根路径确认其确实拥有该服务器访问权限
-//     （若直接访问被拒，再通过 `/api/v2/resources` 查找共享给该用户的对应 server accessToken 并二次校验）；
-//  3. 返回 (token, resolvedUsername, ok, err)。账号密码不匹配或无服务器访问权限返回 ("", "", false, nil)。
+// Authenticate 严格对齐 V2 `Plex.authenticate`（app/modules/plex/plex.py:66-85）：
+//  1. 通过 Plex.tv `/users/sign_in.json` 校验用户名/邮箱与密码，拿到账号自己的 authToken 与规范用户名；
+//  2. 直接用该账号令牌访问当前 Plex 服务器根路径确认连接成功（对应 V2 `PlexServer(self._host, account.authToken)`）；
+//  3. 不再额外查询 `/api/v2/resources` 放行共享令牌；直连失败则返回 ("", "", false, nil)。
 func (c *Client) Authenticate(ctx context.Context, username, password string) (string, string, bool, error) {
 	if c == nil || c.client == nil || ctx == nil {
 		return "", "", false, &Error{Code: ErrorCodeInvalidArgument}
@@ -36,25 +35,11 @@ func (c *Client) Authenticate(ctx context.Context, username, password string) (s
 		plexUsername = login
 	}
 
-	// Step 1: 与 V2 `PlexServer(self._host, account.authToken)` 一致，直接拿账号 token 访问本机 Plex 服务器。
 	allowed, verifyErr := c.verifyServerAccess(ctx, userToken)
-	if verifyErr != nil {
-		return "", "", false, verifyErr
-	}
-	if allowed {
-		return userToken, plexUsername, true, nil
-	}
-
-	// Step 2: 共享家庭成员/好友在 Plex.tv 登录后，需要拿对应服务器的共享 accessToken 访问目标服务器。
-	sharedToken, foundShared, sharedErr := c.lookupSharedServerToken(ctx, userToken)
-	if sharedErr != nil || !foundShared || sharedToken == "" {
-		return "", "", false, sharedErr
-	}
-	allowed, verifyErr = c.verifyServerAccess(ctx, sharedToken)
 	if verifyErr != nil || !allowed {
 		return "", "", false, verifyErr
 	}
-	return sharedToken, plexUsername, true, nil
+	return userToken, plexUsername, true, nil
 }
 
 func (c *Client) signInPlexTV(ctx context.Context, login, password string) (string, string, bool, error) {
@@ -142,49 +127,4 @@ func (c *Client) verifyServerAccess(ctx context.Context, userToken string) (bool
 		return false, &Error{Code: ErrorCodeHTTPStatus, StatusCode: resp.StatusCode}
 	}
 	return true, nil
-}
-
-func (c *Client) lookupSharedServerToken(ctx context.Context, userToken string) (string, bool, error) {
-	machineID, err := c.MachineIdentifier(ctx)
-	if err != nil || strings.TrimSpace(machineID) == "" {
-		return "", false, nil
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.resourcesURL, nil)
-	if err != nil {
-		return "", false, nil
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("X-Plex-Token", userToken)
-	req.Header.Set("X-Plex-Product", "MoviePilot")
-	req.Header.Set("X-Plex-Client-Identifier", "moviepilot-go")
-
-	resp, err := c.client.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return "", false, ctx.Err()
-		}
-		return "", false, nil
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxAuthResponseBytes))
-	if readErr != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", false, nil
-	}
-	var resources []struct {
-		ClientIdentifier string `json:"clientIdentifier"`
-		AccessToken      string `json:"accessToken"`
-		Provides         string `json:"provides"`
-	}
-	if err := json.Unmarshal(raw, &resources); err != nil {
-		return "", false, nil
-	}
-	for _, res := range resources {
-		if !strings.EqualFold(strings.TrimSpace(res.ClientIdentifier), machineID) {
-			continue
-		}
-		if tok := strings.TrimSpace(res.AccessToken); tok != "" {
-			return tok, true, nil
-		}
-	}
-	return "", false, nil
 }
