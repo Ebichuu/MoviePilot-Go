@@ -1,8 +1,10 @@
 package emby
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -200,6 +202,80 @@ func (c *Client) RefreshAll(ctx context.Context) error {
 	defer cancel()
 
 	return c.postRefresh(ctx, c.endpoint("/Library/Refresh"))
+}
+
+// Authenticate 使用 Emby / Jellyfin 的 Users/AuthenticateByName 校验账号密码（对齐 V2 辅助认证）。
+// 账号密码不匹配时返回 ("", false, nil)；仅在传输或服务端异常时返回非 nil error。
+func (c *Client) Authenticate(ctx context.Context, username, password string) (string, bool, error) {
+	username = strings.TrimSpace(username)
+	if username == "" || password == "" {
+		return "", false, nil
+	}
+	ctx, cancel, err := c.operationContext(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	defer cancel()
+
+	payload, marshalErr := json.Marshal(struct {
+		Username string `json:"Username"`
+		Pw       string `json:"Pw"`
+	}{
+		Username: username,
+		Pw:       password,
+	})
+	if marshalErr != nil {
+		return "", false, newError(ErrorCodeInvalidArgument, 0, marshalErr)
+	}
+
+	headers := map[string]string{
+		"Content-Type":         "application/json",
+		"Accept":               "application/json",
+		"X-Emby-Authorization": fmt.Sprintf(`MediaBrowser Client="MoviePilot", Device="requests", DeviceId="1", Version="1.0.0", Token="%s"`, c.token),
+	}
+
+	var endpoints []string
+	if c.serverType == "jellyfin" {
+		endpoints = []string{
+			c.endpoint("/Users/authenticatebyname"),
+			c.endpoint("/Users/AuthenticateByName"),
+		}
+	} else if strings.HasSuffix(strings.ToLower(strings.TrimRight(c.baseURL.Path, "/")), "/emby") {
+		endpoints = []string{c.endpoint("/Users/AuthenticateByName")}
+	} else {
+		endpoints = []string{
+			c.endpoint("/emby/Users/AuthenticateByName"),
+			c.endpoint("/Users/AuthenticateByName"),
+		}
+	}
+
+	for idx, ep := range endpoints {
+		resp, _, reqErr := c.doOnceWithBody(ctx, http.MethodPost, ep, bytes.NewReader(payload), headers, maxSystemInfoBytes)
+		if reqErr != nil {
+			return "", false, reqErr
+		}
+		if resp.statusCode == http.StatusNotFound && idx+1 < len(endpoints) {
+			continue
+		}
+		if resp.statusCode == http.StatusUnauthorized || resp.statusCode == http.StatusForbidden || resp.statusCode == http.StatusBadRequest {
+			return "", false, nil
+		}
+		if resp.statusCode < http.StatusOK || resp.statusCode >= http.StatusMultipleChoices {
+			return "", false, statusError(resp.statusCode)
+		}
+		var result struct {
+			AccessToken string `json:"AccessToken"`
+		}
+		if len(resp.body) == 0 || json.Unmarshal(resp.body, &result) != nil {
+			return "", false, newError(ErrorCodeInvalidResponse, resp.statusCode, nil)
+		}
+		token := strings.TrimSpace(result.AccessToken)
+		if token == "" {
+			return "", false, nil
+		}
+		return token, true, nil
+	}
+	return "", false, nil
 }
 
 // PlayURL returns the Emby or Jellyfin web client item URL while preserving

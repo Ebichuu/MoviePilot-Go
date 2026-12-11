@@ -102,6 +102,7 @@ type Dependencies struct {
 	WebhookNotifier             WebhookNotifier
 	Scraper                     ManualScraper
 	MediaServerRefresher        MediaServerRefresher
+	AuxiliaryAuthenticator      AuxiliaryAuthenticator
 	TorrentCache                torrentCacheStore
 	Subtitle                    *subtitle.Coordinator
 	TransferTracker             *TransferTracker
@@ -401,10 +402,15 @@ func (d Dependencies) login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	username := strings.TrimSpace(r.FormValue("username"))
-	user, err := d.Auth.Authenticate(r.Context(), username, r.FormValue("password"))
+	password := r.FormValue("password")
+	user, err := d.Auth.Authenticate(r.Context(), username, password)
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "用户名或密码错误")
-		return
+		auxUser, auxOK := d.authenticateAuxiliary(r.Context(), username, password)
+		if !auxOK {
+			writeError(w, http.StatusUnauthorized, "用户名或密码错误")
+			return
+		}
+		user = auxUser
 	}
 	if meta := d.loadUserProfileMeta(r.Context(), user.ID); meta.IsActive != nil && !*meta.IsActive {
 		writeError(w, http.StatusUnauthorized, "用户名或密码错误")

@@ -676,18 +676,7 @@ func (d Dependencies) resolveUserAuthLevel(ctx context.Context) int {
 		return 2
 	}
 
-	auxEnabled := d.Config.AuxiliaryAuthEnable
-	if d.EnvironmentSettings != nil {
-		if raw, ok := d.EnvironmentSettings.Snapshot()["AUXILIARY_AUTH_ENABLE"]; ok {
-			switch v := raw.(type) {
-			case bool:
-				auxEnabled = v
-			case string:
-				auxEnabled = strings.EqualFold(strings.TrimSpace(v), "true") || strings.TrimSpace(v) == "1"
-			}
-		}
-	}
-	if auxEnabled {
+	if d.isAuxiliaryAuthEnabled() {
 		if store := d.siteStore(); store != nil {
 			if sites, err := store.ListSites(ctx); err == nil {
 				for _, s := range sites {

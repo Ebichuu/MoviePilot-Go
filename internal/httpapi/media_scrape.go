@@ -39,6 +39,26 @@ type MediaServerRefresher interface {
 	RefreshAllMediaServers(ctx context.Context) error
 }
 
+// MediaServerPathRefresher 为支持按整理目标文件路径做局部刷新的媒体服务器运行时提供扩展契约
+// （如 Plex 按文件所在目录局部刷新，找不到对应媒体库时回落为刷新全部）。
+type MediaServerPathRefresher interface {
+	RefreshMediaServersByPaths(ctx context.Context, paths []string) error
+}
+
+// RefreshMediaServersForPaths 在存在目标路径且运行时支持局部刷新时优先走按路径刷新，
+// 否则回退到 RefreshAllMediaServers。
+func RefreshMediaServersForPaths(ctx context.Context, refresher MediaServerRefresher, paths []string) error {
+	if refresher == nil {
+		return nil
+	}
+	if len(paths) > 0 {
+		if pr, ok := refresher.(MediaServerPathRefresher); ok {
+			return pr.RefreshMediaServersByPaths(ctx, paths)
+		}
+	}
+	return refresher.RefreshAllMediaServers(ctx)
+}
+
 type scrapeFileItemRequest struct {
 	Storage dtFlexString `json:"storage"`
 	Type    dtFlexString `json:"type"`

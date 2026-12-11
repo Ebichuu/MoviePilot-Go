@@ -10,10 +10,12 @@ import (
 
 // Config 配置单个 Plex Media Server 客户端连接参数。
 type Config struct {
-	BaseURL  string
-	PlayHost string
-	Token    string
-	Timeout  time.Duration
+	BaseURL      string
+	PlayHost     string
+	Token        string
+	Timeout      time.Duration
+	SignInURL    string // 可选，默认 https://plex.tv/users/sign_in.json（测试可注入）
+	ResourcesURL string // 可选，默认 https://plex.tv/api/v2/resources?includeHttps=1（测试可注入）
 }
 
 // Library 表示 Plex 的单个媒体库分区（Directory）。

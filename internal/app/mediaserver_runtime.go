@@ -574,6 +574,21 @@ func (s mediaIndexEmbyServer) RefreshAll(ctx context.Context) error {
 	return nil
 }
 
+func (s mediaIndexEmbyServer) RefreshPaths(ctx context.Context, paths []string) error {
+	if s.client == nil {
+		return mediaindex.ErrServerUnavailable
+	}
+	if pr, ok := s.client.(interface {
+		RefreshPaths(context.Context, []string) error
+	}); ok {
+		if err := pr.RefreshPaths(ctx, paths); err != nil {
+			return translateMediaServerError(err)
+		}
+		return nil
+	}
+	return s.RefreshAll(ctx)
+}
+
 func (s mediaIndexEmbyServer) FindItems(ctx context.Context, query mediaindex.Query) ([]mediaindex.Item, error) {
 	if s.client == nil {
 		return nil, mediaindex.ErrServerUnavailable
@@ -676,6 +691,13 @@ func (r *mediaServerRuntime) EnabledServerNames() []string {
 
 // RefreshAllMediaServers 通知所有已启用的媒体服务器（含 Emby/Jellyfin/Plex 与飞牛/绿联/极空间）执行全库刷新。
 func (r *mediaServerRuntime) RefreshAllMediaServers(ctx context.Context) error {
+	return r.RefreshMediaServersByPaths(ctx, nil)
+}
+
+// RefreshMediaServersByPaths 按整理后的目标文件路径通知已启用的媒体服务器刷新：
+// 支持局部目录刷新的服务器（Plex）优先按路径映射后的目标目录局部刷新，无法匹配时自动回落为全库刷新；
+// 其余服务器执行全库刷新。
+func (r *mediaServerRuntime) RefreshMediaServersByPaths(ctx context.Context, localPaths []string) error {
 	if r == nil {
 		return nil
 	}
@@ -687,6 +709,15 @@ func (r *mediaServerRuntime) RefreshAllMediaServers(ctx context.Context) error {
 		}
 		switch {
 		case entry.client != nil:
+			if pr, ok := entry.client.(interface {
+				RefreshPaths(context.Context, []string) error
+			}); ok && len(localPaths) > 0 {
+				mappedPaths := mapLocalPathsForMediaServer(entry.setting.PathMapping, localPaths)
+				if err := pr.RefreshPaths(ctx, mappedPaths); err != nil {
+					errs = append(errs, err)
+				}
+				continue
+			}
 			if err := entry.client.RefreshAll(ctx); err != nil {
 				errs = append(errs, err)
 			}
@@ -706,3 +737,23 @@ func (r *mediaServerRuntime) RefreshAllMediaServers(ctx context.Context) error {
 	}
 	return errors.Join(errs...)
 }
+
+func mapLocalPathsForMediaServer(mappings []mediaconfig.PathMapping, localPaths []string) []string {
+	out := make([]string, 0, len(localPaths))
+	for _, raw := range localPaths {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if len(mappings) > 0 {
+			if mapped, found, err := mediaconfig.ResolvePath(mappings, trimmed); err == nil && found && strings.TrimSpace(mapped.Path) != "" {
+				out = append(out, mapped.Path)
+				continue
+			}
+		}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+var _ httpapi.MediaServerPathRefresher = (*mediaServerRuntime)(nil)

@@ -201,6 +201,14 @@ func (a *plexMediaServerAdapter) RefreshAll(ctx context.Context) error {
 	return a.client.RefreshAll(ctx)
 }
 
+func (a *plexMediaServerAdapter) RefreshPaths(ctx context.Context, paths []string) error {
+	return a.client.RefreshPaths(ctx, paths)
+}
+
+func (a *plexMediaServerAdapter) Authenticate(ctx context.Context, username, password string) (string, string, bool, error) {
+	return a.client.Authenticate(ctx, username, password)
+}
+
 func (a *plexMediaServerAdapter) ListPlexLibraries(ctx context.Context) ([]plex.Library, error) {
 	return a.client.ListLibraries(ctx)
 }

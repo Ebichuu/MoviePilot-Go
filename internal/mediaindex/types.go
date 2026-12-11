@@ -151,6 +151,13 @@ type Server interface {
 	FindItems(context.Context, Query) ([]Item, error)
 }
 
+// PathRefresher is optionally implemented by media servers (such as Plex) that
+// refresh only the directory containing newly organized target files and fall
+// back to a full refresh when a target cannot be mapped to a library section.
+type PathRefresher interface {
+	RefreshPaths(context.Context, []string) error
+}
+
 type Registry interface {
 	Resolve(ServerRef) (Server, bool)
 }

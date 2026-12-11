@@ -226,7 +226,7 @@ func (d Dependencies) manualTransfer(w http.ResponseWriter, r *http.Request) {
 	refreshed := false
 	refreshEnabled := v2Req.RefreshMediaServer.Val != nil && *v2Req.RefreshMediaServer.Val
 	if refreshEnabled && d.MediaServerRefresher != nil {
-		if err := d.MediaServerRefresher.RefreshAllMediaServers(r.Context()); err != nil {
+		if err := RefreshMediaServersForPaths(r.Context(), d.MediaServerRefresher, []string{target}); err != nil {
 			if d.Logger != nil {
 				d.Logger.Warn("手动整理后刷新媒体库失败", "error", err)
 			}

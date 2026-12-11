@@ -144,11 +144,32 @@ func (s *Service) handleClaimed(ctx context.Context, lease Lease, now time.Time)
 }
 
 func (s *Service) requestRefresh(ctx context.Context, lease Lease, server Server, now time.Time) error {
-	if err := server.RefreshAll(ctx); err != nil && !errors.Is(err, ErrOutcomeUnknown) {
-		if contextErr := mediaIndexContextError(ctx, err); contextErr != nil {
+	var refreshErr error
+	if pr, ok := server.(PathRefresher); ok {
+		files, listErr := s.files.ListPendingFiles(ctx, lease.Request.ID, lease.LeaseToken, pageSize)
+		if listErr == nil && len(files) > 0 && len(files) <= pageSize {
+			paths := make([]string, 0, len(files))
+			for _, f := range files {
+				if p := strings.TrimSpace(f.RemotePath); p != "" {
+					paths = append(paths, p)
+				}
+			}
+			if len(paths) > 0 {
+				refreshErr = pr.RefreshPaths(ctx, paths)
+			} else {
+				refreshErr = server.RefreshAll(ctx)
+			}
+		} else {
+			refreshErr = server.RefreshAll(ctx)
+		}
+	} else {
+		refreshErr = server.RefreshAll(ctx)
+	}
+	if refreshErr != nil && !errors.Is(refreshErr, ErrOutcomeUnknown) {
+		if contextErr := mediaIndexContextError(ctx, refreshErr); contextErr != nil {
 			return contextErr
 		}
-		return s.deferRequest(ctx, lease, now.Add(serverBackoff), stableServerError(err))
+		return s.deferRequest(ctx, lease, now.Add(serverBackoff), stableServerError(refreshErr))
 	}
 	if err := s.leases.RecordRefresh(
 		ctx,

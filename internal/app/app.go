@@ -727,6 +727,7 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		WebhookNotifier:        webhookNotificationBridge{sender: notificationSender},
 		Scraper:                manualScraper,
 		MediaServerRefresher:   mediaServerRuntime,
+		AuxiliaryAuthenticator: mediaServerRuntime,
 		SearchSubscriptionByID: subscriptionSearchHandler.SearchSubscriptionByID,
 		PublishEvent: func(eventType, username string, payload map[string]any) {
 			eventBus.Publish(events.Event{

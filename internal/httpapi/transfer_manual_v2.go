@@ -942,6 +942,7 @@ func (d Dependencies) executeV2ManualPlans(
 	plans []plannedManualItem,
 ) (succeeded int, failed int, firstErr string) {
 	shouldRefreshMS := false
+	var refreshedTargets []string
 	for _, p := range plans {
 		if p.planErr != "" {
 			failed++
@@ -982,6 +983,9 @@ func (d Dependencies) executeV2ManualPlans(
 		}
 		if p.refreshMediaServer {
 			shouldRefreshMS = true
+			if trimmedTarget := strings.TrimSpace(p.target); trimmedTarget != "" {
+				refreshedTargets = append(refreshedTargets, trimmedTarget)
+			}
 		}
 		if d.PublishEvent != nil {
 			d.PublishEvent("organization.completed", username, map[string]any{
@@ -996,7 +1000,7 @@ func (d Dependencies) executeV2ManualPlans(
 		}
 	}
 	if succeeded > 0 && shouldRefreshMS && d.MediaServerRefresher != nil {
-		_ = d.MediaServerRefresher.RefreshAllMediaServers(ctx)
+		_ = RefreshMediaServersForPaths(ctx, d.MediaServerRefresher, refreshedTargets)
 	}
 	return succeeded, failed, firstErr
 }

@@ -24,11 +24,24 @@ type rawResponse struct {
 }
 
 func (c *Client) doOnce(ctx context.Context, method, endpoint string, maxBodyBytes int64) (rawResponse, bool, *Error) {
-	request, err := http.NewRequestWithContext(ctx, method, endpoint, nil)
+	return c.doOnceWithBody(ctx, method, endpoint, nil, nil, maxBodyBytes)
+}
+
+func (c *Client) doOnceWithBody(
+	ctx context.Context,
+	method, endpoint string,
+	body io.Reader,
+	extraHeaders map[string]string,
+	maxBodyBytes int64,
+) (rawResponse, bool, *Error) {
+	request, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
 		return rawResponse{}, false, newError(ErrorCodeInvalidArgument, 0, nil)
 	}
 	setRequestHeaders(request, c.token, c.authorization)
+	for key, val := range extraHeaders {
+		request.Header.Set(key, val)
+	}
 	if err := c.acquire(ctx); err != nil {
 		return rawResponse{}, false, err
 	}

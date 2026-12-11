@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,20 +14,24 @@ import (
 )
 
 const (
-	defaultTimeout   = 30 * time.Second
-	maxResponseBytes = 16 << 20
-	maxSectionLimit  = 500
+	defaultTimeout      = 30 * time.Second
+	maxResponseBytes    = 16 << 20
+	maxSectionLimit     = 500
+	defaultSignInURL    = "https://plex.tv/users/sign_in.json"
+	defaultResourcesURL = "https://plex.tv/api/v2/resources?includeHttps=1"
 )
 
 // Client 是线程安全的 Plex HTTP JSON API 客户端。
 type Client struct {
-	baseURL   *url.URL
-	playHost  *url.URL
-	token     string
-	timeout   time.Duration
-	client    *http.Client
-	machineMu sync.RWMutex
-	machineID string
+	baseURL      *url.URL
+	playHost     *url.URL
+	signInURL    string
+	resourcesURL string
+	token        string
+	timeout      time.Duration
+	client       *http.Client
+	machineMu    sync.RWMutex
+	machineID    string
 }
 
 // NewClient 校验配置并创建 Plex 客户端。
@@ -50,13 +55,23 @@ func NewClient(cfg Config) (*Client, error) {
 	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
+	signInURL := strings.TrimSpace(cfg.SignInURL)
+	if signInURL == "" {
+		signInURL = defaultSignInURL
+	}
+	resourcesURL := strings.TrimSpace(cfg.ResourcesURL)
+	if resourcesURL == "" {
+		resourcesURL = defaultResourcesURL
+	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	return &Client{
-		baseURL:  baseURL,
-		playHost: playHost,
-		token:    token,
-		timeout:  timeout,
-		client:   &http.Client{Transport: transport, Timeout: timeout},
+		baseURL:      baseURL,
+		playHost:     playHost,
+		signInURL:    signInURL,
+		resourcesURL: resourcesURL,
+		token:        token,
+		timeout:      timeout,
+		client:       &http.Client{Transport: transport, Timeout: timeout},
 	}, nil
 }
 
@@ -438,18 +453,82 @@ func (c *Client) SearchItems(ctx context.Context, query string, mediaType string
 
 // RefreshAll 触发 Plex 刷新所有媒体库分区。
 func (c *Client) RefreshAll(ctx context.Context) error {
+	return c.doRefresh(ctx, c.endpoint("/library/sections/all/refresh"))
+}
+
+// RefreshSectionPath 触发 Plex 仅刷新指定媒体库分区下的单个目录（对齐 V2 `refresh_library_by_items`）。
+func (c *Client) RefreshSectionPath(ctx context.Context, sectionKey, dirPath string) error {
+	sectionKey = strings.TrimSpace(sectionKey)
+	dirPath = strings.TrimSpace(dirPath)
+	if sectionKey == "" || dirPath == "" {
+		return &Error{Code: ErrorCodeInvalidArgument}
+	}
+	endpoint := c.endpoint("/library/sections/" + url.PathEscape(sectionKey) + "/refresh?path=" + url.QueryEscape(dirPath))
+	return c.doRefresh(ctx, endpoint)
+}
+
+// RefreshPaths 按整理后的目标文件路径定位所属 Plex 媒体库与父目录并逐个局部刷新；
+// 若路径列表为空、无媒体库或任一路径无法匹配到媒体库目录，则按 V2 回落为刷新全部媒体库。
+func (c *Client) RefreshPaths(ctx context.Context, paths []string) error {
+	cleaned := make([]string, 0, len(paths))
+	for _, raw := range paths {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			cleaned = append(cleaned, trimmed)
+		}
+	}
+	if len(cleaned) == 0 {
+		return c.RefreshAll(ctx)
+	}
+	libs, err := c.ListLibraries(ctx)
+	if err != nil {
+		return err
+	}
+	if len(libs) == 0 {
+		return c.RefreshAll(ctx)
+	}
+	type refreshTarget struct {
+		sectionKey string
+		dirPath    string
+	}
+	seen := make(map[refreshTarget]struct{}, len(cleaned))
+	targets := make([]refreshTarget, 0, len(cleaned))
+	for _, filePath := range cleaned {
+		sectionKey, dirPath, matched := findPlexLibraryForPath(filePath, libs)
+		if !matched {
+			// 与 V2 `if "" in result_dict: self._plex.library.update()` 一致：
+			// 只要有任意路径找不到对应媒体库，就回落为全库刷新。
+			return c.RefreshAll(ctx)
+		}
+		target := refreshTarget{sectionKey: sectionKey, dirPath: dirPath}
+		if _, dup := seen[target]; dup {
+			continue
+		}
+		seen[target] = struct{}{}
+		targets = append(targets, target)
+	}
+	for _, target := range targets {
+		if err := c.RefreshSectionPath(ctx, target.sectionKey, target.dirPath); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Client) doRefresh(ctx context.Context, fullURL string) error {
 	if ctx == nil {
 		return &Error{Code: ErrorCodeInvalidArgument}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint("/library/sections/all/refresh"), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
 	if err != nil {
 		return &Error{Code: ErrorCodeInvalidArgument, cause: err}
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-Plex-Token", c.token)
+	req.Header.Set("X-Plex-Product", "MoviePilot-Go")
+	req.Header.Set("X-Plex-Client-Identifier", "moviepilot-go")
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return &Error{Code: ErrorCodeOutcomeUnknown, cause: err}
@@ -460,6 +539,111 @@ func (c *Client) RefreshAll(ctx context.Context) error {
 		return &Error{Code: ErrorCodeHTTPStatus, StatusCode: resp.StatusCode}
 	}
 	return nil
+}
+
+func findPlexLibraryForPath(rawPath string, libs []Library) (string, string, bool) {
+	cleanPath := normalizePlexPath(rawPath)
+	if cleanPath == "" {
+		return "", "", false
+	}
+	pathParts := plexPathParts(cleanPath)
+	if len(pathParts) == 0 {
+		return "", "", false
+	}
+
+	bestKey := ""
+	bestLocLen := -1
+	bestExact := false
+	bestIsRoot := false
+
+	for _, lib := range libs {
+		if strings.TrimSpace(lib.Key) == "" || len(lib.Locations) == 0 {
+			continue
+		}
+		for _, rawLoc := range lib.Locations {
+			cleanLoc := normalizePlexPath(rawLoc)
+			locParts := plexPathParts(cleanLoc)
+			if len(locParts) == 0 || len(pathParts) < len(locParts) {
+				continue
+			}
+			exactMatch, foldMatch := matchPlexPathPrefix(pathParts, locParts)
+			if !exactMatch && !foldMatch {
+				continue
+			}
+			// 优先精确匹配，其次最长目录前缀匹配（防止嵌套媒体库错配）。
+			better := bestLocLen < 0 ||
+				(exactMatch && !bestExact) ||
+				(exactMatch == bestExact && len(locParts) > bestLocLen)
+			if better {
+				bestKey = strings.TrimSpace(lib.Key)
+				bestLocLen = len(locParts)
+				bestExact = exactMatch
+				bestIsRoot = len(pathParts) == len(locParts)
+			}
+		}
+	}
+	if bestKey == "" {
+		return "", "", false
+	}
+	if bestIsRoot {
+		return bestKey, cleanPath, true
+	}
+	dirPath := path.Dir(cleanPath)
+	if dirPath == "." || dirPath == "" {
+		return bestKey, cleanPath, true
+	}
+	return bestKey, dirPath, true
+}
+
+func normalizePlexPath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	slashed := strings.ReplaceAll(trimmed, `\`, "/")
+	cleaned := path.Clean(slashed)
+	if cleaned == "." {
+		return ""
+	}
+	return cleaned
+}
+
+func plexPathParts(cleanPath string) []string {
+	if cleanPath == "" {
+		return nil
+	}
+	rawParts := strings.Split(cleanPath, "/")
+	parts := make([]string, 0, len(rawParts))
+	for _, p := range rawParts {
+		if p == "" {
+			continue
+		}
+		parts = append(parts, p)
+	}
+	// 根目录 "/" 单独保留一个标记，确保根路径也能参与前缀判定。
+	if len(parts) == 0 && strings.HasPrefix(cleanPath, "/") {
+		return []string{"/"}
+	}
+	return parts
+}
+
+func matchPlexPathPrefix(pathParts, locParts []string) (exact bool, fold bool) {
+	if len(locParts) == 1 && locParts[0] == "/" {
+		return true, true
+	}
+	if len(pathParts) < len(locParts) {
+		return false, false
+	}
+	exact = true
+	for i := range locParts {
+		if pathParts[i] != locParts[i] {
+			exact = false
+			if !strings.EqualFold(pathParts[i], locParts[i]) {
+				return false, false
+			}
+		}
+	}
+	return exact, true
 }
 
 // PlayURL 生成 Plex Web 客户端的条目详情/播放链接。

@@ -611,7 +611,7 @@ func (m *directoryMonitor) organizeCloudFile(
 	}
 	cloudScraped := m.scrapeMonitoredCloudFile(ctx, dir, parsed, dstStorage, targetPath)
 	if m.refresher != nil {
-		_ = m.refresher.RefreshAllMediaServers(ctx)
+		_ = httpapi.RefreshMediaServersForPaths(ctx, m.refresher, []string{targetPath})
 	}
 	if m.eventBus != nil {
 		m.eventBus.Publish(events.Event{
@@ -786,7 +786,7 @@ func (m *directoryMonitor) organizeMonitoredFile(
 	scraped := m.scrapeMonitoredFile(ctx, dir, parsed, targetPath)
 	refreshed := false
 	if m.refresher != nil {
-		if err := m.refresher.RefreshAllMediaServers(ctx); err != nil {
+		if err := httpapi.RefreshMediaServersForPaths(ctx, m.refresher, []string{targetPath}); err != nil {
 			m.logger.Warn("目录监控整理后刷新媒体服务器失败", "target", targetPath, "error", err)
 		} else {
 			refreshed = true
