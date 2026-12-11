@@ -91,6 +91,15 @@ func (h *Handler) executeV2MovieCandidates(
 
 		intentID, stageable, stageErr := session.stage(ctx, record)
 		if stageErr != nil {
+			if errors.Is(stageErr, downloadflow.ErrDownloadIntentAlreadyCompleted) {
+				if !subscriptionBestVersionEnabled(target.Config) {
+					if finishErr := h.finishSatisfiedMovieTarget(ctx, target, target.InternalState); finishErr != nil && !errors.Is(finishErr, ErrSubscriptionTargetChanged) {
+						return v2MovieExecutionResult{}, finishErr
+					}
+					return v2MovieExecutionResult{Stopped: true}, nil
+				}
+				continue
+			}
 			if errors.Is(stageErr, downloadflow.ErrDownloadPlanConflict) {
 				continue
 			}
@@ -223,7 +232,8 @@ func (s *v2MovieExecutionSession) stage(
 		intent.ID,
 	)
 	storedID, err := s.persistStage(ctx, intent, plan, input)
-	if errors.Is(err, downloadflow.ErrDownloadPlanConflict) {
+	if errors.Is(err, downloadflow.ErrDownloadPlanConflict) ||
+		errors.Is(err, downloadflow.ErrDownloadIntentAlreadyCompleted) {
 		return uuid.Nil, false, err
 	}
 	if err != nil || storedID != intent.ID {

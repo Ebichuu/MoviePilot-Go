@@ -561,3 +561,38 @@ func (e *v2MovieTestExecution) execute(
 
 var _ indexer.VersionedDownloadResolver = (*v2MovieTestAdapter)(nil)
 var _ DownloadIntentExecution = (*v2MovieTestExecution)(nil)
+
+type v2MovieCompletableStore struct {
+	*v2MovieTestStore
+	completedMovieCalls int
+}
+
+func (s *v2MovieCompletableStore) CompleteSatisfiedMovieSubscription(
+	context.Context, string, int64, subscription.State, time.Time,
+) error {
+	s.completedMovieCalls++
+	return nil
+}
+
+func TestHandlerExecuteV2MovieCandidatesCompletesWhenIntentAlreadyCompleted(t *testing.T) {
+	fixture := newV2MovieExecutionFixture(t, subscription.PendingSearch)
+	completable := &v2MovieCompletableStore{v2MovieTestStore: fixture.store}
+	fixture.handler.store = completable
+	fixture.submission.err = downloadflow.ErrDownloadIntentAlreadyCompleted
+
+	got, err := fixture.handler.executeV2MovieCandidates(
+		t.Context(), fixture.target, fixture.candidates, []indexer.Adapter{fixture.adapter}, false,
+	)
+	if err != nil {
+		t.Fatalf("executeV2MovieCandidates() error = %v, want nil", err)
+	}
+	if !got.Stopped {
+		t.Fatalf("executeV2MovieCandidates() Stopped = false, want true")
+	}
+	if completable.completedMovieCalls != 1 {
+		t.Fatalf("CompleteSatisfiedMovieSubscription calls = %d, want 1", completable.completedMovieCalls)
+	}
+	if len(fixture.execution.calls) != 0 {
+		t.Fatalf("expected 0 downloader executions for already-completed intent, got %d", len(fixture.execution.calls))
+	}
+}

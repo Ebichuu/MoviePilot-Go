@@ -157,6 +157,11 @@ func (d Dependencies) manualTransfer(w http.ResponseWriter, r *http.Request) {
 			if resolvedTarget == "" {
 				resolvedTarget = target
 			}
+			// 对齐 V2 语义：当 target_path 是已存在的本地目录（或以路径分隔符结尾）时，自动拼接源文件名。
+			if targetInfo, targetStatErr := os.Stat(resolvedTarget); (targetStatErr == nil && targetInfo.IsDir()) ||
+				strings.HasSuffix(target, "/") || strings.HasSuffix(target, `\`) {
+				resolvedTarget = filepath.Join(resolvedTarget, filepath.Base(resolvedSource))
+			}
 			taskCtx, cancel := context.WithCancel(r.Context())
 			taskID := d.TransferTracker.Start(source, target, storageName, targetStorage, string(orgMode), size, cancel)
 			defer func() {

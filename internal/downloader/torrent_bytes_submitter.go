@@ -460,11 +460,24 @@ func (s *TorrentBytesSubmitter) reconcileExistingIdentity(
 	intent Intent,
 	metainfo []byte,
 ) (Intent, bool, error) {
+	inspection, err := torrentmeta.Inspect(metainfo)
+	if err == nil && inspection.PrimaryHash != "" {
+		if hash, found, hashErr := s.client.FindByHash(ctx, inspection.PrimaryHash); hashErr != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return intent, false, ctxErr
+			}
+		} else if found {
+			updated, updateErr := markIntentDownloading(intent, hash)
+			if updateErr != nil {
+				return intent, false, ErrReconciliationUnavailable
+			}
+			return updated, true, nil
+		}
+	}
 	matcher, ok := s.client.(torrentIdentityMatcher)
 	if !ok {
 		return intent, false, nil
 	}
-	inspection, err := torrentmeta.Inspect(metainfo)
 	if err != nil || inspection.Name == "" {
 		return intent, false, nil
 	}

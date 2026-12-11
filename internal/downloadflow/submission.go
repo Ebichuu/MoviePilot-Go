@@ -25,6 +25,8 @@ var (
 	ErrDownloadSubmission = errors.New("提交下载请求失败")
 	// ErrDownloadPlanConflict marks a candidate that cannot reuse its immutable plan.
 	ErrDownloadPlanConflict = fmt.Errorf("%w：不可变执行计划冲突", ErrDownloadSubmission)
+	// ErrDownloadIntentAlreadyCompleted 表示相同候选对应的下载意图已在其他订阅中完成。
+	ErrDownloadIntentAlreadyCompleted = fmt.Errorf("%w：候选下载意图已完成", ErrDownloadSubmission)
 )
 
 // SubmissionTransactionBeginner 是下载提交服务需要的最小事务入口。
@@ -430,6 +432,10 @@ func (s *SubmissionService) submitWithMode(
 			storedIntent.ID,
 			subscriptionID,
 		); err != nil {
+			if ctx.Err() == nil && errors.Is(err, database.ErrDownloadIntentSubscriptionBindingConflict) &&
+				storedIntent.State == downloader.IntentCompleted {
+				return uuid.Nil, ErrDownloadIntentAlreadyCompleted
+			}
 			return uuid.Nil, sanitizedSubmissionError(ctx, err)
 		}
 		independentTVFacts := false

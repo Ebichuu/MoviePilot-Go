@@ -923,3 +923,32 @@ func TestQBittorrentPostAddReconcileWaitsAtLeast27sAndSucceedsAt20s(t *testing.T
 		t.Fatalf("addCalls = %d, want 1", client.addCalls)
 	}
 }
+
+func TestTorrentBytesSubmitterAddOnceAdoptsExistingTorrentByHashOnDefinitiveAddFailure(t *testing.T) {
+	t.Parallel()
+
+	metainfo := []byte("d4:infod6:lengthi1024e4:name10:sintel.mkv12:piece lengthi16384e6:pieces20:12345678901234567890ee")
+	candidate := Candidate{
+		Key:         "dup-hash-candidate",
+		DownloadURL: "https://fixture.invalid/sintel.torrent",
+		SavePath:    "/downloads",
+	}
+	intent := mustTorrentBytesIntent(t, "alice", candidate)
+	submitting, err := intent.Transition(IntentSubmitting)
+	if err != nil {
+		t.Fatalf("Transition(submitting): %v", err)
+	}
+	client := &scriptedTorrentBytesClient{
+		addErrors:   []error{ErrDefinitiveAddFailure},
+		hashResults: []bytesLookupResult{{hash: torrentBytesTestHash, found: true}},
+	}
+	submitter := NewTorrentBytesSubmitter(client)
+
+	got, err := submitter.AddOnce(t.Context(), submitting, candidate, metainfo)
+	if err != nil {
+		t.Fatalf("AddOnce() error = %v, want nil (adopted existing hash)", err)
+	}
+	if !got.AdoptedExisting || got.State != IntentDownloading || got.TorrentHash != torrentBytesTestHash {
+		t.Fatalf("AddOnce() = %+v, want AdoptedExisting=true State=downloading Hash=%s", got, torrentBytesTestHash)
+	}
+}

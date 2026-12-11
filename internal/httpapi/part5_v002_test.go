@@ -189,3 +189,47 @@ func TestSiteUpdateUpgradesLegacyNexusPHPAdapterForDedicatedSite(t *testing.T) {
 		t.Fatalf("updated.Adapter = %q, want mTorrent", updated.Adapter)
 	}
 }
+
+func TestManualTransferSupportsLocalDirectoryTarget(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	srcDir := filepath.Join(root, "downloads")
+	dstDir := filepath.Join(root, "media", "电视剧")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srcFile := filepath.Join(srcDir, "Sherlock.S01E04.1080p.mkv")
+	if err := os.WriteFile(srcFile, []byte("fake-sherlock-e04"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	payload, _ := json.Marshal(map[string]any{
+		"storage":       "local",
+		"source_path":   srcFile,
+		"target_path":   dstDir,
+		"transfer_type": "copy",
+	})
+	deps := Dependencies{
+		TransferTracker: NewTransferTracker(),
+	}
+	rec := httptest.NewRecorder()
+	deps.manualTransfer(rec, httptest.NewRequest(http.MethodPost, "/api/v1/transfer/manual", strings.NewReader(string(payload))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp Response
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v body=%s", err, rec.Body.String())
+	}
+	if !resp.Success {
+		t.Fatalf("manualTransfer to directory target failed: message=%q body=%s", resp.Message, rec.Body.String())
+	}
+	expectedFile := filepath.Join(dstDir, "Sherlock.S01E04.1080p.mkv")
+	if _, err := os.Stat(expectedFile); err != nil {
+		t.Fatalf("expected transferred file %s to exist: %v", expectedFile, err)
+	}
+}

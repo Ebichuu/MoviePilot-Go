@@ -487,6 +487,7 @@ func (h *Handler) handleTarget(ctx context.Context, target database.Subscription
 			return h.finishTarget(ctx, target, subscription.Paused)
 		}
 		if executeErr != nil {
+			slog.Warn("订阅剧集下载提交失败", "subscription_id", target.ID, "name", target.Name, "cause", executeErr)
 			return stableContextError(ctx, executeErr, ErrSubscriptionSubmission)
 		}
 		return nil
@@ -497,6 +498,7 @@ func (h *Handler) handleTarget(ctx context.Context, target database.Subscription
 			return h.finishTarget(ctx, target, subscription.Paused)
 		}
 		if executeErr != nil {
+			slog.Warn("订阅电影下载提交失败", "subscription_id", target.ID, "name", target.Name, "cause", executeErr)
 			return stableContextError(ctx, executeErr, ErrSubscriptionSubmission)
 		}
 		if result.Accepted || result.Stopped {
