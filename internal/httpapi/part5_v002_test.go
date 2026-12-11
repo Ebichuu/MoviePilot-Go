@@ -76,8 +76,8 @@ func TestNormalizedSiteDomainPreservesMultiLevelDomains(t *testing.T) {
 	if got := inferSiteAdapter("https://www.uhddolby.com/", ""); got != "HDDolby" {
 		t.Errorf("inferSiteAdapter(uhddolby) = %q, want HDDolby", got)
 	}
-	if got := inferSiteAdapter("https://www.colapt.com/", ""); got != "mTorrent" {
-		t.Errorf("inferSiteAdapter(colapt) = %q, want mTorrent", got)
+	if got := inferSiteAdapter("https://www.colapt.com/", ""); got != "Cola" {
+		t.Errorf("inferSiteAdapter(colapt) = %q, want Cola", got)
 	}
 }
 
@@ -185,8 +185,8 @@ func TestSiteUpdateUpgradesLegacyNexusPHPAdapterForDedicatedSite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("toSite() error = %v", err)
 	}
-	if updated.Adapter != "mTorrent" {
-		t.Fatalf("updated.Adapter = %q, want mTorrent", updated.Adapter)
+	if updated.Adapter != "Cola" {
+		t.Fatalf("updated.Adapter = %q, want Cola", updated.Adapter)
 	}
 }
 

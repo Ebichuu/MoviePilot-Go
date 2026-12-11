@@ -248,12 +248,12 @@ func TestNexusPHPResolveDownloadRefreshesTTG403(t *testing.T) {
 func TestColaAPIIntegrationCatalogSearchAndTestSite(t *testing.T) {
 	t.Parallel()
 
-	// 1. Built-in catalog resolves colapt.com / www.colapt.com / api.colapt.com to mtorrent
+	// 1. Built-in catalog resolves colapt.com / www.colapt.com / api.colapt.com to native cola adapter
 	dir := NewSiteDirectory(BuiltinSiteCatalog())
 	for _, domain := range []string{"www.colapt.com", "colapt.com", "api.colapt.com"} {
 		entry, ok := dir.Lookup(domain)
-		if !ok || entry.Adapter != "mtorrent" || entry.Name != "Cola" {
-			t.Fatalf("dir.Lookup(%q) = (%+v, %v), want Cola/mtorrent", domain, entry, ok)
+		if !ok || entry.Adapter != "cola" || entry.Name != "Cola" {
+			t.Fatalf("dir.Lookup(%q) = (%+v, %v), want Cola/cola", domain, entry, ok)
 		}
 	}
 

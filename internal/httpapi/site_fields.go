@@ -16,7 +16,9 @@ func inferSiteAdapter(rawURL, name string) string {
 			return "TNodeSpider"
 		case strings.Contains(value, "torrentleech"):
 			return "TorrentLeech"
-		case strings.Contains(value, "mtorrent"), strings.Contains(value, "m-team"), strings.Contains(value, "mteam"), strings.Contains(value, "馒头"), strings.Contains(value, "colapt"):
+		case strings.Contains(value, "colapt"):
+			return "Cola"
+		case strings.Contains(value, "mtorrent"), strings.Contains(value, "m-team"), strings.Contains(value, "mteam"), strings.Contains(value, "馒头"):
 			return "mTorrent"
 		case strings.Contains(value, "sunnypt"):
 			return "SunnyPT"

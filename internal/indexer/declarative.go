@@ -122,6 +122,8 @@ func NewAdapterFromConfig(client *HTTPClient, id int, name, baseURL, adapter str
 	definition.ID, definition.Name, definition.BaseURL = id, strings.TrimSpace(name), strings.TrimSpace(baseURL)
 	kind := strings.ToLower(strings.TrimSpace(adapter))
 	switch kind {
+	case "cola", "colapt", "colaspider":
+		return NewColaAdapter(client, id, name, baseURL, rawConfig)
 	case "yema", "yemaspider":
 		return NewYemaAdapter(client, id, name, baseURL, rawConfig)
 	case "tnode", "tnodespider":
@@ -129,6 +131,9 @@ func NewAdapterFromConfig(client *HTTPClient, id int, name, baseURL, adapter str
 	case "torrentleech", "torrentleechspider":
 		return NewTorrentLeechAdapter(client, id, name, baseURL, rawConfig)
 	case "mtorrent", "mtorrentspider", "mteam":
+		if isColaHost(baseURL) {
+			return NewColaAdapter(client, id, name, baseURL, rawConfig)
+		}
 		return NewMTorrentAdapter(client, id, name, baseURL, rawConfig)
 	case "sunnypt", "sunnyptspider":
 		return NewSunnyPTAdapter(client, id, name, baseURL, rawConfig)
@@ -139,6 +144,9 @@ func NewAdapterFromConfig(client *HTTPClient, id int, name, baseURL, adapter str
 	case "hddolby", "hddolbyspider":
 		return NewHDDolbyAdapter(client, id, name, baseURL, rawConfig)
 	case "nexusphp", "nexusphpspider", "nexus":
+		if isColaHost(baseURL) {
+			return NewColaAdapter(client, id, name, baseURL, rawConfig)
+		}
 		return NewNexusPHPAdapter(client, id, name, baseURL, rawConfig)
 	case "torznab", "jackett", "prowlarr":
 		return NewTorznabAdapter(client, id, name, baseURL, rawConfig)

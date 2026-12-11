@@ -55,7 +55,7 @@ func BuiltinSiteCatalog() []SiteDirectoryEntry {
 				{"id": "405", "cat": "TV/Anime", "desc": "Anime(动画)"},
 			},
 		}),
-		makeEntry("Cola", "www.colapt.com", "mtorrent", false, []string{"colapt.com", "api.colapt.com"}, nil),
+		makeEntry("Cola", "www.colapt.com", "cola", false, []string{"colapt.com", "api.colapt.com"}, nil),
 		makeEntry("HDDolby", "www.uhddolby.com", "hddolby", false, []string{"uhddolby.com", "www.hddolby.com", "hddolby.com"}, nil),
 		makeEntry("HaiDan", "www.haidan.video", "haidan", false, []string{"haidan.video"}, nil),
 		makeEntry("Rousi", "rousi.zip", "rousi", false, []string{"rousi.pro"}, nil),

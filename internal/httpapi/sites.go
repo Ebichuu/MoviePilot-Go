@@ -348,8 +348,10 @@ func (input siteRequest) toSite(create bool, current database.Site) (database.Si
 		} else {
 			adapter = inferSiteAdapter(targetURL, targetName)
 		}
-	} else if !create && (adapter == "" || strings.EqualFold(adapter, "nexusphp")) && strings.EqualFold(strings.TrimSpace(site.Adapter), "nexusphp") {
-		if inferred := inferSiteAdapter(targetURL, targetName); inferred != "" && !strings.EqualFold(inferred, "nexusphp") {
+	} else if !create &&
+		(adapter == "" || strings.EqualFold(adapter, "nexusphp") || strings.EqualFold(adapter, "mtorrent")) &&
+		(strings.EqualFold(strings.TrimSpace(site.Adapter), "nexusphp") || strings.EqualFold(strings.TrimSpace(site.Adapter), "mtorrent")) {
+		if inferred := inferSiteAdapter(targetURL, targetName); inferred != "" && !strings.EqualFold(inferred, strings.TrimSpace(site.Adapter)) {
 			adapter = inferred
 		}
 	}
