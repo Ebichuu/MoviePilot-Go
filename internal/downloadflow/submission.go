@@ -620,8 +620,29 @@ func completedLocalArtifactsAllMissing(targets []string) bool {
 	if len(targets) == 0 {
 		return false
 	}
-	checkedLocal := 0
 	for _, raw := range targets {
+		lower := strings.ToLower(strings.TrimSpace(raw))
+		for _, remotePrefix := range []string{"u115:", "alipan:", "smb:", "alist:", "rclone:"} {
+			if strings.HasPrefix(lower, remotePrefix) {
+				return false
+			}
+		}
+	}
+	// 优先仅校验正片视频文件：若用户只删除了正片视频、保留了伴生字幕（.srt/.ass）或 .nfo/.jpg，
+	// 仍应判定产物已缺失并允许重新下载。
+	videoTargets := make([]string, 0, len(targets))
+	for _, raw := range targets {
+		cleaned := stripLocalStoragePrefix(raw)
+		if cleaned != "" && (organization.IsVideoFilename(cleaned) || organization.IsVideoFile(cleaned)) {
+			videoTargets = append(videoTargets, raw)
+		}
+	}
+	checkList := targets
+	if len(videoTargets) > 0 {
+		checkList = videoTargets
+	}
+	checkedLocal := 0
+	for _, raw := range checkList {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" {
 			continue
@@ -645,4 +666,21 @@ func completedLocalArtifactsAllMissing(targets []string) bool {
 		}
 	}
 	return checkedLocal > 0
+}
+
+func stripLocalStoragePrefix(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	for _, remotePrefix := range []string{"u115:", "alipan:", "smb:", "alist:", "rclone:"} {
+		if strings.HasPrefix(lower, remotePrefix) {
+			return ""
+		}
+	}
+	if strings.HasPrefix(lower, "local:") {
+		return strings.TrimSpace(trimmed[len("local:"):])
+	}
+	return trimmed
 }

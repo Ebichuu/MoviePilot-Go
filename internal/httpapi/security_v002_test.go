@@ -175,12 +175,16 @@ func TestSecurityV002AuthorizationAndRedaction(t *testing.T) {
 	}
 
 	t.Run("tightened manage endpoints reject regular user and allow manage user", func(t *testing.T) {
+		allowedScrapeBody, _ := json.Marshal(map[string]string{
+			"storage": "local",
+			"path":    filepath.Join(allowedDir, "movie.mkv"),
+		})
 		cases := []struct {
 			method string
 			path   string
 			body   string
 		}{
-			{http.MethodPost, "/api/v1/media/scrape/local", `{"storage":"local","path":"/downloads/movie.mkv"}`},
+			{http.MethodPost, "/api/v1/media/scrape/local", string(allowedScrapeBody)},
 			{http.MethodDelete, "/api/v1/history/download", `{"id":1}`},
 			{http.MethodDelete, "/api/v1/transfer/queue", `{"storage":"local","path":"/downloads/movie.mkv"}`},
 			{http.MethodDelete, "/api/v1/subscribe/share/101", ""},

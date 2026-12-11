@@ -19,11 +19,23 @@ func (s *Store) ListCompletedIntentTargetPathsTx(
 		return nil, ErrInvalidOrganizationInput
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT f.target_path
+		SELECT DISTINCT f.target_path
 		FROM organization_files AS f
 		JOIN organization_batches AS b ON b.id=f.batch_id
-		WHERE b.intent_id=$1 AND f.state='completed'
-		ORDER BY f.ordinal`, intentID)
+		LEFT JOIN organization_success_snapshots AS oss ON oss.batch_id=b.id
+		WHERE f.state='completed'
+		  AND (
+		      b.intent_id=$1
+		      OR EXISTS (
+		          SELECT 1
+		          FROM download_intent_success_inputs AS disi
+		          WHERE disi.intent_id=$1
+		            AND disi.media_source <> ''
+		            AND disi.media_id <> ''
+		            AND LOWER(COALESCE(oss.media_source, '')) = LOWER(disi.media_source)
+		            AND COALESCE(oss.media_id, '') = disi.media_id
+		      )
+		  )`, intentID)
 	if err != nil {
 		return nil, organizationPersistenceError(ctx)
 	}

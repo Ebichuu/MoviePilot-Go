@@ -57,3 +57,21 @@ func TestSelectDownloadDirSkipsUnavailableAndPreservesTieOrder(t *testing.T) {
 		t.Fatalf("expected first equal-priority valid dir, got ok=%v dir=%+v", ok, got)
 	}
 }
+
+func TestSelectLocalDownloadDirSkipsHigherPriorityCloudDir(t *testing.T) {
+	t.Parallel()
+
+	p1, p2 := 1, 2
+	cloudStorage, localStorage := "u115", "local"
+	cloudPath, localPath := "/cloud/tv", "/downloads/tv"
+	tv := "电视剧"
+	dirs := []Directory{
+		{Storage: &cloudStorage, DownloadPath: &cloudPath, Priority: &p1, MediaType: &tv},
+		{Storage: &localStorage, DownloadPath: &localPath, Priority: &p2, MediaType: &tv},
+	}
+
+	_, gotPath, ok := SelectLocalDownloadDir(dirs, "电视剧", "")
+	if !ok || gotPath != "/downloads/tv" {
+		t.Fatalf("SelectLocalDownloadDir() = (%q, %v), want (/downloads/tv, true)", gotPath, ok)
+	}
+}

@@ -745,6 +745,13 @@ func TestSubmitDownloadSelectsDownloadDirByPriority(t *testing.T) {
 	store := standardDownloadRequestStore()
 	store.directories = []downloadDirectorySetting{
 		{
+			Storage:       downloadStringPointer("u115"),
+			DownloadPath:  downloadStringPointer("/cloud/high-prio"),
+			Priority:      downloadIntPointer(0),
+			MediaType:     downloadStringPointer("电视剧"),
+			MediaCategory: downloadStringPointer("日番"),
+		},
+		{
 			Storage:       downloadStringPointer("local"),
 			DownloadPath:  downloadStringPointer("/downloads/anime"),
 			Priority:      downloadIntPointer(5),
@@ -771,7 +778,7 @@ func TestSubmitDownloadSelectsDownloadDirByPriority(t *testing.T) {
 		t.Fatalf("payload=%#v submission=%#v", payload, submission)
 	}
 	if submission.plan.SavePath != "/downloads/high-prio" {
-		t.Fatalf("SavePath = %q, want /downloads/high-prio (priority 1 beats priority 5)", submission.plan.SavePath)
+		t.Fatalf("SavePath = %q, want /downloads/high-prio (priority 0 cloud skipped, priority 1 local beats priority 5)", submission.plan.SavePath)
 	}
 }
 

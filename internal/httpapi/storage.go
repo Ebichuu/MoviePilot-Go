@@ -166,6 +166,16 @@ func (d Dependencies) resolveManageLocalPath(storageName, rawPath string) (strin
 	return evalPathWithAncestors(joined), true
 }
 
+func hasDotDotPathSegment(raw string) bool {
+	normalized := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
+	for _, seg := range strings.Split(normalized, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
 func (d Dependencies) isManageStoragePathAllowed(ctx context.Context, reqStorage, reqPath string) bool {
 	store := d.userConfigStore()
 	if store == nil {
@@ -181,7 +191,16 @@ func (d Dependencies) isManageStoragePathAllowed(ctx context.Context, reqStorage
 	if err != nil || !found || len(dirs) == 0 {
 		return false
 	}
-	targetStorage, targetRaw := splitStorageQualifiedPath(reqPath, reqStorage)
+	explicitReqStorage := strings.ToLower(strings.TrimSpace(reqStorage))
+	if explicitReqStorage == "" {
+		explicitReqStorage = "local"
+	}
+	targetStorage, targetRaw := splitStorageQualifiedPath(reqPath, explicitReqStorage)
+	// 若请求声称 storage=local（或其他存储）但路径携带了不同存储前缀（如 u115:/../../../../etc/passwd），
+	// 直接拒绝，防止校验层按远端存储放行而执行层按本地路径解析导致越权读取。
+	if targetStorage != explicitReqStorage {
+		return false
+	}
 	if targetStorage == "local" {
 		targetAbs, ok := d.resolveManageLocalPath(targetStorage, targetRaw)
 		if !ok {
@@ -208,6 +227,9 @@ func (d Dependencies) isManageStoragePathAllowed(ctx context.Context, reqStorage
 				}
 			}
 		}
+		return false
+	}
+	if hasDotDotPathSegment(targetRaw) {
 		return false
 	}
 	targetClean := path.Clean("/" + strings.TrimLeft(strings.ReplaceAll(targetRaw, `\`, "/"), "/"))

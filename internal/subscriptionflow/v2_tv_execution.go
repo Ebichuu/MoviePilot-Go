@@ -423,7 +423,8 @@ func (s *v2TVExecutionSession) attempt(
 	intentID, err := s.stage(ctx, record, attempt.SelectedEpisodes, coverage, qualityCoverage, false)
 	if err != nil {
 		if errors.Is(err, downloadflow.ErrDownloadPlanConflict) ||
-			errors.Is(err, downloadflow.ErrDownloadIntentAlreadyCompleted) {
+			errors.Is(err, downloadflow.ErrDownloadIntentAlreadyCompleted) ||
+			errors.Is(err, downloadflow.ErrDownloadIntentArtifactsMissing) {
 			return subscription.V2TVCandidateAttemptResult{}, nil
 		}
 		return subscription.V2TVCandidateAttemptResult{}, err
@@ -500,6 +501,40 @@ func (s *v2TVExecutionSession) stage(
 	if err != nil {
 		return uuid.Nil, ErrSubscriptionSubmission
 	}
+	storedID, err := s.stageWithCandidate(
+		ctx, record, resourceID, resourceSecret, paused, downloadCandidate, expected, qualityCoverage, confirmedFullCoverage,
+	)
+	if errors.Is(err, downloadflow.ErrDownloadIntentArtifactsMissing) {
+		resubCandidate, resubErr := reference.ResubscribeCandidate(s.savePath, paused, s.target.ID)
+		if resubErr != nil {
+			return uuid.Nil, stableContextError(ctx, resubErr, ErrSubscriptionSubmission)
+		}
+		storedID, err = s.stageWithCandidate(
+			ctx, record, resourceID, resourceSecret, paused, resubCandidate, expected, qualityCoverage, confirmedFullCoverage,
+		)
+	}
+	if errors.Is(err, downloadflow.ErrDownloadPlanConflict) ||
+		errors.Is(err, downloadflow.ErrDownloadIntentAlreadyCompleted) ||
+		errors.Is(err, downloadflow.ErrDownloadIntentArtifactsMissing) {
+		return uuid.Nil, err
+	}
+	if err != nil || storedID == uuid.Nil {
+		return uuid.Nil, stableContextError(ctx, err, ErrSubscriptionSubmission)
+	}
+	return storedID, nil
+}
+
+func (s *v2TVExecutionSession) stageWithCandidate(
+	ctx context.Context,
+	record v2TVCandidateRecord,
+	resourceID string,
+	resourceSecret string,
+	paused bool,
+	downloadCandidate downloader.Candidate,
+	expected []subscription.Episode,
+	qualityCoverage []subscription.Episode,
+	confirmedFullCoverage bool,
+) (uuid.UUID, error) {
 	intent, err := downloader.NewIntent(s.target.Username, downloadCandidate)
 	if err != nil {
 		return uuid.Nil, ErrSubscriptionSubmission
@@ -524,12 +559,11 @@ func (s *v2TVExecutionSession) stage(
 	successCandidate.CoveredEpisodes = append([]subscription.Episode(nil), qualityCoverage...)
 	input := s.handler.buildSubscriptionSuccessInput(ctx, s.successTarget(), successCandidate, intent.ID)
 	storedID, err := s.persistStage(ctx, intent, plan, input, expected)
-	if errors.Is(err, downloadflow.ErrDownloadPlanConflict) ||
-		errors.Is(err, downloadflow.ErrDownloadIntentAlreadyCompleted) {
+	if err != nil {
 		return uuid.Nil, err
 	}
-	if err != nil || storedID != intent.ID {
-		return uuid.Nil, stableContextError(ctx, err, ErrSubscriptionSubmission)
+	if storedID != intent.ID {
+		return uuid.Nil, ErrSubscriptionSubmission
 	}
 	return storedID, nil
 }

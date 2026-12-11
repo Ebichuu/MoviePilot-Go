@@ -690,12 +690,11 @@ func (d Dependencies) submitDownload(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if savePath == "" && (strings.TrimSpace(request.MediaIn.MediaType) != "" || strings.TrimSpace(request.MediaIn.Category) != "") {
+	mediaIn := mergeTopLevelDownloadMedia(r.Context(), d, request)
+	if savePath == "" && (strings.TrimSpace(mediaIn.MediaType) != "" || strings.TrimSpace(mediaIn.Category) != "") {
 		if dirs, loadErr := d.loadDownloadDirectories(r.Context()); loadErr == nil && len(dirs) > 0 {
-			if dir, matched := downloadconfig.SelectDownloadDir(dirs, request.MediaIn.MediaType, request.MediaIn.Category); matched {
-				if localPath, hasLocal := dir.LocalDownloadPath(); hasLocal {
-					savePath = localPath
-				}
+			if _, localPath, matched := downloadconfig.SelectLocalDownloadDir(dirs, mediaIn.MediaType, mediaIn.Category); matched {
+				savePath = localPath
 			}
 		}
 	}
@@ -740,7 +739,6 @@ func (d Dependencies) submitDownload(w http.ResponseWriter, r *http.Request) {
 		writeDownloadFailure(w, "下载服务暂不可用")
 		return
 	}
-	mediaIn := mergeTopLevelDownloadMedia(r.Context(), d, request)
 	successInput, err := buildDownloadSuccessInput(intent.ID, username, *request.TorrentIn, mediaIn)
 	if err != nil {
 		writeDownloadFailure(w, "下载请求无效")

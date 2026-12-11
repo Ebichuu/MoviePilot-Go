@@ -558,9 +558,11 @@ func (d Dependencies) resolveLocalStoragePath(raw string) string {
 		return ""
 	}
 	if idx := strings.Index(trimmed, ":"); idx >= 2 && isSubtitleStorageScheme(trimmed[:idx]) {
-		if strings.EqualFold(strings.TrimSpace(trimmed[:idx]), "local") {
-			trimmed = strings.TrimSpace(trimmed[idx+1:])
+		if !strings.EqualFold(strings.TrimSpace(trimmed[:idx]), "local") {
+			// 明确属于远端存储前缀（如 u115:/...）时绝不能拼到本地根目录下解析。
+			return ""
 		}
+		trimmed = strings.TrimSpace(trimmed[idx+1:])
 	}
 	if trimmed == "" {
 		return ""

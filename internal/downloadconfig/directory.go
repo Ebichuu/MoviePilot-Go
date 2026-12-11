@@ -55,6 +55,24 @@ func AllowedLocalSavePath(directories []Directory, requested string) (string, bo
 // SelectDownloadDir 按配置优先级升序（同优先级保留配置顺序）选择首个匹配媒体类型/分类
 // 且配置了 download_path 的下载目录（对齐 V3 dc9eab695：类型或分类精确度不得盖过配置优先级）。
 func SelectDownloadDir(directories []Directory, mediaType, mediaCategory string) (Directory, bool) {
+	return selectDownloadDir(directories, mediaType, mediaCategory, false)
+}
+
+// SelectLocalDownloadDir 按配置优先级升序（同优先级保留配置顺序）选择首个匹配媒体类型/分类
+// 且配置了本地 download_path 的下载目录；若更高优先级匹配项为网盘目录，会自动回退到下一个匹配的本地目录。
+func SelectLocalDownloadDir(directories []Directory, mediaType, mediaCategory string) (Directory, string, bool) {
+	dir, ok := selectDownloadDir(directories, mediaType, mediaCategory, true)
+	if !ok {
+		return Directory{}, "", false
+	}
+	localPath, ok := dir.LocalDownloadPath()
+	if !ok {
+		return Directory{}, "", false
+	}
+	return dir, localPath, true
+}
+
+func selectDownloadDir(directories []Directory, mediaType, mediaCategory string, requireLocal bool) (Directory, bool) {
 	if len(directories) == 0 {
 		return Directory{}, false
 	}
@@ -65,7 +83,11 @@ func SelectDownloadDir(directories []Directory, mediaType, mediaCategory string)
 	}
 	candidates := make([]indexedDir, 0, len(directories))
 	for i, dir := range directories {
-		if dir.DownloadPath == nil || strings.TrimSpace(*dir.DownloadPath) == "" {
+		if requireLocal {
+			if _, ok := dir.LocalDownloadPath(); !ok {
+				continue
+			}
+		} else if dir.DownloadPath == nil || strings.TrimSpace(*dir.DownloadPath) == "" {
 			continue
 		}
 		prio := 0

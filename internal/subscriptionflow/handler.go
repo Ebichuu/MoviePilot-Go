@@ -860,10 +860,8 @@ func (h *Handler) downloadSettingsWithMedia(
 		return downloadconfig.Downloader{}, "", ErrSubscriptionConfiguration
 	}
 	if savePath == "" && len(directories) > 0 {
-		if dir, matched := downloadconfig.SelectDownloadDir(directories, mediaType, mediaCategory); matched {
-			if localPath, hasLocal := dir.LocalDownloadPath(); hasLocal {
-				savePath = localPath
-			}
+		if _, localPath, matched := downloadconfig.SelectLocalDownloadDir(directories, mediaType, mediaCategory); matched {
+			savePath = localPath
 		}
 	}
 	return selected, savePath, nil

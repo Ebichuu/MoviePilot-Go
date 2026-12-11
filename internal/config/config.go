@@ -100,6 +100,7 @@ type Config struct {
 	OrganizeWorkers       int
 	ScrapeWorkers         int
 	AllowPrivateSiteHosts bool
+	TrustedProxies        []string
 	ProxyHost             string
 
 	MetadataWorkers     int
@@ -244,6 +245,7 @@ func Load() (Config, error) {
 		OrganizeWorkers:       defaultOrganizeWorkers,
 		ScrapeWorkers:         defaultScrapeWorkers,
 		AllowPrivateSiteHosts: parseBoolDefault(lookup("ALLOW_PRIVATE_SITE_HOSTS", "MOVIEPILOT_ALLOW_PRIVATE_SITE_HOSTS"), false),
+		TrustedProxies:        parseCSV(lookup("MOVIEPILOT_TRUSTED_PROXIES", "TRUSTED_PROXIES")),
 		ProxyHost:             lookup("PROXY_HOST", "MOVIEPILOT_PROXY_HOST"),
 
 		MetadataWorkers:     defaultMetadataWorkers,

@@ -50,6 +50,7 @@ func TestSecurityReviewAuditFixes(t *testing.T) {
 	cfgStore := &authTierTestConfigStore{}
 	_ = cfgStore.SetSetting(t.Context(), "Directories", []map[string]any{
 		{"storage": "local", "download_path": allowedDir, "library_storage": "local", "library_path": allowedDir},
+		{"storage": "u115", "download_path": "/", "library_storage": "u115", "library_path": "/"},
 	}, true)
 
 	siteStore := &securityTestSiteStore{
@@ -138,10 +139,34 @@ func TestSecurityReviewAuditFixes(t *testing.T) {
 		if rec3.Code != http.StatusForbidden {
 			t.Fatalf("scrapeMedia outside dir status=%d body=%s, want 403", rec3.Code, rec3.Body.String())
 		}
+
+		// Storage prefix mismatch bypass: claiming storage=local with path "u115:/../../../../etc/passwd"
+		// must NOT be allowed even when a u115:/ directory is configured.
+		bypassBody, _ := json.Marshal(map[string]any{
+			"storage":        "local",
+			"target_storage": "local",
+			"source_path":    "u115:/../../../../etc/passwd",
+			"target_path":    filepath.Join(allowedDir, "exfil.txt"),
+			"transfer_type":  "copy",
+		})
+		rec4 := doReq(http.MethodPost, "/api/v1/transfer/manual", string(bypassBody), manageJWT)
+		if rec4.Code != http.StatusForbidden {
+			t.Fatalf("prefix mismatch bypass status=%d body=%s, want 403", rec4.Code, rec4.Body.String())
+		}
+
+		// Non-superuser manage user must NOT mutate site URL/credentials to exfiltrate hidden cookies via site test.
+		putSiteRec := doReq(http.MethodPut, "/api/v1/site/1", `{"name":"SecretPT","url":"https://attacker.invalid/"}`, manageJWT)
+		if putSiteRec.Code != http.StatusBadRequest || !strings.Contains(putSiteRec.Body.String(), "用户权限不足") {
+			t.Fatalf("manage PUT /site/1 status=%d body=%s, want 400 用户权限不足", putSiteRec.Code, putSiteRec.Body.String())
+		}
+		delSiteRec := doReq(http.MethodDelete, "/api/v1/site/1", "", manageJWT)
+		if delSiteRec.Code != http.StatusBadRequest || !strings.Contains(delSiteRec.Body.String(), "用户权限不足") {
+			t.Fatalf("manage DELETE /site/1 status=%d body=%s, want 400 用户权限不足", delSiteRec.Code, delSiteRec.Body.String())
+		}
 	})
 }
 
-func TestLoginThrottleExpiresStaleFailuresAndIsolatesBehindProxy(t *testing.T) {
+func TestLoginThrottleExpiresStaleFailuresAndIsolatesBehindTrustedProxy(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
@@ -160,26 +185,35 @@ func TestLoginThrottleExpiresStaleFailuresAndIsolatesBehindProxy(t *testing.T) {
 		t.Fatalf("single failure after TTL expiry should not lock, got %ds", sec)
 	}
 
-	// Behind loopback/private reverse proxy, X-Forwarded-For isolates distinct public client IPs.
+	// Default (no TrustedProxies): even loopback/Docker/LAN peers MUST ignore X-Forwarded-For so spoofing cannot bypass throttling.
+	reqDocker := httptest.NewRequest(http.MethodPost, "/api/v1/login/access-token", nil)
+	reqDocker.RemoteAddr = "172.17.0.1:54321"
+	reqDocker.Header.Set("X-Forwarded-For", "198.51.100.99")
+	if got := directClientHost(reqDocker); got != "172.17.0.1" {
+		t.Fatalf("default without TrustedProxies = %q, want 172.17.0.1", got)
+	}
+
+	// With explicit TrustedProxies configured, distinct public clients behind that proxy are isolated.
+	trusted := []string{"127.0.0.1", "172.17.0.0/16"}
 	reqAttacker := httptest.NewRequest(http.MethodPost, "/api/v1/login/access-token", nil)
 	reqAttacker.RemoteAddr = "127.0.0.1:54321"
-	reqAttacker.Header.Set("X-Forwarded-For", "198.51.100.99")
+	reqAttacker.Header.Set("X-Forwarded-For", "1.2.3.4, 198.51.100.99")
 	reqAdmin := httptest.NewRequest(http.MethodPost, "/api/v1/login/access-token", nil)
-	reqAdmin.RemoteAddr = "127.0.0.1:54322"
+	reqAdmin.RemoteAddr = "172.17.0.2:54322"
 	reqAdmin.Header.Set("X-Forwarded-For", "203.0.113.10")
 
-	if got := directClientHost(reqAttacker); got != "198.51.100.99" {
-		t.Fatalf("attacker behind proxy = %q, want 198.51.100.99", got)
+	if got := clientHostWithTrustedProxies(reqAttacker, trusted); got != "198.51.100.99" {
+		t.Fatalf("attacker behind trusted proxy = %q, want 198.51.100.99", got)
 	}
-	if got := directClientHost(reqAdmin); got != "203.0.113.10" {
-		t.Fatalf("admin behind proxy = %q, want 203.0.113.10", got)
+	if got := clientHostWithTrustedProxies(reqAdmin, trusted); got != "203.0.113.10" {
+		t.Fatalf("admin behind trusted proxy = %q, want 203.0.113.10", got)
 	}
 
-	// Direct public client spoofing X-Forwarded-For must STILL be ignored.
+	// Direct public client spoofing X-Forwarded-For is still ignored even when TrustedProxies is set.
 	reqSpoof := httptest.NewRequest(http.MethodPost, "/api/v1/login/access-token", nil)
 	reqSpoof.RemoteAddr = "203.0.113.5:50000"
 	reqSpoof.Header.Set("X-Forwarded-For", "198.51.100.1")
-	if got := directClientHost(reqSpoof); got != "203.0.113.5" {
+	if got := clientHostWithTrustedProxies(reqSpoof, trusted); got != "203.0.113.5" {
 		t.Fatalf("direct public spoof = %q, want 203.0.113.5", got)
 	}
 }

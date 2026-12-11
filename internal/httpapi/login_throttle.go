@@ -22,16 +22,79 @@ const (
 
 type directRemoteAddrKey struct{}
 
-// captureDirectRemoteAddr 在 middleware.RealIP 改写 r.RemoteAddr 之前保存直连对端地址，
-// 防止攻击者伪造 X-Forwarded-For 绕过登录防爆破限流。
+// captureDirectRemoteAddr 在 middleware.RealIP 改写 r.RemoteAddr 之前保存直连对端地址。
 func captureDirectRemoteAddr(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := context.WithValue(r.Context(), directRemoteAddrKey{}, r.RemoteAddr)
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
+	return captureDirectRemoteAddrWithTrustedProxies(nil)(next)
+}
+
+func captureDirectRemoteAddrWithTrustedProxies(_ []string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := context.WithValue(r.Context(), directRemoteAddrKey{}, r.RemoteAddr)
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+type trustedProxyMatcher struct {
+	ips  []net.IP
+	nets []*net.IPNet
+}
+
+func parseTrustedProxies(entries []string) trustedProxyMatcher {
+	var m trustedProxyMatcher
+	for _, raw := range entries {
+		entry := strings.TrimSpace(raw)
+		if entry == "" {
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			if _, ipNet, err := net.ParseCIDR(entry); err == nil && ipNet != nil {
+				m.nets = append(m.nets, ipNet)
+			}
+			continue
+		}
+		if ip := net.ParseIP(stripHostPort(entry)); ip != nil {
+			m.ips = append(m.ips, ip)
+		}
+	}
+	return m
+}
+
+func (m trustedProxyMatcher) contains(host string) bool {
+	if len(m.ips) == 0 && len(m.nets) == 0 {
+		return false
+	}
+	ip := net.ParseIP(strings.TrimSpace(host))
+	if ip == nil {
+		return false
+	}
+	for _, candidate := range m.ips {
+		if candidate.Equal(ip) {
+			return true
+		}
+	}
+	for _, ipNet := range m.nets {
+		if ipNet.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func (d Dependencies) throttleClientHost(r *http.Request) string {
+	return clientHostWithTrustedProxies(r, d.Config.TrustedProxies)
 }
 
 func directClientHost(r *http.Request) string {
+	return clientHostWithTrustedProxies(r, nil)
+}
+
+// clientHostWithTrustedProxies 提取用于登录限流的客户端 IP：
+// 默认不信任任何 X-Forwarded-For / X-Real-IP（即使在 Docker 内网或局域网也不会被伪造头绕过）；
+// 仅当管理员通过 MOVIEPILOT_TRUSTED_PROXIES 显式配置了可信反代 IP/CIDR 且直连对端命中该集合时，
+// 才从 X-Forwarded-For 自右向左取首个不在可信代理集合中的来访地址（或 X-Real-IP）。
+func clientHostWithTrustedProxies(r *http.Request, trustedProxies []string) string {
 	raw := ""
 	if r != nil {
 		if stored, ok := r.Context().Value(directRemoteAddrKey{}).(string); ok && strings.TrimSpace(stored) != "" {
@@ -44,11 +107,9 @@ func directClientHost(r *http.Request) string {
 	if directHost == "" {
 		return ""
 	}
-	// 仅当直连对端来自本机回环或内网反向代理（如 Nginx/Caddy/Docker 网关）时，
-	// 才从 X-Forwarded-For / X-Real-IP 提取真实来访客户端 IP，防止反向代理下所有用户共享代理 IP 互相锁死；
-	// 直连公网对端始终忽略转发头，防止攻击者伪造 X-Forwarded-For 绕过限流。
-	if r != nil && isTrustedProxyHost(directHost) {
-		if forwarded := forwardedClientHost(r); forwarded != "" {
+	matcher := parseTrustedProxies(trustedProxies)
+	if r != nil && matcher.contains(directHost) {
+		if forwarded := forwardedClientHost(r, matcher); forwarded != "" {
 			return forwarded
 		}
 	}
@@ -66,45 +127,23 @@ func stripHostPort(raw string) string {
 	return strings.Trim(raw, "[]")
 }
 
-func isTrustedProxyHost(host string) bool {
-	ip := net.ParseIP(strings.TrimSpace(host))
-	if ip == nil {
-		return false
-	}
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
-}
-
-func forwardedClientHost(r *http.Request) string {
+func forwardedClientHost(r *http.Request, trusted trustedProxyMatcher) string {
 	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
 		parts := strings.Split(xff, ",")
-		var fallback string
 		for i := len(parts) - 1; i >= 0; i-- {
 			candidate := stripHostPort(parts[i])
 			ip := net.ParseIP(candidate)
 			if ip == nil {
 				continue
 			}
-			if fallback == "" {
-				fallback = ip.String()
-			}
-			// 从右向左选取第一个非代理（公网）地址，防止客户端在左侧注入伪造 IP。
-			if !isTrustedProxyHost(ip.String()) {
+			// 从右向左跳过可信代理，选取第一个真实客户端地址，防止左侧伪造注入。
+			if !trusted.contains(ip.String()) {
 				return ip.String()
 			}
-		}
-		// 若全链路均为内网地址（局域网反代访问），取最左侧合法客户端 IP。
-		for _, part := range parts {
-			candidate := stripHostPort(part)
-			if ip := net.ParseIP(candidate); ip != nil {
-				return ip.String()
-			}
-		}
-		if fallback != "" {
-			return fallback
 		}
 	}
 	if realIP := stripHostPort(r.Header.Get("X-Real-IP")); realIP != "" {
-		if ip := net.ParseIP(realIP); ip != nil {
+		if ip := net.ParseIP(realIP); ip != nil && !trusted.contains(ip.String()) {
 			return ip.String()
 		}
 	}

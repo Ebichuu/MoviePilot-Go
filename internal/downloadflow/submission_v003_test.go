@@ -183,6 +183,40 @@ func TestSubmissionServiceDistinguishesDeletedArtifactsFromExistingMedia(t *test
 		}
 	})
 
+	t.Run("deleted video with remaining subtitle and nfo still returns ErrDownloadIntentArtifactsMissing", func(t *testing.T) {
+		var calls []string
+		tx := &submissionTestTx{calls: &calls}
+		subFile := filepath.Join(tmpDir, "DeletedSintel.srt")
+		nfoFile := filepath.Join(tmpDir, "DeletedSintel.nfo")
+		if err := os.WriteFile(subFile, []byte("1\n00:00:01,000 --> 00:00:02,000\nhi\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(nfoFile, []byte("<movie/>"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		store := &submissionArtifactCheckStore{
+			subscriptionSubmissionTestStore: &subscriptionSubmissionTestStore{
+				submissionTestStore: &submissionTestStore{
+					calls: &calls,
+					createIntent: func(context.Context, pgx.Tx, string, downloader.Intent) (downloader.Intent, error) {
+						return completedIntent, nil
+					},
+				},
+			},
+			targets: []string{deletedFile, subFile, nfoFile},
+		}
+		service, err := NewSubmissionService(&submissionTestTransactions{tx: tx, calls: &calls}, store, &submissionTestEnqueuer{calls: &calls})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, stageErr := service.StageSubscriptionTargetEpisodes(
+			t.Context(), "alice", 22, time.Now().UTC(), intent, plan, successInput, nil,
+		)
+		if !errors.Is(stageErr, ErrDownloadIntentArtifactsMissing) {
+			t.Fatalf("stageErr = %v, want ErrDownloadIntentArtifactsMissing", stageErr)
+		}
+	})
+
 	t.Run("existing local artifact still returns ErrDownloadIntentAlreadyCompleted", func(t *testing.T) {
 		var calls []string
 		tx := &submissionTestTx{calls: &calls}

@@ -10,8 +10,30 @@ permissions:
   packages: write
 
 jobs:
+  verify:
+    name: Verify tests before release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 1.26.x
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Run go vet and unit tests
+        run: |
+          go vet ./...
+          go test -timeout=15m ./...
+
   release:
     name: Build and publish GHCR image
+    needs: [verify]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
 
