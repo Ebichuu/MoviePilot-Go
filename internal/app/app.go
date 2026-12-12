@@ -229,6 +229,7 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	}
 	systemMessages := httpapi.NewSystemMessageHub()
 	systemMessages.SetLocation(cfg.Location)
+	publishSiteRebuildNoticeIfPending(ctx, store, systemMessages, logger)
 	wallpaperCache := httpapi.NewWallpaperCache()
 	if err := wallpaperCache.SetProxy(cfg.ProxyHost); err != nil {
 		logger.Warn("初始化登录壁纸代理失败，沿用直连配置", "error", err)
@@ -1050,4 +1051,40 @@ func workerCountIfEnabled(enabled bool, count int) int {
 		return 0
 	}
 	return count
+}
+
+const siteRebuildNoticeSettingKey = "SiteRebuildNoticePending"
+
+func publishSiteRebuildNoticeIfPending(
+	ctx context.Context,
+	store *database.Store,
+	hub *httpapi.SystemMessageHub,
+	logger *slog.Logger,
+) {
+	if store == nil || hub == nil {
+		return
+	}
+	var notice struct {
+		Pending bool   `json:"pending"`
+		Title   string `json:"title"`
+		Message string `json:"message"`
+	}
+	found, err := store.GetSetting(ctx, siteRebuildNoticeSettingKey, &notice)
+	if err != nil || !found || !notice.Pending {
+		return
+	}
+	title := strings.TrimSpace(notice.Title)
+	if title == "" {
+		title = "站点模块已重建"
+	}
+	text := strings.TrimSpace(notice.Message)
+	if text == "" {
+		text = "站点已重建，请重新添加站点"
+	}
+	hub.Put("system", title, text, nil)
+	if logger != nil {
+		logger.Warn(text, "title", title)
+	}
+	notice.Pending = false
+	_ = store.SetSetting(ctx, siteRebuildNoticeSettingKey, notice, false)
 }
