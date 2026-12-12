@@ -4,7 +4,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 	"github.com/moviepilot-go/moviepilot-go/internal/torrentmeta"
 )
@@ -33,7 +32,7 @@ func TestExecuteV2TVCandidatesOutOfRangeFileDoesNotStopBatch(t *testing.T) {
 	fixture.adapter.body = v2TVTestMetainfo(t, "Show.S01E01.mkv", "Show.E9999.mkv")
 	got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
 		[]subscription.Candidate{v2TVExecutionCandidate("full", 1)},
-		[]indexer.Adapter{fixture.adapter}, false)
+		[]SiteAdapter{fixture.adapter}, false)
 	if err != nil || len(got.RemainingEpisodes) != 0 || fixture.execution.calls != 1 {
 		t.Fatalf("result=%#v calls=%d err=%v", got, fixture.execution.calls, err)
 	}

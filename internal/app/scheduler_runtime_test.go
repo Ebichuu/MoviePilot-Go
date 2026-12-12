@@ -198,7 +198,7 @@ func TestSchedulerRuntimeV2FilteringPluginsWorkflowsAndTriggers(t *testing.T) {
 			{ID: 2, Name: "暂停工作流", Timer: "*/20 * * * *", TriggerType: workflow.TriggerTimer, State: workflow.StatePaused},
 		},
 	}
-	wfRT := newWorkflowRuntime(wfStore, nil, nil, nil, nil)
+	wfRT := newWorkflowRuntime(wfStore, nil, nil, nil)
 
 	dm := &fakeDirMonitorRunner{}
 	loc, _ := time.LoadLocation("Asia/Shanghai")

@@ -4,7 +4,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
@@ -44,7 +43,7 @@ func TestV2TVStagesPersistOriginalFileSelectionAndQualityFacts(t *testing.T) {
 			fixture.adapter.body = v2TVTestMetainfo(t, "Show.S01E01.mkv", "Show.S01E02.mkv")
 			candidate := v2TVBestVersionCandidate("stage-contract", 40, 1, tc.title...)
 			got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
-				[]subscription.Candidate{candidate}, []indexer.Adapter{fixture.adapter}, tc.best)
+				[]subscription.Candidate{candidate}, []SiteAdapter{fixture.adapter}, tc.best)
 			if err != nil || len(fixture.submission.calls) != 1 || len(got.AcceptedCandidateKeys) != 1 {
 				t.Fatalf("result=%#v staged=%#v err=%v", got, fixture.submission.calls, err)
 			}

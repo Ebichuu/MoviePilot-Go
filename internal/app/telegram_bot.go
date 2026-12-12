@@ -8,7 +8,8 @@ import (
 	"strings"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
+	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
 	"github.com/moviepilot-go/moviepilot-go/internal/telegrambot"
 )
 
@@ -18,8 +19,7 @@ const telegramSearchLimit = 30
 // telegramServices 是机器人可见的只读业务能力：
 // 搜索、订阅列表、站点列表。新增/下载等写操作仍留在 Web 端。
 type telegramServices struct {
-	search   *indexer.Coordinator
-	registry *indexer.Registry
+	siteSvc  *siteservice.DefaultService
 	store    *database.Store
 	username string
 }
@@ -27,12 +27,11 @@ type telegramServices struct {
 var _ telegrambot.Services = (*telegramServices)(nil)
 
 func newTelegramServices(
-	search *indexer.Coordinator,
-	registry *indexer.Registry,
+	siteSvc *siteservice.DefaultService,
 	store *database.Store,
 	username string,
 ) *telegramServices {
-	return &telegramServices{search: search, registry: registry, store: store, username: username}
+	return &telegramServices{siteSvc: siteSvc, store: store, username: username}
 }
 
 func (s *telegramServices) SearchTitles(
@@ -40,23 +39,28 @@ func (s *telegramServices) SearchTitles(
 	keyword string,
 	limit int,
 ) ([]telegrambot.SearchResult, error) {
-	if s == nil || s.search == nil || s.registry == nil {
+	if s == nil || s.siteSvc == nil {
 		return nil, errors.New("搜索服务未就绪")
 	}
-	adapters := s.registry.Snapshot()
-	if len(adapters) == 0 {
+	if len(s.siteSvc.EnabledSiteSettings()) == 0 {
 		return nil, errors.New("没有启用的站点")
 	}
 	if limit <= 0 || limit > telegramSearchLimit {
 		limit = telegramSearchLimit
 	}
-	resources, err := s.search.Search(ctx, adapters, indexer.Query{
+	siteResults, err := s.siteSvc.Search(ctx, sitesvc.SearchRequest{
 		Keyword: strings.TrimSpace(keyword),
-		Page:    1,
+		Page:    0,
 		Limit:   limit,
 	}, nil)
 	if err != nil {
 		return nil, err
+	}
+	var resources []sitesvc.Resource
+	for _, sr := range siteResults {
+		if !sr.Status.IsFailure() {
+			resources = append(resources, sr.Resources...)
+		}
 	}
 	results := make([]telegrambot.SearchResult, 0, len(resources))
 	for _, resource := range resources {
@@ -158,11 +162,10 @@ func startTelegramBots(
 	ctx context.Context,
 	logger *slog.Logger,
 	runtime *notificationRuntime,
-	search *indexer.Coordinator,
-	registry *indexer.Registry,
+	siteSvc *siteservice.DefaultService,
 	store *database.Store,
 ) *telegrambot.Manager {
-	return startTelegramBotsWithMedia(ctx, logger, runtime, search, registry, store, nil)
+	return startTelegramBotsWithMedia(ctx, logger, runtime, siteSvc, store, nil)
 }
 
 // startTelegramBotsWithMedia 启动入站轮询管理器并接入完整媒体搜索/订阅/选种下单交互闭环。
@@ -170,15 +173,14 @@ func startTelegramBotsWithMedia(
 	ctx context.Context,
 	logger *slog.Logger,
 	runtime *notificationRuntime,
-	search *indexer.Coordinator,
-	registry *indexer.Registry,
+	siteSvc *siteservice.DefaultService,
 	store *database.Store,
 	media telegrambot.MediaServices,
 ) *telegrambot.Manager {
 	if ctx == nil || logger == nil || runtime == nil {
 		return nil
 	}
-	services := newTelegramServices(search, registry, store, telegramOwnerUsername(ctx, store))
+	services := newTelegramServices(siteSvc, store, telegramOwnerUsername(ctx, store))
 	router := telegrambot.NewRouter(logger, services)
 	if media != nil {
 		router.SetMediaServices(media)

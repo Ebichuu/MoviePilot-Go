@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,8 +9,10 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"sync"
 	"time"
+
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
+	"github.com/moviepilot-go/moviepilot-go/internal/site/defs"
 )
 
 const (
@@ -20,73 +21,6 @@ const (
 	defaultIYUUAuthAPIURL        = "https://api.iyuu.cn/index.php?s=App.User.Login"
 	maxSiteAuthBodyBytes         = 512 << 10
 )
-
-// SiteAuthVerifier 承载 V2 `/api/v1/site/auth` 在线凭据校验的 HTTP 客户端与可注入测试地址。
-type SiteAuthVerifier struct {
-	mu         sync.RWMutex
-	HTTPClient *http.Client
-	IYUUAPIURL string
-	SiteURLs   map[string]string
-}
-
-// NewSiteAuthVerifier 创建带默认超时的站点用户认证校验器。
-func NewSiteAuthVerifier() *SiteAuthVerifier {
-	return &SiteAuthVerifier{
-		HTTPClient: &http.Client{Timeout: 12 * time.Second},
-		IYUUAPIURL: defaultIYUUAuthAPIURL,
-	}
-}
-
-// SetProxy 更新站点用户认证请求的出口代理。
-func (v *SiteAuthVerifier) SetProxy(rawProxy string) error {
-	if v == nil {
-		return nil
-	}
-	trimmed := strings.TrimSpace(rawProxy)
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if trimmed != "" {
-		parsed, err := url.Parse(trimmed)
-		if err != nil {
-			return err
-		}
-		transport.Proxy = http.ProxyURL(parsed)
-	}
-	v.mu.Lock()
-	v.HTTPClient = &http.Client{
-		Timeout:   12 * time.Second,
-		Transport: transport,
-	}
-	v.mu.Unlock()
-	return nil
-}
-
-func (v *SiteAuthVerifier) client() *http.Client {
-	if v != nil {
-		v.mu.RLock()
-		cl := v.HTTPClient
-		v.mu.RUnlock()
-		if cl != nil {
-			return cl
-		}
-	}
-	return &http.Client{Timeout: 12 * time.Second}
-}
-
-func (v *SiteAuthVerifier) iyuuURL() string {
-	if v != nil && strings.TrimSpace(v.IYUUAPIURL) != "" {
-		return strings.TrimSpace(v.IYUUAPIURL)
-	}
-	return defaultIYUUAuthAPIURL
-}
-
-func (v *SiteAuthVerifier) resolveBaseURL(siteKey, defaultURL string) string {
-	if v != nil && len(v.SiteURLs) > 0 {
-		if custom := strings.TrimSpace(v.SiteURLs[strings.ToLower(siteKey)]); custom != "" {
-			return strings.TrimRight(custom, "/")
-		}
-	}
-	return strings.TrimRight(defaultURL, "/")
-}
 
 type authSiteParamDef struct {
 	Name        string `json:"name"`
@@ -99,13 +33,14 @@ type authSiteDef struct {
 	Name    string                      `json:"name"`
 	Icon    string                      `json:"icon,omitempty"`
 	Params  map[string]authSiteParamDef `json:"params"`
+	siteID  int
 	baseURL string
 	domain  string
 	userKey string
 	kind    string // "iyuu" | "nexusphp" | "mteam" | "rousi" | "local"
 }
 
-func builtinAuthSiteCatalog() (order []string, defs map[string]authSiteDef) {
+func builtinAuthSiteCatalog() (order []string, catalog map[string]authSiteDef) {
 	nexusParams := func(userKey, userLabel string) map[string]authSiteParamDef {
 		return map[string]authSiteParamDef{
 			userKey: {
@@ -147,8 +82,9 @@ func builtinAuthSiteCatalog() (order []string, defs map[string]authSiteDef) {
 			def: authSiteDef{
 				Name:    "憨憨 (HHClub)",
 				Params:  nexusParams("username", "用户名"),
-				baseURL: "https://hhanclub.top",
-				domain:  "hhanclub.top",
+				siteID:  73,
+				baseURL: "https://hhanclub.net",
+				domain:  "hhanclub.net",
 				userKey: "username",
 				kind:    "nexusphp",
 			},
@@ -158,6 +94,7 @@ func builtinAuthSiteCatalog() (order []string, defs map[string]authSiteDef) {
 			def: authSiteDef{
 				Name:    "观众 (Audiences)",
 				Params:  nexusParams("uid", "用户ID"),
+				siteID:  62,
 				baseURL: "https://audiences.me",
 				domain:  "audiences.me",
 				userKey: "uid",
@@ -169,6 +106,7 @@ func builtinAuthSiteCatalog() (order []string, defs map[string]authSiteDef) {
 			def: authSiteDef{
 				Name:    "HD杜比 (HDDolby)",
 				Params:  nexusParams("id", "用户ID"),
+				siteID:  52,
 				baseURL: "https://www.uhddolby.com",
 				domain:  "uhddolby.com",
 				userKey: "id",
@@ -180,6 +118,7 @@ func builtinAuthSiteCatalog() (order []string, defs map[string]authSiteDef) {
 			def: authSiteDef{
 				Name:    "织梦 (ZMPT)",
 				Params:  nexusParams("uid", "用户ID"),
+				siteID:  75,
 				baseURL: "https://zmpt.cc",
 				domain:  "zmpt.cc",
 				userKey: "uid",
@@ -191,6 +130,7 @@ func builtinAuthSiteCatalog() (order []string, defs map[string]authSiteDef) {
 			def: authSiteDef{
 				Name:    "自由农场 (FreeFarm)",
 				Params:  nexusParams("uid", "用户ID"),
+				siteID:  66,
 				baseURL: "https://pt.0ff.cc",
 				domain:  "0ff.cc",
 				userKey: "uid",
@@ -202,6 +142,7 @@ func builtinAuthSiteCatalog() (order []string, defs map[string]authSiteDef) {
 			def: authSiteDef{
 				Name:    "红豆饭 (HDFans)",
 				Params:  nexusParams("uid", "用户ID"),
+				siteID:  56,
 				baseURL: "https://hdfans.org",
 				domain:  "hdfans.org",
 				userKey: "uid",
@@ -213,19 +154,9 @@ func builtinAuthSiteCatalog() (order []string, defs map[string]authSiteDef) {
 			def: authSiteDef{
 				Name:    "冬樱 (WinterSakura)",
 				Params:  nexusParams("uid", "用户ID"),
+				siteID:  70,
 				baseURL: "https://wintersakura.net",
 				domain:  "wintersakura.net",
-				userKey: "uid",
-				kind:    "nexusphp",
-			},
-		},
-		{
-			key: "leaves",
-			def: authSiteDef{
-				Name:    "红叶 (Leaves)",
-				Params:  nexusParams("uid", "用户ID"),
-				baseURL: "https://leaves.red",
-				domain:  "leaves.red",
 				userKey: "uid",
 				kind:    "nexusphp",
 			},
@@ -235,19 +166,9 @@ func builtinAuthSiteCatalog() (order []string, defs map[string]authSiteDef) {
 			def: authSiteDef{
 				Name:    "1PTBA",
 				Params:  nexusParams("uid", "用户ID"),
+				siteID:  51,
 				baseURL: "https://1ptba.com",
 				domain:  "1ptba.com",
-				userKey: "uid",
-				kind:    "nexusphp",
-			},
-		},
-		{
-			key: "icc2022",
-			def: authSiteDef{
-				Name:    "ICC2022",
-				Params:  nexusParams("uid", "用户ID"),
-				baseURL: "https://www.icc2022.com",
-				domain:  "icc2022.com",
 				userKey: "uid",
 				kind:    "nexusphp",
 			},
@@ -264,7 +185,8 @@ func builtinAuthSiteCatalog() (order []string, defs map[string]authSiteDef) {
 						Tooltip:     "实验室 → 存取令牌生成的 API Key",
 					},
 				},
-				baseURL: "https://api.m-team.cc",
+				siteID:  23,
+				baseURL: "https://kp.m-team.cc",
 				domain:  "m-team.cc",
 				kind:    "mteam",
 			},
@@ -281,8 +203,9 @@ func builtinAuthSiteCatalog() (order []string, defs map[string]authSiteDef) {
 						Tooltip:     "RousiPro 个人设置中的 Passkey",
 					},
 				},
-				baseURL: "https://rousi.zip",
-				domain:  "rousi.zip",
+				siteID:  86,
+				baseURL: "https://rousi.pro",
+				domain:  "rousi.pro",
 				kind:    "rousi",
 			},
 		},
@@ -304,20 +227,20 @@ func builtinAuthSiteCatalog() (order []string, defs map[string]authSiteDef) {
 	}
 
 	order = make([]string, 0, len(list))
-	defs = make(map[string]authSiteDef, len(list))
+	catalog = make(map[string]authSiteDef, len(list))
 	for _, item := range list {
 		order = append(order, item.key)
-		defs[item.key] = item.def
+		catalog[item.key] = item.def
 	}
-	return order, defs
+	return order, catalog
 }
 
 // listSiteAuth 对应 V2 `GET /api/v1/site/auth`：返回前端 UserAuthDialog / 设置向导使用的可认证站点字典。
 func (d Dependencies) listSiteAuth(w http.ResponseWriter, _ *http.Request) {
-	order, defs := builtinAuthSiteCatalog()
+	order, catalog := builtinAuthSiteCatalog()
 	out := make(map[string]any, len(order))
 	for _, key := range order {
-		def := defs[key]
+		def := catalog[key]
 		out[key] = map[string]any{
 			"name":   def.Name,
 			"icon":   def.Icon,
@@ -367,8 +290,8 @@ func (d Dependencies) updateSiteAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, defs := builtinAuthSiteCatalog()
-	def, exists := defs[req.Site]
+	_, catalog := builtinAuthSiteCatalog()
+	def, exists := catalog[req.Site]
 	if !exists {
 		writeJSON(w, http.StatusOK, Response{
 			Success: false,
@@ -423,18 +346,13 @@ func readAuthParam(params map[string]string, siteKey string, suffixes ...string)
 }
 
 func (d Dependencies) verifySiteUserAuth(ctx context.Context, siteKey string, def authSiteDef, params map[string]string) (bool, string) {
-	verifier := d.SiteAuth
-	if verifier == nil {
-		verifier = NewSiteAuthVerifier()
-	}
-
 	switch def.kind {
 	case "iyuu":
 		sign := readAuthParam(params, siteKey, "sign", "token")
 		if sign == "" {
 			return false, "请输入 IYUU 令牌"
 		}
-		return verifyIYUUToken(ctx, verifier, sign)
+		return d.verifyIYUUToken(ctx, sign)
 
 	case "nexusphp":
 		userVal := readAuthParam(params, siteKey, def.userKey, "uid", "username", "id")
@@ -442,27 +360,69 @@ func (d Dependencies) verifySiteUserAuth(ctx context.Context, siteKey string, de
 		if userVal == "" || passkey == "" {
 			return false, fmt.Sprintf("请完整填写 %s 的认证参数", def.Name)
 		}
-		baseURL := verifier.resolveBaseURL(siteKey, def.baseURL)
-		if custom := d.configuredSiteURLByDomain(ctx, def.domain); custom != "" && (verifier.SiteURLs == nil || verifier.SiteURLs[siteKey] == "") {
-			baseURL = strings.TrimRight(custom, "/")
+		if d.SiteService == nil {
+			return false, "站点服务未初始化"
 		}
-		return verifyNexusPHPPasskey(ctx, verifier.client(), baseURL, def.Name, userVal, passkey)
+		siteURL := d.configuredSiteURLByDomain(ctx, def.domain)
+		if siteURL == "" {
+			siteURL = def.baseURL
+		}
+		res, err := d.SiteService.VerifyCredential(ctx, def.siteID, sitesvc.Credentials{
+			UID:     userVal,
+			Passkey: passkey,
+			SiteURL: siteURL,
+		})
+		if err != nil || !res.Success {
+			msg := res.Message
+			if msg == "" && err != nil {
+				msg = err.Error()
+			}
+			return false, fmt.Sprintf("%s 认证未通过：%s", def.Name, msg)
+		}
+		return true, fmt.Sprintf("%s 用户认证成功", def.Name)
 
 	case "mteam":
 		apiKey := readAuthParam(params, siteKey, "apikey", "key", "token")
 		if apiKey == "" {
 			return false, "请输入 M-Team API 密钥"
 		}
-		baseURL := verifier.resolveBaseURL(siteKey, def.baseURL)
-		return verifyMTeamAPIKey(ctx, verifier.client(), baseURL, apiKey)
+		if d.SiteService == nil {
+			return false, "站点服务未初始化"
+		}
+		res, err := d.SiteService.VerifyCredential(ctx, def.siteID, sitesvc.Credentials{
+			APIKey:  apiKey,
+			SiteURL: def.baseURL,
+		})
+		if err != nil || !res.Success {
+			msg := res.Message
+			if msg == "" && err != nil {
+				msg = err.Error()
+			}
+			return false, "M-Team API 密钥校验未通过：" + msg
+		}
+		return true, "M-Team 用户认证成功"
 
 	case "rousi":
 		passkey := readAuthParam(params, siteKey, "passkey", "apikey", "token")
 		if passkey == "" {
 			return false, "请输入 RousiPro Passkey"
 		}
-		baseURL := verifier.resolveBaseURL(siteKey, def.baseURL)
-		return verifyRousiPasskey(ctx, verifier.client(), baseURL, passkey)
+		if d.SiteService == nil {
+			return false, "站点服务未初始化"
+		}
+		res, err := d.SiteService.VerifyCredential(ctx, def.siteID, sitesvc.Credentials{
+			Passkey: passkey,
+			APIKey:  passkey,
+			SiteURL: def.baseURL,
+		})
+		if err != nil || !res.Success {
+			msg := res.Message
+			if msg == "" && err != nil {
+				msg = err.Error()
+			}
+			return false, "RousiPro Passkey 校验未通过：" + msg
+		}
+		return true, "RousiPro 用户认证成功"
 
 	case "local":
 		target := readAuthParam(params, siteKey, "domain", "site", "name")
@@ -476,8 +436,12 @@ func (d Dependencies) verifySiteUserAuth(ctx context.Context, siteKey string, de
 	}
 }
 
-func verifyIYUUToken(ctx context.Context, verifier *SiteAuthVerifier, token string) (bool, string) {
-	endpoint := verifier.iyuuURL()
+// verifyIYUUToken 校验第三方 IYUU 令牌（不属于 PT 站点，按计划 9.2 保留）。
+func (d Dependencies) verifyIYUUToken(ctx context.Context, token string) (bool, string) {
+	endpoint := strings.TrimSpace(d.IYUUAuthAPIURL)
+	if endpoint == "" {
+		endpoint = defaultIYUUAuthAPIURL
+	}
 	parsed, err := url.Parse(endpoint)
 	if err != nil {
 		return false, "IYUU 认证地址配置无效"
@@ -492,7 +456,11 @@ func verifyIYUUToken(ctx context.Context, verifier *SiteAuthVerifier, token stri
 		return false, "构造 IYUU 认证请求失败"
 	}
 	req.Header.Set("Token", token)
-	resp, err := verifier.client().Do(req)
+	client := d.IYUUHTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 12 * time.Second}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return false, "连接 IYUU 认证服务失败：" + err.Error()
 	}
@@ -523,82 +491,6 @@ func verifyIYUUToken(ctx context.Context, verifier *SiteAuthVerifier, token stri
 		return false, reason
 	}
 	return false, "IYUU 认证响应格式无效"
-}
-
-func verifyNexusPHPPasskey(ctx context.Context, client *http.Client, baseURL, siteName, uidOrUser, passkey string) (bool, string) {
-	rssURL := fmt.Sprintf("%s/torrentrss.php?rows=1&passkey=%s&uid=%s",
-		strings.TrimRight(baseURL, "/"),
-		url.QueryEscape(passkey),
-		url.QueryEscape(uidOrUser),
-	)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rssURL, nil)
-	if err != nil {
-		return false, "构造站点认证请求失败"
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return false, fmt.Sprintf("连接站点 %s 失败：%v", siteName, err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxSiteAuthBodyBytes))
-	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Sprintf("%s 返回 HTTP %d，请检查网络或代理设置", siteName, resp.StatusCode)
-	}
-	lower := strings.ToLower(string(bytes.TrimSpace(body)))
-	if strings.Contains(lower, "invalid passkey") || strings.Contains(lower, "passkey err") || strings.Contains(lower, "unauthorized") {
-		return false, fmt.Sprintf("%s Passkey 校验未通过", siteName)
-	}
-	if strings.Contains(lower, "<rss") || strings.Contains(lower, "<feed") || strings.Contains(lower, "<channel>") {
-		return true, fmt.Sprintf("%s 用户认证成功", siteName)
-	}
-	return false, fmt.Sprintf("%s 未返回有效 RSS 认证数据，请检查用户ID与 Passkey", siteName)
-}
-
-func verifyMTeamAPIKey(ctx context.Context, client *http.Client, baseURL, apiKey string) (bool, string) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/api/member/profile", nil)
-	if err != nil {
-		return false, "构造 M-Team 认证请求失败"
-	}
-	req.Header.Set("x-api-key", apiKey)
-	resp, err := client.Do(req)
-	if err != nil {
-		return false, "连接 M-Team API 失败：" + err.Error()
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxSiteAuthBodyBytes))
-	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Sprintf("M-Team API 返回 HTTP %d", resp.StatusCode)
-	}
-	var payload struct {
-		Code    any    `json:"code"`
-		Message string `json:"message"`
-	}
-	if err := json.Unmarshal(body, &payload); err == nil {
-		if fmt.Sprint(payload.Code) == "0" {
-			return true, "M-Team 用户认证成功"
-		}
-		if strings.TrimSpace(payload.Message) != "" {
-			return false, payload.Message
-		}
-	}
-	return false, "M-Team API 密钥校验未通过"
-}
-
-func verifyRousiPasskey(ctx context.Context, client *http.Client, baseURL, passkey string) (bool, string) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/api/v1/profile", nil)
-	if err != nil {
-		return false, "构造 RousiPro 认证请求失败"
-	}
-	req.Header.Set("Authorization", "Bearer "+passkey)
-	resp, err := client.Do(req)
-	if err != nil {
-		return false, "连接 RousiPro 失败：" + err.Error()
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusOK {
-		return true, "RousiPro 用户认证成功"
-	}
-	return false, fmt.Sprintf("RousiPro Passkey 校验未通过（HTTP %d）", resp.StatusCode)
 }
 
 func (d Dependencies) configuredSiteURLByDomain(ctx context.Context, wantedDomain string) string {
@@ -641,17 +533,14 @@ func (d Dependencies) verifyLocalConfiguredSiteAuth(ctx context.Context, target 
 		if rErr != nil {
 			runtimeSite = s
 		}
-		if d.BuildSiteAdapter != nil && d.Search != nil {
-			adapter, buildErr := d.BuildSiteAdapter(runtimeSite)
-			if buildErr == nil && adapter != nil {
-				testCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-				res := d.Search.TestSite(testCtx, adapter)
-				cancel()
-				if res.Success {
-					return true, fmt.Sprintf("已通过本地站点【%s】连通性认证", s.Name)
-				}
-				return false, fmt.Sprintf("站点【%s】连通性测试未通过：%s", s.Name, res.Message)
+		if d.SiteService != nil {
+			testCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			res, _ := d.SiteService.Test(testCtx, s.ID)
+			cancel()
+			if res.Success {
+				return true, fmt.Sprintf("已通过本地站点【%s】连通性认证", s.Name)
 			}
+			return false, fmt.Sprintf("站点【%s】连通性测试未通过：%s", s.Name, res.Message)
 		}
 		for _, secretKey := range []string{"cookie", "apikey", "passkey", "token"} {
 			if v, ok := runtimeSite.Config[secretKey].(string); ok && strings.TrimSpace(v) != "" {
@@ -715,13 +604,13 @@ func (d Dependencies) isEnvSiteAuthConfigured() bool {
 		}
 		return ""
 	}
-	_, defs := builtinAuthSiteCatalog()
+	_, catalog := builtinAuthSiteCatalog()
 	for _, part := range strings.Split(authSite, ",") {
 		siteKey := strings.ToLower(strings.TrimSpace(part))
 		if siteKey == "" {
 			continue
 		}
-		def, ok := defs[siteKey]
+		def, ok := catalog[siteKey]
 		if !ok {
 			continue
 		}
@@ -740,57 +629,56 @@ func (d Dependencies) isEnvSiteAuthConfigured() bool {
 	return false
 }
 
-// supportingSites 对应 V2 `GET /api/v1/site/supporting`（前端「关于 → 支持的站点」展示）。
+// supportingSites 对应 V2 `GET /api/v1/site/supporting`：动态从站点定义目录输出全部可添加站点（含外部覆盖目录）。
 func (d Dependencies) supportingSites(w http.ResponseWriter, r *http.Request) {
-	result := map[string]any{
-		"m-team.cc":        map[string]any{"name": "馒头 (M-Team)", "url": "https://kp.m-team.cc/", "public": false},
-		"colapt.com":       map[string]any{"name": "可乐 (Cola)", "url": "https://www.colapt.com/", "public": false},
-		"uhddolby.com":     map[string]any{"name": "HD杜比 (HDDolby)", "url": "https://www.uhddolby.com/", "public": false},
-		"haidan.video":     map[string]any{"name": "海胆之家 (HaiDan)", "url": "https://www.haidan.video/", "public": false},
-		"rousi.zip":        map[string]any{"name": "RousiPro", "url": "https://rousi.zip/", "public": false},
-		"sunnypt.top":      map[string]any{"name": "SunnyPT", "url": "https://sunnypt.top/", "public": false},
-		"yemapt.org":       map[string]any{"name": "YemaPT", "url": "https://www.yemapt.org/", "public": false},
-		"torrentleech.org": map[string]any{"name": "TorrentLeech", "url": "https://www.torrentleech.org/", "public": false},
-		"totheglory.im":    map[string]any{"name": "TTG (ToTheGlory)", "url": "https://totheglory.im/", "public": false},
-		"hhanclub.top":     map[string]any{"name": "憨憨 (HHClub)", "url": "https://hhanclub.top/", "public": false},
-		"audiences.me":     map[string]any{"name": "观众 (Audiences)", "url": "https://audiences.me/", "public": false},
-		"zmpt.cc":          map[string]any{"name": "织梦 (ZMPT)", "url": "https://zmpt.cc/", "public": false},
-		"0ff.cc":           map[string]any{"name": "自由农场 (FreeFarm)", "url": "https://pt.0ff.cc/", "public": false},
-		"hdfans.org":       map[string]any{"name": "红豆饭 (HDFans)", "url": "https://hdfans.org/", "public": false},
-		"wintersakura.net": map[string]any{"name": "冬樱 (WinterSakura)", "url": "https://wintersakura.net/", "public": false},
-		"leaves.red":       map[string]any{"name": "红叶 (Leaves)", "url": "https://leaves.red/", "public": false},
-		"1ptba.com":        map[string]any{"name": "1PTBA", "url": "https://1ptba.com/", "public": false},
-		"icc2022.com":      map[string]any{"name": "ICC2022", "url": "https://www.icc2022.com/", "public": false},
-		"pterclub.com":     map[string]any{"name": "猫站 (PTerClub)", "url": "https://pterclub.com/", "public": false},
-		"ourbits.club":     map[string]any{"name": "我堡 (OurBits)", "url": "https://ourbits.club/", "public": false},
-		"springsunday.net": map[string]any{"name": "春天 (SpringSunday)", "url": "https://springsunday.net/", "public": false},
-		"hdsky.me":         map[string]any{"name": "天空 (HDSky)", "url": "https://hdsky.me/", "public": false},
-		"chdbits.co":       map[string]any{"name": "彩虹岛 (CHDBits)", "url": "https://ptchdbits.co/", "public": false},
-		"keepfrds.com":     map[string]any{"name": "朋友 (FRDS)", "url": "https://pt.keepfrds.com/", "public": false},
-		"hdhome.org":       map[string]any{"name": "家园 (HDHome)", "url": "https://hdhome.org/", "public": false},
-		"btschool.club":    map[string]any{"name": "学校 (BTSCHOOL)", "url": "https://pt.btschool.club/", "public": false},
-		"hdarea.club":      map[string]any{"name": "好大 (HDArea)", "url": "https://hdarea.club/", "public": false},
-		"hdtime.org":       map[string]any{"name": "时间 (HDTime)", "url": "https://hdtime.org/", "public": false},
-		"pttime.org":       map[string]any{"name": "PT时间 (PTTime)", "url": "https://www.pttime.org/", "public": false},
-		"soulvoice.club":   map[string]any{"name": "聆音 (SoulVoice)", "url": "https://pt.soulvoice.club/", "public": false},
+	result := make(map[string]any)
+	var cat sitesvc.Catalog
+	if d.SiteService != nil {
+		cat = d.SiteService.Catalog()
+	}
+	if cat == nil {
+		if loaded, err := defs.Load("", nil); err == nil {
+			cat = loaded
+		}
+	}
+	if cat != nil {
+		for _, def := range cat.Available() {
+			dom := defs.NormalizeHost(def.PrimaryURL())
+			if dom == "" {
+				continue
+			}
+			dom = strings.TrimPrefix(dom, "www.")
+			displayName := def.Name
+			if def.ChineseName != "" && def.ChineseName != def.Name {
+				displayName = fmt.Sprintf("%s (%s)", def.ChineseName, def.Name)
+			}
+			result[dom] = map[string]any{
+				"id":     def.ID,
+				"name":   displayName,
+				"url":    def.PrimaryURL(),
+				"public": def.Public,
+				"schema": def.Schema,
+			}
+		}
 	}
 
 	if store := d.siteStore(); store != nil {
 		if sites, err := store.ListSites(r.Context()); err == nil {
-			for _, site := range sites {
-				dom := siteStatisticDomain(site)
+			for _, s := range sites {
+				dom := siteStatisticDomain(s)
 				if dom == "" {
 					continue
 				}
 				if _, exists := result[dom]; !exists {
-					u := strings.TrimSpace(site.URL)
+					u := strings.TrimSpace(s.URL)
 					if u == "" {
 						u = "https://" + dom + "/"
 					}
 					result[dom] = map[string]any{
-						"name":   site.Name,
+						"id":     s.ID,
+						"name":   s.Name,
 						"url":    u,
-						"public": configInt(site.Config, "public", 0) != 0,
+						"public": configInt(s.Config, "public", 0) != 0,
 					}
 				}
 			}

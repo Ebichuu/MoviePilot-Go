@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/jobs"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
@@ -438,7 +438,7 @@ func rssCachedItem(
 	firstSeenAt time.Time,
 	state string,
 ) database.RSSItem {
-	resource, err := json.Marshal(indexer.Resource{
+	resource, err := json.Marshal(sitesvc.Resource{
 		SiteID: int(siteID), Title: title, DownloadID: downloadID,
 		Seeders: seeders, PublishedAt: firstSeenAt,
 	})

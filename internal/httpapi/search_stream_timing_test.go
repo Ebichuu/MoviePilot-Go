@@ -12,59 +12,51 @@ import (
 
 	"github.com/moviepilot-go/moviepilot-go/internal/auth"
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 )
-
-// blockingSearchAdapter keeps the HTTP handler inside Search until the test
-// has observed the first SSE event at the client boundary.
-type blockingSearchAdapter struct {
-	entered  chan<- struct{}
-	release  <-chan struct{}
-	onCancel chan<- struct{}
-}
-
-func (a *blockingSearchAdapter) Name() string { return "timing-fixture" }
-
-func (a *blockingSearchAdapter) SiteID() int { return 7 }
-
-func (a *blockingSearchAdapter) Search(ctx context.Context, _ indexer.Query) ([]indexer.Resource, error) {
-	select {
-	case a.entered <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	select {
-	case <-a.release:
-		return []indexer.Resource{{Title: "Timing Fixture S01E01"}}, nil
-	case <-ctx.Done():
-		if a.onCancel != nil {
-			a.onCancel <- struct{}{}
-		}
-		return nil, ctx.Err()
-	}
-}
 
 type searchStreamHTTPResult struct {
 	response *http.Response
 	err      error
 }
 
-func newSearchStreamRouter(t *testing.T, adapter indexer.Adapter) (http.Handler, func()) {
-	t.Helper()
-	coordinator, err := indexer.NewCoordinator(1)
-	if err != nil {
-		t.Fatalf("创建搜索协调器失败: %v", err)
-	}
-	authService := auth.NewService(nil, "sse-timing-jwt-secret", "sse-timing-resource-secret", time.Hour)
-	handler := NewRouter(Dependencies{
-		Config: config.Config{MaxRequestBody: 1 << 20, RequestTimeout: 2 * time.Second},
-		Auth:   authService,
-		Search: coordinator,
-		SearchAdapters: []indexer.Adapter{
-			adapter,
+func newBlockingSearchDriver(entered chan<- struct{}, release <-chan struct{}, onCancel chan<- struct{}) *httpapiFakeDriver {
+	return &httpapiFakeDriver{
+		searchFn: func(ctx context.Context, ms sitesvc.MergedSite, _ string, _ string, _ []string, _ int) (sitesvc.SiteResult, error) {
+			select {
+			case entered <- struct{}{}:
+			case <-ctx.Done():
+				return sitesvc.SiteResult{SiteID: ms.Def.ID, Site: ms.EffectiveName(), Status: sitesvc.StatusNetworkError}, ctx.Err()
+			}
+			select {
+			case <-release:
+				return sitesvc.SiteResult{
+					SiteID:    ms.Def.ID,
+					Site:      ms.EffectiveName(),
+					Status:    sitesvc.StatusOK,
+					Resources: []sitesvc.Resource{{SiteID: ms.Def.ID, Site: ms.EffectiveName(), Title: "Timing Fixture S01E01"}},
+				}, nil
+			case <-ctx.Done():
+				if onCancel != nil {
+					onCancel <- struct{}{}
+				}
+				return sitesvc.SiteResult{SiteID: ms.Def.ID, Site: ms.EffectiveName(), Status: sitesvc.StatusNetworkError}, ctx.Err()
+			}
 		},
+	}
+}
+
+func newSearchStreamRouter(t *testing.T, drv *httpapiFakeDriver) http.Handler {
+	t.Helper()
+	siteSvc := newTestHTTPAPISiteService(t, testSiteSpec{
+		ID: 7, Key: "timing-fixture", Name: "timing-fixture", Driver: drv,
 	})
-	return handler, coordinator.Close
+	authService := auth.NewService(nil, "sse-timing-jwt-secret", "sse-timing-resource-secret", time.Hour)
+	return NewRouter(Dependencies{
+		Config:      config.Config{MaxRequestBody: 1 << 20, RequestTimeout: 2 * time.Second},
+		Auth:        authService,
+		SiteService: siteSvc,
+	})
 }
 
 func startSearchStreamRequest(t *testing.T, serverURL, token string, requestContext context.Context) <-chan searchStreamHTTPResult {
@@ -119,9 +111,7 @@ func awaitSearchStreamResponse(t *testing.T, result <-chan searchStreamHTTPResul
 func TestSearchTitleStreamFlushesFirstEventBeforeHandlerCompletes(t *testing.T) {
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
-	adapter := &blockingSearchAdapter{entered: entered, release: release}
-	handler, closeCoordinator := newSearchStreamRouter(t, adapter)
-	defer closeCoordinator()
+	handler := newSearchStreamRouter(t, newBlockingSearchDriver(entered, release, nil))
 	handlerDone := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(handlerDone)
@@ -132,7 +122,7 @@ func TestSearchTitleStreamFlushesFirstEventBeforeHandlerCompletes(t *testing.T) 
 	requestContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	result := startSearchStreamRequest(t, server.URL, resourceTokenForSSE(t), requestContext)
-	waitForSignal(t, "搜索适配器进入", entered)
+	waitForSignal(t, "搜索驱动进入", entered)
 	response := awaitSearchStreamResponse(t, result)
 	reader := bufio.NewReader(response.Body)
 	firstLine, err := reader.ReadString('\n')
@@ -159,7 +149,7 @@ func TestSearchTitleStreamFlushesFirstEventBeforeHandlerCompletes(t *testing.T) 
 	select {
 	case <-handlerDone:
 	case <-time.After(2 * time.Second):
-		t.Fatal("释放搜索适配器后 handler 未完成")
+		t.Fatal("释放搜索驱动后 handler 未完成")
 	}
 	if _, err := io.ReadAll(response.Body); err != nil {
 		t.Fatalf("读取 SSE 响应失败: %v", err)
@@ -173,9 +163,7 @@ func TestSearchTitleStreamCancelsBlockedSearchOnRequestTimeout(t *testing.T) {
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
 	canceled := make(chan struct{}, 1)
-	adapter := &blockingSearchAdapter{entered: entered, release: release, onCancel: canceled}
-	handler, closeCoordinator := newSearchStreamRouter(t, adapter)
-	defer closeCoordinator()
+	handler := newSearchStreamRouter(t, newBlockingSearchDriver(entered, release, canceled))
 	handlerDone := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(handlerDone)
@@ -186,7 +174,7 @@ func TestSearchTitleStreamCancelsBlockedSearchOnRequestTimeout(t *testing.T) {
 	requestContext, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
 	result := startSearchStreamRequest(t, server.URL, resourceTokenForSSE(t), requestContext)
-	waitForSignal(t, "搜索适配器进入", entered)
+	waitForSignal(t, "搜索驱动进入", entered)
 	response := awaitSearchStreamResponse(t, result)
 	reader := bufio.NewReader(response.Body)
 	firstLine, err := reader.ReadString('\n')
@@ -207,10 +195,7 @@ func TestSearchTitleStreamCancelsBlockedSearchOnRequestTimeout(t *testing.T) {
 }
 
 func TestSearchTitleStreamRejectsInvalidSitesBeforeSSE(t *testing.T) {
-	handler, closeCoordinator := newSearchStreamRouter(t, &blockingSearchAdapter{
-		entered: make(chan struct{}, 1), release: make(chan struct{}),
-	})
-	defer closeCoordinator()
+	handler := newSearchStreamRouter(t, newBlockingSearchDriver(make(chan struct{}, 1), make(chan struct{}), nil))
 	server := httptest.NewServer(handler)
 	defer server.Close()
 

@@ -15,7 +15,7 @@ import (
 
 	"github.com/moviepilot-go/moviepilot-go/internal/auth"
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 )
 
 type fakeSiteStore struct {
@@ -207,7 +207,7 @@ func TestSiteRequestAcceptsV2FieldsAndInfersAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	site, err := input.toSite(true, database.Site{})
+	site, err := input.toSite(true, database.Site{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,20 +422,26 @@ func TestSiteDeleteRetryReloadsPersistedSnapshot(t *testing.T) {
 	}
 }
 
-func TestSiteResourceBrowseUsesSelectedAdapter(t *testing.T) {
-	coordinator, err := indexer.NewCoordinator(1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer coordinator.Close()
-	deps := Dependencies{
-		Search: coordinator,
-		Users:  fakeUserLookup{user: auth.User{ID: 1, SuperUser: true}},
-		SearchAdapters: []indexer.Adapter{searchTestAdapter{
-			id: 1, name: "Fixture", resources: []indexer.Resource{{
-				Title: "Fixture Movie 2026", DetailURL: "https://fixture.example/torrent/1", DownloadURL: "https://fixture.example/download/1",
-			}}},
+func TestSiteResourceBrowseUsesSelectedSite(t *testing.T) {
+	siteSvc := newTestHTTPAPISiteService(t, testSiteSpec{
+		ID: 1, Key: "fixture", Name: "Fixture", URL: "https://fixture.example",
+		Driver: &httpapiFakeDriver{
+			searchFn: func(_ context.Context, ms sitesvc.MergedSite, _ string, _ string, _ []string, _ int) (sitesvc.SiteResult, error) {
+				return sitesvc.SiteResult{
+					SiteID: ms.Def.ID,
+					Site:   ms.EffectiveName(),
+					Status: sitesvc.StatusOK,
+					Resources: []sitesvc.Resource{{
+						SiteID: ms.Def.ID, Site: ms.EffectiveName(),
+						Title: "Fixture Movie 2026", DetailURL: "https://fixture.example/torrent/1", DownloadURL: "https://fixture.example/download/1",
+					}},
+				}, nil
+			},
 		},
+	})
+	deps := Dependencies{
+		SiteService: siteSvc,
+		Users:       fakeUserLookup{user: auth.User{ID: 1, SuperUser: true}},
 	}
 	router := chi.NewRouter()
 	deps.registerSiteCompatibility(router)

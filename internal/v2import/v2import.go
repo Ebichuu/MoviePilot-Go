@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
+	"github.com/moviepilot-go/moviepilot-go/internal/site/defs"
 )
 
 // Options 是迁移参数。
@@ -62,9 +63,10 @@ type Report struct {
 	FinishedAt  time.Time     `json:"finished_at"`
 	DryRun      bool          `json:"dry_run"`
 	Tables      []TableReport `json:"tables"`
-	Warnings    []string      `json:"warnings,omitempty"`
-	SitePreview []string      `json:"site_preview,omitempty"`
-	BackupPath  string        `json:"backup_path,omitempty"`
+	Warnings     []string      `json:"warnings,omitempty"`
+	SitePreview  []string      `json:"site_preview,omitempty"`
+	SkippedSites []string      `json:"skipped_sites,omitempty"`
+	BackupPath   string        `json:"backup_path,omitempty"`
 }
 
 // Written 返回实际写入的总行数。
@@ -104,14 +106,14 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		report.BackupPath = backupPath
 	}
 
-	runner := &runner{opts: opts, source: source, report: &report}
-	for _, spec := range tableSpecs(opts.Resume) {
+	runner := &runner{opts: opts, source: source, report: &report, siteIDMap: make(map[int]int)}
+	if err := runner.previewAndMapSites(ctx); err != nil {
+		report.Warnings = append(report.Warnings, "读取 V2 站点清单失败: "+err.Error())
+	}
+	for _, spec := range runner.tableSpecs(opts.Resume) {
 		if err := runner.runTable(ctx, spec); err != nil {
 			return report, err
 		}
-	}
-	if err := runner.previewSites(ctx); err != nil {
-		report.Warnings = append(report.Warnings, "读取 V2 站点清单失败: "+err.Error())
 	}
 	report.FinishedAt = time.Now().UTC()
 	return report, nil
@@ -157,9 +159,11 @@ type tableSpec struct {
 }
 
 type runner struct {
-	opts   Options
-	source *database.V2SQLite
-	report *Report
+	opts      Options
+	source    *database.V2SQLite
+	report    *Report
+	siteIDMap map[int]int
+	catalog   *defs.Catalog
 }
 
 // runTable 读一张 V2 表，逐行映射并写入目标库。
@@ -209,8 +213,10 @@ func (r *runner) runTable(ctx context.Context, spec tableSpec) error {
 	return nil
 }
 
-// previewSites 列出 V2 站点，仅作提示：站点需要用户按适配器手工重建。
-func (r *runner) previewSites(ctx context.Context) error {
+// previewAndMapSites 读取 V2 站点并按域名对应到新内置站点编号；对不上的跳过并在导入报告里列出。
+func (r *runner) previewAndMapSites(ctx context.Context) error {
+	cat, _ := defs.Load("", nil)
+	r.catalog = cat
 	exists, err := r.source.HasTable(ctx, "site")
 	if err != nil || !exists {
 		return err
@@ -220,35 +226,125 @@ func (r *runner) previewSites(ctx context.Context) error {
 		return err
 	}
 	names := make([]string, 0, len(rows))
+	var skipped []string
 	for _, row := range rows {
+		oldID := int(intValue(row["id"]))
 		name := stringValue(row["name"])
 		domain := stringValue(row["domain"])
+		rawURL := stringValue(row["url"])
 		if name == "" && domain == "" {
 			continue
 		}
+		label := name
 		if domain != "" {
-			names = append(names, name+" ("+domain+")")
-			continue
+			label = name + " (" + domain + ")"
 		}
-		names = append(names, name)
+		matched := false
+		if cat != nil {
+			if def, ok := cat.ByDomain(domain); ok {
+				if oldID > 0 {
+					r.siteIDMap[oldID] = def.ID
+				}
+				label = fmt.Sprintf("%s -> #%d %s", label, def.ID, def.DisplayName())
+				matched = true
+			} else if rawURL != "" {
+				if def, ok := cat.ByDomain(rawURL); ok {
+					if oldID > 0 {
+						r.siteIDMap[oldID] = def.ID
+					}
+					label = fmt.Sprintf("%s -> #%d %s", label, def.ID, def.DisplayName())
+					matched = true
+				}
+			}
+		}
+		if !matched {
+			skipped = append(skipped, label)
+			r.report.Warnings = append(r.report.Warnings, "V2 站点未匹配内置目录已跳过映射: "+label)
+		}
+		names = append(names, label)
 	}
 	sort.Strings(names)
+	sort.Strings(skipped)
 	r.report.SitePreview = names
+	r.report.SkippedSites = skipped
 	return nil
 }
 
 // tableSpecs 按外键依赖顺序排列：先用户（订阅要引用 username），再设置，再业务数据。
-func tableSpecs(resume bool) []tableSpec {
+func (r *runner) tableSpecs(resume bool) []tableSpec {
 	return []tableSpec{
 		{source: "user", target: "users", jsonCol: []string{"permissions"}, mapRow: mapUserRow},
-		{source: "systemconfig", target: "settings", jsonCol: []string{"value"}, mapRow: mapSettingRow},
+		{source: "systemconfig", target: "settings", jsonCol: []string{"value"}, mapRow: func(row map[string]any) (map[string]any, error) {
+			return mapSettingRowWithSiteMap(row, r.siteIDMap)
+		}},
 		{source: "subscribe", target: "subscriptions", jsonCol: []string{"config"},
 			mapRow: func(row map[string]any) (map[string]any, error) {
-				return buildSubscriptionRow(row, resume)
+				return buildSubscriptionRowWithSiteMap(row, resume, r.siteIDMap)
 			}},
 		{source: "siteuserdata", target: "site_userdata", jsonCol: []string{"seeding_info", "message_unread_contents"}, mapRow: mapSiteUserdataRow},
 		{source: "sitestatistic", target: "site_statistics", jsonCol: []string{"note"}, mapRow: mapSiteStatisticRow},
 	}
+}
+
+func remapSiteIDSlice(raw any, siteIDMap map[int]int) any {
+	if len(siteIDMap) == 0 || raw == nil {
+		return raw
+	}
+	var parsed any = raw
+	if text, ok := raw.(string); ok {
+		trimmed := strings.TrimSpace(text)
+		if strings.HasPrefix(trimmed, "[") {
+			var decoded []any
+			if json.Unmarshal([]byte(trimmed), &decoded) == nil {
+				parsed = decoded
+			}
+		}
+	}
+	arr, ok := parsed.([]any)
+	if !ok {
+		return raw
+	}
+	mapped := make([]int, 0, len(arr))
+	seen := make(map[int]struct{})
+	for _, item := range arr {
+		oldID := int(intValue(item))
+		if newID, found := siteIDMap[oldID]; found {
+			if _, dup := seen[newID]; !dup {
+				seen[newID] = struct{}{}
+				mapped = append(mapped, newID)
+			}
+		}
+	}
+	return mapped
+}
+
+func mapSettingRowWithSiteMap(row map[string]any, siteIDMap map[int]int) (map[string]any, error) {
+	mapped, err := mapSettingRow(row)
+	if err != nil || mapped == nil {
+		return mapped, err
+	}
+	key, _ := mapped["key"].(string)
+	if (key == "IndexerSites" || key == "RssSites") && len(siteIDMap) > 0 {
+		mapped["value"] = remapSiteIDSlice(mapped["value"], siteIDMap)
+	}
+	return mapped, nil
+}
+
+func buildSubscriptionRowWithSiteMap(row map[string]any, resume bool, siteIDMap map[int]int) (map[string]any, error) {
+	mapped, err := buildSubscriptionRow(row, resume)
+	if err != nil || mapped == nil {
+		return mapped, err
+	}
+	if len(siteIDMap) > 0 {
+		if cfg, ok := mapped["config"].(map[string]any); ok {
+			if v2, ok := cfg["v2"].(map[string]any); ok {
+				if rawSites, exists := v2["sites"]; exists {
+					v2["sites"] = remapSiteIDSlice(rawSites, siteIDMap)
+				}
+			}
+		}
+	}
+	return mapped, nil
 }
 
 // mapUserRow 映射 V2 `user` → `users`。

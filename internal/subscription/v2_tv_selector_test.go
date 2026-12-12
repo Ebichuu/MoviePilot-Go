@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 )
 
@@ -382,7 +382,7 @@ func TestNewV2TVCandidatePreservesFullTitleEpisodeRange(t *testing.T) {
 	}
 	got, err := NewV2TVCandidate(Candidate{
 		Key:             "range",
-		Resource:        indexer.Resource{Title: "Example.S01E01-E02"},
+		Resource:        site.Resource{Title: "Example.S01E01-E02"},
 		Parsed:          parsed,
 		CoveredEpisodes: []Episode{{Season: 1, Episode: 1}},
 	})

@@ -2,29 +2,35 @@ package app
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/PuerkitoBio/goquery"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
 	"github.com/moviepilot-go/moviepilot-go/internal/cookiecloud"
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/httpapi"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
+	"github.com/moviepilot-go/moviepilot-go/internal/site/defs"
+	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
+	"github.com/moviepilot-go/moviepilot-go/internal/site/transport"
 )
 
-// cookieCloudSyncer 把 V2 CookieCloud 同步接到 Go 站点存储。
+// cookieCloudSyncer 把 V2 CookieCloud 同步接到 Go 站点存储与统一站点服务。
 type cookieCloudSyncer struct {
-	helper       *cookiecloud.Helper
-	store        *database.Store
-	blacklist    []string
-	envSettings  *config.EnvironmentSettings
-	search       *indexer.Coordinator
-	siteHTTP     *indexer.HTTPClient
-	buildAdapter func(database.Site) (indexer.Adapter, error)
-	reloadSites  func(context.Context) error
+	helper      *cookiecloud.Helper
+	store       *database.Store
+	blacklist   []string
+	envSettings *config.EnvironmentSettings
+	siteSvc     *siteservice.DefaultService
+	reloadSites func(context.Context) error
 }
 
 func (s *cookieCloudSyncer) SetEnvSettings(env *config.EnvironmentSettings) {
@@ -37,9 +43,7 @@ func newCookieCloudSyncer(
 	cfg config.Config,
 	store *database.Store,
 	cloudClient *http.Client,
-	search *indexer.Coordinator,
-	siteHTTP *indexer.HTTPClient,
-	buildAdapter func(database.Site) (indexer.Adapter, error),
+	siteSvc *siteservice.DefaultService,
 	reloadSites func(context.Context) error,
 ) *cookieCloudSyncer {
 	if store == nil ||
@@ -55,8 +59,11 @@ func newCookieCloudSyncer(
 		LocalDir:    cfg.CookieCloudCookiePath,
 	}, cloudClient)
 	return &cookieCloudSyncer{
-		helper: helper, store: store, blacklist: cfg.CookieCloudBlacklist,
-		search: search, siteHTTP: siteHTTP, buildAdapter: buildAdapter, reloadSites: reloadSites,
+		helper:      helper,
+		store:       store,
+		blacklist:   cfg.CookieCloudBlacklist,
+		siteSvc:     siteSvc,
+		reloadSites: reloadSites,
 	}
 }
 
@@ -65,17 +72,15 @@ func (s *cookieCloudSyncer) SyncCookieCloud(ctx context.Context) (string, error)
 	if s == nil || s.helper == nil || s.store == nil {
 		return "", errors.New("CookieCloud 未配置")
 	}
-	siteStore := &cookieCloudSiteStore{store: s.store, siteHTTP: s.siteHTTP}
-	directory := &cookieCloudSiteDirectory{store: s.store}
-	service, err := cookiecloud.NewSyncService(
+	siteStore := &cookieCloudSiteStore{store: s.store, siteSvc: s.siteSvc}
+	directory := &cookieCloudSiteDirectory{store: s.store, siteSvc: s.siteSvc}
+	svc, err := cookiecloud.NewSyncService(
 		s.helper,
 		siteStore,
-		&cookieCloudConnectivityTester{
-			store: s.store, search: s.search, siteHTTP: s.siteHTTP, buildAdapter: s.buildAdapter,
-		},
+		&cookieCloudConnectivityTester{siteSvc: s.siteSvc},
 		directory,
-		cookieCloudRSSResolver{siteHTTP: s.siteHTTP},
-		nil, // 当前 Go 运行时没有 V2 SiteUpdated 的消费者总线。
+		cookieCloudRSSResolver{siteSvc: s.siteSvc},
+		nil,
 	)
 	if err != nil {
 		return "", err
@@ -86,7 +91,7 @@ func (s *cookieCloudSyncer) SyncCookieCloud(ctx context.Context) (string, error)
 			blacklist = append(append([]string(nil), blacklist...), dynamic...)
 		}
 	}
-	result, syncErr := service.Sync(ctx, cookiecloud.SyncOptions{Blacklist: blacklist})
+	result, syncErr := svc.Sync(ctx, cookiecloud.SyncOptions{Blacklist: blacklist})
 	reloadErr := siteStore.reloadIfChanged(ctx, s.reloadSites)
 	if syncErr != nil || reloadErr != nil {
 		return "", errors.Join(syncErr, reloadErr)
@@ -94,147 +99,207 @@ func (s *cookieCloudSyncer) SyncCookieCloud(ctx context.Context) (string, error)
 	return result.Message, nil
 }
 
-// cookieCloudSiteDirectory reads the currently maintained config metadata. It
-// intentionally does not ship a guessed replacement for V2's external schema.
 type cookieCloudSiteDirectory struct {
-	store *database.Store
+	store   *database.Store
+	siteSvc *siteservice.DefaultService
 }
 
-func (d *cookieCloudSiteDirectory) entries(ctx context.Context) ([]indexer.SiteDirectoryEntry, error) {
-	if d == nil || d.store == nil || ctx == nil {
-		return nil, errors.New("站点目录未初始化")
+func (d *cookieCloudSiteDirectory) catalog() sitesvc.Catalog {
+	if d != nil && d.siteSvc != nil && d.siteSvc.Catalog() != nil {
+		return d.siteSvc.Catalog()
 	}
-	sites, err := d.store.ListSites(ctx)
-	if err != nil {
-		return nil, err
+	if loaded, err := defs.Load("", nil); err == nil {
+		return loaded
 	}
-	builtin := indexer.BuiltinSiteCatalog()
-	entries := make([]indexer.SiteDirectoryEntry, 0, len(sites)+len(builtin))
-	for _, site := range sites {
-		entry := indexer.SiteDirectoryEntryFromConfig(site.Name, site.Domain, site.Adapter, site.Config)
-		if strings.TrimSpace(site.Domain) != "" && !strings.EqualFold(strings.TrimSpace(site.Domain), strings.TrimSpace(entry.Domain)) {
-			entry.ExtDomains = append(entry.ExtDomains, site.Domain)
-		}
-		entries = append(entries, entry)
-	}
-	entries = append(entries, builtin...)
-	return entries, nil
-}
-
-func (d *cookieCloudSiteDirectory) directory(ctx context.Context) (*indexer.SiteDirectory, error) {
-	entries, err := d.entries(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return indexer.NewSiteDirectory(entries), nil
+	return nil
 }
 
 func (d *cookieCloudSiteDirectory) SiteCategories(
 	ctx context.Context,
 	domain string,
 ) ([]map[string]any, bool, error) {
-	directory, err := d.directory(ctx)
-	if err != nil {
-		return nil, false, err
+	cat := d.catalog()
+	if cat == nil {
+		return nil, false, errors.New("站点目录未初始化")
 	}
-	return directory.SiteCategories(ctx, domain)
+	def, ok := cat.ByDomain(domain)
+	if !ok {
+		return nil, false, nil
+	}
+	flat := def.FlatCategories()
+	out := make([]map[string]any, 0, len(flat))
+	for _, opt := range flat {
+		out = append(out, map[string]any{
+			"id":   opt.ID,
+			"cat":  opt.Name,
+			"desc": opt.Name,
+		})
+	}
+	return out, true, nil
 }
 
 func (d *cookieCloudSiteDirectory) IndexerByDomain(
 	ctx context.Context,
 	domain string,
 ) (cookiecloud.Indexer, bool, error) {
-	directory, err := d.directory(ctx)
-	if err != nil {
-		return cookiecloud.Indexer{}, false, err
+	cat := d.catalog()
+	if cat != nil {
+		if def, ok := cat.ByDomain(domain); ok {
+			var extDomains []string
+			for _, u := range append(append([]string(nil), def.URLs...), def.LegacyURLs...) {
+				if h := defs.NormalizeHost(u); h != "" {
+					extDomains = append(extDomains, h)
+				}
+			}
+			primaryHost := defs.NormalizeHost(def.PrimaryURL())
+			return cookiecloud.Indexer{
+				Name:       def.DisplayName(),
+				Domain:     primaryHost,
+				Adapter:    def.Schema,
+				ExtDomains: extDomains,
+				Public:     def.Public,
+				Config:     map[string]any{"site_id": def.ID},
+			}, true, nil
+		}
 	}
-	entry, found := directory.Lookup(domain)
-	if !found {
-		return cookiecloud.Indexer{}, false, nil
+	if d != nil && d.store != nil {
+		if sites, err := d.store.ListSites(ctx); err == nil {
+			for _, rec := range sites {
+				if siteMatchesCookieDomain(rec, domain, cat) {
+					return cookiecloud.Indexer{
+						Name:    rec.Name,
+						Domain:  rec.Domain,
+						Adapter: rec.Adapter,
+						Public:  configBoolValue(rec.Config, "public"),
+						Config:  cloneCookieCloudConfig(rec.Config),
+					}, true, nil
+				}
+			}
+		}
 	}
-	return cookiecloud.Indexer{
-		Name: entry.Name, Domain: entry.Domain, Adapter: entry.Adapter,
-		ExtDomains: append([]string(nil), entry.ExtDomains...), Public: entry.Public,
-		Config: entry.Config,
-	}, true, nil
+	return cookiecloud.Indexer{}, false, nil
 }
 
-// cookieCloudConnectivityTester uses the live saved adapter for existing sites
-// and the maintained adapter definition or homepage probe for candidate sites.
 type cookieCloudConnectivityTester struct {
-	store        *database.Store
-	search       *indexer.Coordinator
-	siteHTTP     *indexer.HTTPClient
-	buildAdapter func(database.Site) (indexer.Adapter, error)
+	siteSvc *siteservice.DefaultService
 }
 
 func (t *cookieCloudConnectivityTester) Test(
 	ctx context.Context,
-	site cookiecloud.Site,
+	target cookiecloud.Site,
 ) (bool, string, error) {
-	if t == nil || ctx == nil || t.store == nil {
+	if t == nil || ctx == nil || t.siteSvc == nil {
 		return false, "站点连通性测试未初始化", errors.New("站点连通性测试未初始化")
 	}
 	if err := ctx.Err(); err != nil {
 		return false, "", err
 	}
-	definition := database.Site{
-		ID: site.ID, Name: site.Name, Domain: site.Domain, URL: site.URL,
-		Adapter: site.Adapter, Enabled: true, Config: cloneCookieCloudConfig(site.Config),
-	}
-	if definition.Config == nil {
-		definition.Config = make(map[string]any)
-	}
-	if site.Cookie != "" {
-		definition.Config["cookie"] = site.Cookie
-	}
-	if t.buildAdapter != nil {
-		adapter, err := t.buildAdapter(definition)
-		if err == nil && adapter != nil {
-			if _, supported := adapter.(indexer.SiteTester); supported && t.search != nil {
-				result := t.search.TestSite(ctx, adapter)
-				if result.Success {
-					return true, result.Message, nil
-				}
-				return false, result.Message, errors.New(result.Message)
-			}
+	if target.ID > 0 {
+		if res, err := t.siteSvc.Test(ctx, target.ID); err == nil && res.Success {
+			return true, res.Message, nil
 		}
 	}
-	if t.siteHTTP == nil {
-		return false, "站点 HTTP 客户端未初始化", errors.New("站点 HTTP 客户端未初始化")
+	tr := t.siteSvc.Transport()
+	if tr == nil {
+		return false, "站点出口未初始化", errors.New("站点出口未初始化")
 	}
-	var err error
-	if site.Public {
-		err = t.siteHTTP.TestSiteAvailability(ctx, site.URL, site.Cookie, site.UA)
-	} else {
-		err = t.siteHTTP.TestSiteLoginPage(ctx, site.URL, site.Cookie, site.UA)
-	}
-	if err != nil {
-		return false, "站点连接或登录验证失败", err
+	resp := tr.Do(ctx, transport.Request{
+		SiteName:        target.Name,
+		BaseURL:         target.URL,
+		Method:          http.MethodGet,
+		Cookie:          target.Cookie,
+		UserAgent:       target.UA,
+		Proxy:           target.Proxy,
+		Timeout:         15 * time.Second,
+		SkipPauseCheck:  true,
+		BypassAuthCheck: target.Public,
+	})
+	if resp.Status.IsFailure() {
+		msg := resp.Message
+		if msg == "" {
+			msg = "站点连接或登录验证失败"
+		}
+		err := resp.Err
+		if err == nil {
+			err = errors.New(msg)
+		}
+		return false, msg, err
 	}
 	return true, "连接成功", nil
 }
 
 type cookieCloudRSSResolver struct {
-	siteHTTP *indexer.HTTPClient
+	siteSvc *siteservice.DefaultService
 }
 
-func (r cookieCloudRSSResolver) RSSLink(ctx context.Context, site cookiecloud.Site, cookie string) (string, string) {
-	if r.siteHTTP == nil {
-		return "", "站点 HTTP 客户端未初始化"
+func (r cookieCloudRSSResolver) RSSLink(ctx context.Context, target cookiecloud.Site, cookie string) (string, string) {
+	if r.siteSvc == nil {
+		return "", "站点服务未初始化"
 	}
-	feedURL, err := r.siteHTTP.DiscoverSiteRSS(ctx, site.URL, cookie, site.UA)
+	if target.ID > 0 {
+		if feedURL, err := r.siteSvc.DiscoverRSS(ctx, target.ID); err == nil && feedURL != "" {
+			return feedURL, ""
+		}
+	}
+	tr := r.siteSvc.Transport()
+	if tr == nil || strings.TrimSpace(target.URL) == "" {
+		return "", ""
+	}
+	base, err := url.Parse(strings.TrimSpace(target.URL))
 	if err != nil {
+		return "", ""
+	}
+	resp := tr.Do(ctx, transport.Request{
+		SiteName:        target.Name,
+		BaseURL:         target.URL,
+		Method:          http.MethodGet,
+		Cookie:          cookie,
+		UserAgent:       target.UA,
+		Proxy:           target.Proxy,
+		Timeout:         12 * time.Second,
+		SkipPauseCheck:  true,
+		BypassAuthCheck: true,
+	})
+	if resp.Status.IsFailure() {
 		return "", "读取站点 RSS 声明失败"
 	}
+	if len(resp.Body) == 0 {
+		return "", ""
+	}
+	doc, parseErr := goquery.NewDocumentFromReader(strings.NewReader(string(resp.Body)))
+	if parseErr != nil {
+		return "", ""
+	}
+	var feedURL string
+	doc.Find("head link[rel]").EachWithBreak(func(_ int, sel *goquery.Selection) bool {
+		rel := strings.ToLower(sel.AttrOr("rel", ""))
+		mediaType := strings.ToLower(sel.AttrOr("type", ""))
+		if !strings.Contains(rel, "alternate") || (!strings.Contains(mediaType, "rss") && !strings.Contains(mediaType, "atom") && !strings.Contains(mediaType, "xml")) {
+			return true
+		}
+		if href := strings.TrimSpace(sel.AttrOr("href", "")); href != "" {
+			if u, uerr := url.Parse(href); uerr == nil {
+				feedURL = base.ResolveReference(u).String()
+				return false
+			}
+		}
+		return true
+	})
 	return feedURL, ""
 }
 
 type cookieCloudSiteStore struct {
-	store    *database.Store
-	siteHTTP *indexer.HTTPClient
-	mu       sync.Mutex
-	dirty    bool
+	store   *database.Store
+	siteSvc *siteservice.DefaultService
+	mu      sync.Mutex
+	dirty   bool
+}
+
+func (a *cookieCloudSiteStore) catalog() sitesvc.Catalog {
+	if a != nil && a.siteSvc != nil {
+		return a.siteSvc.Catalog()
+	}
+	return nil
 }
 
 func (a *cookieCloudSiteStore) SiteByDomain(
@@ -245,11 +310,12 @@ func (a *cookieCloudSiteStore) SiteByDomain(
 	if err != nil {
 		return cookiecloud.Site{}, false, err
 	}
-	for _, site := range sites {
-		if !siteMatchesCookieDomain(site, domain) {
+	cat := a.catalog()
+	for _, rec := range sites {
+		if !siteMatchesCookieDomain(rec, domain, cat) {
 			continue
 		}
-		runtimeSite, err := a.store.RuntimeSiteByID(ctx, site.ID)
+		runtimeSite, err := a.store.RuntimeSiteByID(ctx, rec.ID)
 		if err != nil {
 			return cookiecloud.Site{}, false, err
 		}
@@ -266,38 +332,43 @@ func (a *cookieCloudSiteStore) UpdateRSS(ctx context.Context, domain, rss string
 	return a.updateConfig(ctx, domain, "rss", rss, false)
 }
 
-func (a *cookieCloudSiteStore) AddSite(ctx context.Context, site cookiecloud.Site) error {
-	if a == nil || a.store == nil || strings.TrimSpace(site.Adapter) == "" {
+func (a *cookieCloudSiteStore) AddSite(ctx context.Context, target cookiecloud.Site) error {
+	if a == nil || a.store == nil || strings.TrimSpace(target.Adapter) == "" {
 		return errors.New("新增站点定义不完整")
 	}
-	config := cloneCookieCloudConfig(site.Config)
-	if config == nil {
-		config = make(map[string]any)
+	cfg := cloneCookieCloudConfig(target.Config)
+	if cfg == nil {
+		cfg = make(map[string]any)
 	}
-	config["cookie"] = site.Cookie
-	config["public"] = site.Public
-	if site.RSS != "" {
-		config["rss"] = site.RSS
+	cfg["cookie"] = target.Cookie
+	cfg["public"] = target.Public
+	if _, hasInterval := cfg["rss_interval"]; !hasInterval {
+		cfg["rss_interval"] = 30
 	}
-	if a.siteHTTP != nil {
-		ua := strings.TrimSpace(site.UA)
-		if ua == "" {
-			ua = siteIconDefaultBrowserU
-		}
-		iconCtx := indexer.WithSiteProxy(ctx, site.Proxy)
-		iconURL, iconBase64, iconErr := a.siteHTTP.DiscoverSiteFavicon(iconCtx, site.URL, site.Cookie, ua)
-		if iconErr != nil || strings.TrimSpace(iconBase64) == "" {
-			if directURL, directB64, derr := a.siteHTTP.FetchSiteFaviconDirect(iconCtx, site.URL, site.Cookie, ua); derr == nil && strings.TrimSpace(directB64) != "" {
-				iconURL, iconBase64 = directURL, directB64
+	if target.RSS != "" {
+		cfg["rss"] = target.RSS
+	}
+	siteID := target.ID
+	if siteID <= 0 {
+		if cat := a.catalog(); cat != nil {
+			if def, ok := cat.ByDomain(target.Domain); ok {
+				siteID = def.ID
+			} else if def, ok := cat.ByDomain(target.URL); ok {
+				siteID = def.ID
 			}
 		}
-		if iconURL != "" || iconBase64 != "" {
-			config["_site_icon"] = map[string]any{"url": iconURL, "base64": iconBase64}
-		}
+	}
+	if iconURL, iconB64 := a.fetchIconViaTransport(ctx, target.URL, target.Cookie, target.UA, target.Proxy); iconURL != "" || iconB64 != "" {
+		cfg["_site_icon"] = map[string]any{"url": iconURL, "base64": iconB64}
 	}
 	_, err := a.store.UpsertSite(ctx, database.Site{
-		Name: site.Name, Domain: site.Domain, URL: site.URL, Adapter: site.Adapter,
-		Enabled: true, Config: config,
+		ID:      siteID,
+		Name:    target.Name,
+		Domain:  target.Domain,
+		URL:     target.URL,
+		Adapter: target.Adapter,
+		Enabled: true,
+		Config:  cfg,
 	})
 	if err != nil {
 		return err
@@ -320,11 +391,12 @@ func (a *cookieCloudSiteStore) updateConfig(
 	if err != nil {
 		return err
 	}
-	for _, site := range sites {
-		if !siteMatchesCookieDomain(site, domain) {
+	cat := a.catalog()
+	for _, rec := range sites {
+		if !siteMatchesCookieDomain(rec, domain, cat) {
 			continue
 		}
-		runtimeSite, err := a.store.RuntimeSiteByID(ctx, site.ID)
+		runtimeSite, err := a.store.RuntimeSiteByID(ctx, rec.ID)
 		if err != nil {
 			return err
 		}
@@ -338,33 +410,38 @@ func (a *cookieCloudSiteStore) updateConfig(
 		}
 		a.markDirty()
 		if refreshIcon {
-			a.cacheSiteIcon(ctx, runtimeSite)
+			if iconURL, iconB64 := a.fetchIconViaTransport(
+				ctx, runtimeSite.URL, stringConfigValue(runtimeSite.Config, "cookie"),
+				stringConfigValue(runtimeSite.Config, "ua"), configBoolValue(runtimeSite.Config, "proxy"),
+			); iconURL != "" || iconB64 != "" {
+				_ = a.store.UpdateSiteIcon(ctx, runtimeSite.Domain, iconURL, iconB64)
+			}
 		}
 		return nil
 	}
 	return nil
 }
 
-func (a *cookieCloudSiteStore) cacheSiteIcon(ctx context.Context, site database.Site) {
-	if a == nil || a.siteHTTP == nil {
-		return
+func (a *cookieCloudSiteStore) fetchIconViaTransport(ctx context.Context, baseURL, cookie, ua string, proxy bool) (string, string) {
+	if a == nil || a.siteSvc == nil || a.siteSvc.Transport() == nil || strings.TrimSpace(baseURL) == "" {
+		return "", ""
 	}
-	cookie := stringConfigValue(site.Config, "cookie")
-	ua := stringConfigValue(site.Config, "ua")
-	if ua == "" {
-		ua = siteIconDefaultBrowserU
+	resp := a.siteSvc.Transport().Do(ctx, transport.Request{
+		BaseURL:         baseURL,
+		PathOrURL:       "/favicon.ico",
+		Method:          http.MethodGet,
+		Cookie:          cookie,
+		UserAgent:       ua,
+		Proxy:           proxy,
+		Timeout:         8 * time.Second,
+		MaxBodyBytes:    128 << 10,
+		SkipPauseCheck:  true,
+		BypassAuthCheck: true,
+	})
+	if resp.Status.IsFailure() || len(resp.Body) == 0 {
+		return "", ""
 	}
-	iconCtx := indexer.WithSiteProxy(ctx, configBoolValue(site.Config, "proxy"))
-	iconURL, iconBase64, err := a.siteHTTP.DiscoverSiteFavicon(iconCtx, site.URL, cookie, ua)
-	if err != nil || strings.TrimSpace(iconBase64) == "" {
-		if directURL, directB64, derr := a.siteHTTP.FetchSiteFaviconDirect(iconCtx, site.URL, cookie, ua); derr == nil && strings.TrimSpace(directB64) != "" {
-			iconURL, iconBase64 = directURL, directB64
-		}
-	}
-	if iconURL == "" && iconBase64 == "" {
-		return
-	}
-	_ = a.store.UpdateSiteIcon(ctx, site.Domain, iconURL, iconBase64)
+	return resp.FinalURL, base64.StdEncoding.EncodeToString(resp.Body)
 }
 
 func (a *cookieCloudSiteStore) markDirty() {
@@ -401,24 +478,27 @@ func (a *cookieCloudSiteStore) reloadIfChanged(ctx context.Context, reload func(
 	return nil
 }
 
-func cookieCloudSiteFromDatabase(site database.Site) cookiecloud.Site {
+func cookieCloudSiteFromDatabase(rec database.Site) cookiecloud.Site {
 	return cookiecloud.Site{
-		ID: site.ID, Name: site.Name, URL: site.URL, Domain: site.Domain, Adapter: site.Adapter,
-		Config: cloneCookieCloudConfig(site.Config), Cookie: stringConfigValue(site.Config, "cookie"),
-		RSS: stringConfigValue(site.Config, "rss"), Public: configBoolValue(site.Config, "public"),
-		Active: site.Enabled, UA: stringConfigValue(site.Config, "ua"),
-		Proxy: configBoolValue(site.Config, "proxy"), Timeout: configIntValue(site.Config, "timeout", 15),
+		ID: rec.ID, Name: rec.Name, URL: rec.URL, Domain: rec.Domain, Adapter: rec.Adapter,
+		Config: cloneCookieCloudConfig(rec.Config), Cookie: stringConfigValue(rec.Config, "cookie"),
+		RSS: stringConfigValue(rec.Config, "rss"), Public: configBoolValue(rec.Config, "public"),
+		Active: rec.Enabled, UA: stringConfigValue(rec.Config, "ua"),
+		Proxy: configBoolValue(rec.Config, "proxy"), Timeout: configIntValue(rec.Config, "timeout", 15),
 	}
 }
 
-func siteMatchesCookieDomain(site database.Site, domain string) bool {
-	if cookiecloud.URLDomain(site.Domain) == domain || cookiecloud.URLDomain(site.URL) == domain {
+func siteMatchesCookieDomain(rec database.Site, domain string, cat sitesvc.Catalog) bool {
+	if cookiecloud.URLDomain(rec.Domain) == domain || cookiecloud.URLDomain(rec.URL) == domain {
 		return true
 	}
-	entry := indexer.SiteDirectoryEntryFromConfig(site.Name, site.Domain, site.Adapter, site.Config)
-	for _, candidate := range append([]string{entry.Domain}, entry.ExtDomains...) {
-		if cookiecloud.URLDomain(candidate) == domain {
-			return true
+	if cat != nil {
+		if def, ok := cat.ByID(rec.ID); ok {
+			for _, u := range append(append([]string(nil), def.URLs...), def.LegacyURLs...) {
+				if cookiecloud.URLDomain(u) == domain {
+					return true
+				}
+			}
 		}
 	}
 	return false

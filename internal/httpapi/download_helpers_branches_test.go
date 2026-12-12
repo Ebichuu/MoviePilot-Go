@@ -7,7 +7,6 @@ import (
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 )
 
 type downloadIntentOwnerFake struct {
@@ -173,9 +172,9 @@ func TestDownloadMediaIdentityBranches(t *testing.T) {
 // 命中但解析器版本未声明、以及完全没有匹配站点。
 func TestDownloadResolverBranches(t *testing.T) {
 	if _, err := (Dependencies{}).downloadResolver(7); !errors.Is(err, errDownloadResolverUnavailable) {
-		t.Fatalf("无注册表 error = %v", err)
+		t.Fatalf("无站点服务 error = %v", err)
 	}
-	deps := Dependencies{SearchRegistry: downloadHTTPRegistry()}
+	deps := Dependencies{SiteService: downloadHTTPSiteService()}
 	if _, err := deps.downloadResolver(0); !errors.Is(err, errDownloadResolverUnavailable) {
 		t.Fatalf("站点 ID 非法 error = %v", err)
 	}
@@ -185,13 +184,5 @@ func TestDownloadResolverBranches(t *testing.T) {
 	resolver, err := deps.downloadResolver(7)
 	if err != nil || resolver == nil {
 		t.Fatalf("命中解析器 = %v, %v", resolver, err)
-	}
-
-	// 声明了站点 ID 但没声明版本的适配器必须被跳过。
-	unversioned := Dependencies{SearchRegistry: indexer.NewRegistry([]indexer.Adapter{
-		downloadHTTPAdapter{siteID: 8, kind: "test", version: 0},
-	})}
-	if _, err := unversioned.downloadResolver(8); !errors.Is(err, errDownloadResolverUnavailable) {
-		t.Fatalf("未声明版本 error = %v", err)
 	}
 }

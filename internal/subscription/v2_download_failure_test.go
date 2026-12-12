@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 )
 
@@ -13,7 +13,7 @@ func TestNewV2DownloadFailureMatchesPythonFingerprint(t *testing.T) {
 
 	season := 1
 	candidate := Candidate{
-		Resource: indexer.Resource{
+		Resource: site.Resource{
 			SiteID: 7, Site: "Fixture", Title: "Example.Show.S01E01-E03",
 			TorrentID: "456", DownloadID: "private-locator", SizeBytes: 1024,
 		},
@@ -40,7 +40,7 @@ func TestNewV2DownloadFailureStoresSelectedEpisodesWithoutChangingFingerprint(t 
 	t.Parallel()
 
 	candidate := Candidate{
-		Resource: indexer.Resource{
+		Resource: site.Resource{
 			Site: "Fixture", Title: "Example.Show.S01", SizeBytes: 2048,
 			DetailURL:  "https://tracker.example/details.php?id=88&passkey=private",
 			DownloadID: "aWQ9ODgKZG93bmhhc2g9cHJpdmF0ZQ",
@@ -76,7 +76,7 @@ func TestNewV2DownloadFailureUsesPythonJSONEncoding(t *testing.T) {
 
 	season := 1
 	candidate := Candidate{
-		Resource: indexer.Resource{Site: "站点<&", Title: "剧集<&", TorrentID: "资源<&", DownloadID: "private"},
+		Resource: site.Resource{Site: "站点<&", Title: "剧集<&", TorrentID: "资源<&", DownloadID: "private"},
 		Parsed:   media.Parse("剧集 S01E01", media.Options{}),
 	}
 	got, ok := NewV2DownloadFailure(
@@ -98,7 +98,7 @@ func TestNewV2DownloadFailureResolvesV2LegacyMediaIdentity(t *testing.T) {
 	t.Parallel()
 
 	candidate := Candidate{
-		Resource: indexer.Resource{SiteID: 7, Title: "Show.S01E01", TorrentID: "42", DownloadID: "private"},
+		Resource: site.Resource{SiteID: 7, Title: "Show.S01E01", TorrentID: "42", DownloadID: "private"},
 		Parsed:   media.Parse("Show.S01E01", media.Options{}),
 	}
 	tests := []struct {

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 )
 
 func optionalText(value string) any {
@@ -27,7 +27,7 @@ func normalizedLabels(labels []string) []string {
 	return result
 }
 
-func volumeFactor(resource indexer.Resource) string {
+func volumeFactor(resource sitesvc.Resource) string {
 	if resource.DownloadVolumeFactor == nil || resource.UploadVolumeFactor == nil {
 		return "未知"
 	}

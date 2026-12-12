@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
@@ -19,7 +20,9 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
+	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
+	"github.com/moviepilot-go/moviepilot-go/internal/site/transport"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 )
 
@@ -360,7 +363,7 @@ func TestSubmitDownloadRejectsInvalidEnclosureAndSite(t *testing.T) {
 	tests := []struct {
 		name      string
 		torrentIn map[string]any
-		registry  *indexer.Registry
+		emptySvc  bool
 	}{
 		{name: "外部 URL", torrentIn: map[string]any{"site": 7, "enclosure": "https://evil.invalid/api/v1/resource/download/7/123"}},
 		{name: "首尾空白", torrentIn: map[string]any{"site": 7, "enclosure": " /api/v1/resource/download/7/123 "}},
@@ -373,19 +376,17 @@ func TestSubmitDownloadRejectsInvalidEnclosureAndSite(t *testing.T) {
 		{
 			name:      "site 未注册",
 			torrentIn: map[string]any{"site": 9, "enclosure": "/api/v1/resource/download/9/123"},
-			registry:  indexer.NewRegistry(nil),
+			emptySvc:  true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			registry := tt.registry
-			if registry == nil {
-				registry = downloadHTTPRegistry()
-			}
 			submission := &fakeDownloadSubmission{}
 			deps := standardDownloadDependencies(standardDownloadRequestStore(), submission)
-			deps.SearchRegistry = registry
+			if tt.emptySvc {
+				deps.SiteService = newTestHTTPAPISiteService(t)
+			}
 			response := httptest.NewRecorder()
 			deps.submitDownload(response, downloadHTTPRequest(downloadRequestBody(t, map[string]any{"torrent_in": tt.torrentIn}), "alice"))
 
@@ -638,41 +639,30 @@ func (s *fakeDownloadSubmission) Submit(
 	return intent.ID, nil
 }
 
-type downloadHTTPAdapter struct {
-	siteID  int
-	kind    string
-	version int16
-}
-
-func (a downloadHTTPAdapter) Name() string { return "download-http-test" }
-
-func (a downloadHTTPAdapter) SiteID() int { return a.siteID }
-
-func (a downloadHTTPAdapter) ResolverKind() string { return a.kind }
-
-func (a downloadHTTPAdapter) ResolverVersion() int16 { return a.version }
-
-func (a downloadHTTPAdapter) Search(context.Context, indexer.Query) ([]indexer.Resource, error) {
-	return nil, nil
-}
-
-func (a downloadHTTPAdapter) ResolveDownload(context.Context, string) (indexer.ResolvedDownload, error) {
-	return indexer.ResolvedDownload{}, nil
-}
-
 func standardDownloadDependencies(store *fakeDownloadRequestStore, submission *fakeDownloadSubmission) Dependencies {
 	return Dependencies{
 		Config:              config.Config{MaxRequestBody: 1 << 20},
-		SearchRegistry:      downloadHTTPRegistry(),
+		SiteService:         downloadHTTPSiteService(),
 		DownloadRequests:    store,
 		DownloadSubmissions: submission,
 	}
 }
 
-func downloadHTTPRegistry() *indexer.Registry {
-	return indexer.NewRegistry([]indexer.Adapter{
-		downloadHTTPAdapter{siteID: 7, kind: "test", version: 1},
+func downloadHTTPSiteService() *siteservice.DefaultService {
+	tr, _ := transport.New(2, 5*time.Second, 1<<20)
+	tr.SetAllowPrivateHosts(true)
+	svc, _ := siteservice.New(siteservice.Config{
+		Transport: tr,
+		Catalog: httpapiFakeCatalog{defs: map[int]sitesvc.Definition{
+			7: {ID: 7, Key: "download-http-test", Name: "download-http-test", Schema: "test", URLs: []string{"https://dl.example"}},
+		}},
+		SettingsLoader: func(context.Context) ([]sitesvc.UserSetting, error) {
+			return []sitesvc.UserSetting{{SiteID: 7, Name: "download-http-test", URL: "https://dl.example", Enabled: true, Searchable: true}}, nil
+		},
+		Drivers: httpapiDriverMap{"download-http-test": &httpapiFakeDriver{kind: "test"}},
 	})
+	_ = svc.Reload(context.Background())
+	return svc
 }
 
 func standardDownloadRequestStore() *fakeDownloadRequestStore {
@@ -784,6 +774,3 @@ func TestSubmitDownloadSelectsDownloadDirByPriority(t *testing.T) {
 
 var _ DownloadRequestStore = (*fakeDownloadRequestStore)(nil)
 var _ DownloadSubmission = (*fakeDownloadSubmission)(nil)
-var _ indexer.Adapter = downloadHTTPAdapter{}
-var _ indexer.SiteIDAdapter = downloadHTTPAdapter{}
-var _ indexer.VersionedDownloadResolver = downloadHTTPAdapter{}

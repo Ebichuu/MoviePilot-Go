@@ -15,7 +15,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/jobs"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
@@ -115,9 +115,9 @@ func TestRSSHandlerPollFiltersHistoricalItemsBeforeRecognition(t *testing.T) {
 	}
 	handler.mediaRecognizer = recognizer
 	handler.now = func() time.Time { return now }
-	adapter.response = indexer.RSSResponse{Items: []indexer.RSSItem{
-		{ItemKey: "sha256:old", Resource: indexer.Resource{SiteID: 7, Title: "Old", Description: "cached", DownloadID: "old"}},
-		{ItemKey: "sha256:new", Resource: indexer.Resource{SiteID: 7, Title: "New", Description: "fresh", DownloadID: "new"}},
+	adapter.response = sitesvc.RSSResult{Items: []sitesvc.RSSItem{
+		{ItemKey: "sha256:old", Resource: sitesvc.Resource{SiteID: 7, Title: "Old", Description: "cached", DownloadID: "old"}},
+		{ItemKey: "sha256:new", Resource: sitesvc.Resource{SiteID: 7, Title: "New", Description: "fresh", DownloadID: "new"}},
 	}}
 	// The adapter snapshot is immutable; construct a handler with the response-bearing adapter.
 	base = mustSubscriptionFlowHandler(t, store, &subscriptionFlowSearcher{}, subscriptionFlowAdapters{adapter}, &subscriptionFlowSubmission{})
@@ -138,11 +138,11 @@ func TestRSSHandlerPollFiltersHistoricalItemsBeforeRecognition(t *testing.T) {
 func TestFilterRSSItemsByHistoricalSignaturesMatchesV2StrictRules(t *testing.T) {
 	t.Parallel()
 	cached := map[string]struct{}{"OldDescription": {}}
-	items := []indexer.RSSItem{
-		{ItemKey: "sha256:old", Resource: indexer.Resource{Title: "Old", Description: "Description"}},
-		{ItemKey: "sha256:same-batch", Resource: indexer.Resource{Title: "Movie", Description: "Description"}},
-		{ItemKey: "sha256:case", Resource: indexer.Resource{Title: "movie", Description: "Description"}},
-		{ItemKey: "sha256:space", Resource: indexer.Resource{Title: "Movie ", Description: "Description"}},
+	items := []sitesvc.RSSItem{
+		{ItemKey: "sha256:old", Resource: sitesvc.Resource{Title: "Old", Description: "Description"}},
+		{ItemKey: "sha256:same-batch", Resource: sitesvc.Resource{Title: "Movie", Description: "Description"}},
+		{ItemKey: "sha256:case", Resource: sitesvc.Resource{Title: "movie", Description: "Description"}},
+		{ItemKey: "sha256:space", Resource: sitesvc.Resource{Title: "Movie ", Description: "Description"}},
 	}
 	got := filterRSSItemsByHistoricalSignatures(cached, items)
 	if len(got) != 3 || got[0].ItemKey != "sha256:same-batch" || got[1].ItemKey != "sha256:case" || got[2].ItemKey != "sha256:space" {
@@ -338,12 +338,12 @@ func TestRSSHandlerExecutesV2TVCandidatesWithV2StateTransitions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			resources := map[int][]indexer.Resource{7: {
+			resources := map[int][]sitesvc.Resource{7: {
 				{SiteID: 7, Site: "rss", Title: "Example.Movie.S01E01.2026.1080p.WEB-DL", DownloadID: "41", Seeders: 20},
 				{SiteID: 7, Site: "rss", Title: "Example.Movie.S01E02.2026.1080p.WEB-DL", DownloadID: "42", Seeders: 10},
 			}}
 
-			matched, err := handler.matchRSSTarget(t.Context(), rssSources([]indexer.Adapter{adapter}), resources, target)
+			matched, err := handler.matchRSSTarget(t.Context(), rssSources([]SiteAdapter{adapter}), resources, target)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -404,9 +404,9 @@ func TestRSSHandlerPollHandlesUnresolvedAndEmptyTVTargets(t *testing.T) {
 			adapter := rssFlowAdapter{
 				subscriptionFlowAdapter: subscriptionFlowAdapter{id: 7, name: "rss", kind: "declarative-rss", version: 1},
 				key:                     "sha256:cursor-empty-tv",
-				response: indexer.RSSResponse{Items: []indexer.RSSItem{{
+				response: sitesvc.RSSResult{Items: []sitesvc.RSSItem{{
 					ItemKey: "sha256:item-empty-tv",
-					Resource: indexer.Resource{
+					Resource: sitesvc.Resource{
 						SiteID: 7, Title: "Example.Movie.S01E02.2026.1080p.WEB-DL", DownloadID: "42",
 					},
 				}}},
@@ -471,9 +471,9 @@ func TestRSSHandlerPollSubmitsKnownTVEpisodes(t *testing.T) {
 	adapter := rssFlowAdapter{
 		subscriptionFlowAdapter: subscriptionFlowAdapter{id: 7, name: "rss", kind: "declarative-rss", version: 1},
 		key:                     "sha256:cursor-known-tv",
-		response: indexer.RSSResponse{Items: []indexer.RSSItem{{
+		response: sitesvc.RSSResult{Items: []sitesvc.RSSItem{{
 			ItemKey: "sha256:item-known-tv",
-			Resource: indexer.Resource{
+			Resource: sitesvc.Resource{
 				SiteID: 7, Title: "Example.Movie.S01E02.2026.1080p.WEB-DL", DownloadID: "42",
 			},
 		}}},
@@ -524,9 +524,9 @@ func TestRSSHandlerPollSubmitsPendingIdentificationWithoutCompleting(t *testing.
 			id: 7, name: "rss", kind: "declarative-rss", version: 1,
 		},
 		key: "sha256:cursor-pending-identification",
-		response: indexer.RSSResponse{Items: []indexer.RSSItem{{
+		response: sitesvc.RSSResult{Items: []sitesvc.RSSItem{{
 			ItemKey: "sha256:item-pending-identification",
-			Resource: indexer.Resource{
+			Resource: sitesvc.Resource{
 				SiteID: 7, Title: "Example.Movie.S01E02.2026.1080p.WEB-DL", DownloadID: "42",
 			},
 		}}},
@@ -783,9 +783,9 @@ func TestRSSHandlerPollIgnoresEpisodeAlreadyInMediaServer(t *testing.T) {
 	adapter := rssFlowAdapter{
 		subscriptionFlowAdapter: subscriptionFlowAdapter{id: 7, name: "rss", kind: "declarative-rss", version: 1},
 		key:                     "sha256:cursor-library-tv",
-		response: indexer.RSSResponse{Items: []indexer.RSSItem{{
+		response: sitesvc.RSSResult{Items: []sitesvc.RSSItem{{
 			ItemKey: "sha256:item-library-tv",
-			Resource: indexer.Resource{
+			Resource: sitesvc.Resource{
 				SiteID: 7, Title: "Example.Movie.S01E02.2026.1080p.WEB-DL", DownloadID: "42",
 			},
 		}}},
@@ -1074,7 +1074,7 @@ func TestRSSHandlerRejects304WithoutValidator(t *testing.T) {
 	store.cursor.NextPollAt = now.Add(-time.Second)
 	adapter := rssFlowAdapter{
 		subscriptionFlowAdapter: subscriptionFlowAdapter{id: 7, name: "rss", kind: "declarative-rss", version: 1},
-		key:                     "sha256:cursor-1", response: indexer.RSSResponse{NotModified: true},
+		key:                     "sha256:cursor-1", response: sitesvc.RSSResult{NotModified: true},
 	}
 	base := mustSubscriptionFlowHandler(t, store, &subscriptionFlowSearcher{}, subscriptionFlowAdapters{adapter}, &subscriptionFlowSubmission{})
 	handler, err := NewRSSHandler(store, base, subscriptionFlowAdapters{adapter}, &rssFlowEnqueuer{})
@@ -1191,9 +1191,9 @@ func TestRSSHandlerMatchReturnsCacheTrimFailure(t *testing.T) {
 func TestBuildRSSPollResultSeparatesSecretLocatorFromPublicURLs(t *testing.T) {
 	t.Parallel()
 	locator := "https://tracker.example/download/42?passkey=fixture#fragment"
-	response := indexer.RSSResponse{Items: []indexer.RSSItem{{
+	response := sitesvc.RSSResult{Items: []sitesvc.RSSItem{{
 		ItemKey: "sha256:item-secret",
-		Resource: indexer.Resource{
+		Resource: sitesvc.Resource{
 			SiteID:      7,
 			Title:       "Fixture.Release.2026.1080p",
 			DownloadID:  locator,
@@ -1225,9 +1225,9 @@ func TestBuildRSSPollResultSeparatesSecretLocatorFromPublicURLs(t *testing.T) {
 
 func TestRSSResourceSnapshotPreservesV2MediaTitleWithoutPublicResourceField(t *testing.T) {
 	t.Parallel()
-	response := indexer.RSSResponse{Items: []indexer.RSSItem{{
+	response := sitesvc.RSSResult{Items: []sitesvc.RSSItem{{
 		ItemKey: "sha256:media-title",
-		Resource: indexer.Resource{
+		Resource: sitesvc.Resource{
 			SiteID:               7,
 			Title:                "Release.S01E01",
 			DownloadID:           "https://tracker.example/download/42",
@@ -1245,7 +1245,7 @@ func TestRSSResourceSnapshotPreservesV2MediaTitleWithoutPublicResourceField(t *t
 	if !strings.Contains(stored, `"_v2_media_title":"Canonical Show"`) {
 		t.Fatalf("stored RSS resource lost V2 media title: %s", stored)
 	}
-	var public indexer.Resource
+	var public sitesvc.Resource
 	if err := json.Unmarshal(result.Items[0].Resource, &public); err != nil {
 		t.Fatalf("json.Unmarshal(public resource) error = %v", err)
 	}
@@ -1267,12 +1267,12 @@ func TestRSSResourceSnapshotPreservesV2MediaTitleWithoutPublicResourceField(t *t
 func TestBuildRSSPollResultSortsAndCapsV2RefreshWindow(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 8, 16, 10, 0, 0, 0, time.UTC)
-	items := make([]indexer.RSSItem, 0, rssMaxRefreshItems+2)
+	items := make([]sitesvc.RSSItem, 0, rssMaxRefreshItems+2)
 	for index := 0; index < rssMaxRefreshItems+2; index++ {
 		value := strconv.Itoa(index)
-		items = append(items, indexer.RSSItem{
+		items = append(items, sitesvc.RSSItem{
 			ItemKey: "sha256:refresh-" + value,
-			Resource: indexer.Resource{
+			Resource: sitesvc.Resource{
 				Title:       "Fixture.Release." + value,
 				DownloadID:  "https://tracker.example/download/" + value,
 				PublishedAt: base.Add(time.Duration(index) * time.Minute),
@@ -1280,7 +1280,7 @@ func TestBuildRSSPollResultSortsAndCapsV2RefreshWindow(t *testing.T) {
 		})
 	}
 
-	result, err := buildRSSPollResult(database.RSSCursor{}, indexer.RSSResponse{Items: items})
+	result, err := buildRSSPollResult(database.RSSCursor{}, sitesvc.RSSResult{Items: items})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1484,15 +1484,15 @@ func (s *rssFlowStore) ListSubscriptionsForRSS(ctx context.Context, cutoff, afte
 type rssFlowAdapter struct {
 	subscriptionFlowAdapter
 	key      string
-	response indexer.RSSResponse
+	response sitesvc.RSSResult
 	noCache  bool
 }
 
 func (a rssFlowAdapter) RSSCursorKey() string { return a.key }
 func (a rssFlowAdapter) RSSNoCache() bool     { return a.noCache }
-func (a rssFlowAdapter) FetchRSS(context.Context, indexer.RSSRequest) (indexer.RSSResponse, error) {
+func (a rssFlowAdapter) FetchRSS(context.Context, sitesvc.RSSRequest) (sitesvc.RSSResult, error) {
 	if a.response.Items == nil && !a.response.NotModified {
-		return indexer.RSSResponse{Items: []indexer.RSSItem{{ItemKey: "sha256:item-1", Resource: indexer.Resource{SiteID: a.id, Title: "Example.Movie.2026.1080p.WEB-DL", DownloadID: "42"}}}}, nil
+		return sitesvc.RSSResult{Items: []sitesvc.RSSItem{{ItemKey: "sha256:item-1", Resource: sitesvc.Resource{SiteID: a.id, Title: "Example.Movie.2026.1080p.WEB-DL", DownloadID: "42"}}}}, nil
 	}
 	return a.response, nil
 }
@@ -1595,5 +1595,5 @@ func (s *subscriptionFlowSubmission) SubmitRSSTargetEpisodes(
 }
 
 var _ RSSStore = (*rssFlowStore)(nil)
-var _ indexer.RSSCursorSource = rssFlowAdapter{}
+var _ RSSCursorSource = rssFlowAdapter{}
 var _ RSSPollEnqueuer = (*rssFlowEnqueuer)(nil)

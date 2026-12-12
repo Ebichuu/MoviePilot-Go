@@ -4,7 +4,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
@@ -68,7 +67,7 @@ func TestExecuteV2TVCandidatesOriginalWholeSeasonStartBoundary(t *testing.T) {
 			candidate := v2TVExecutionCandidate("season-pack", 1, test.titleEpisodes...)
 
 			got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target,
-				fixture.query, []subscription.Candidate{candidate}, []indexer.Adapter{fixture.adapter}, false)
+				fixture.query, []subscription.Candidate{candidate}, []SiteAdapter{fixture.adapter}, false)
 			if err != nil || len(got.RemainingEpisodes) != 0 ||
 				!reflect.DeepEqual(got.AcceptedCandidateKeys, []string{"season-pack"}) ||
 				len(fixture.submission.calls) != 1 || fixture.execution.calls != 1 {

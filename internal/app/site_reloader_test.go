@@ -8,40 +8,51 @@ import (
 	"testing"
 	"time"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
+	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
+	"github.com/moviepilot-go/moviepilot-go/internal/site/transport"
 )
 
-type siteReloaderTestAdapter struct {
-	name string
-}
-
-func (a siteReloaderTestAdapter) Name() string {
-	return a.name
-}
-
-func (a siteReloaderTestAdapter) Search(context.Context, indexer.Query) ([]indexer.Resource, error) {
-	return nil, nil
+func newTestAppSiteService(t *testing.T, cfg siteservice.Config) *siteservice.DefaultService {
+	t.Helper()
+	if cfg.Transport == nil {
+		tr, err := transport.New(2, 5*time.Second, 1<<20)
+		if err != nil {
+			t.Fatalf("transport.New() error = %v", err)
+		}
+		tr.SetAllowPrivateHosts(true)
+		t.Cleanup(tr.CloseIdleConnections)
+		cfg.Transport = tr
+	}
+	svc, err := siteservice.New(cfg)
+	if err != nil {
+		t.Fatalf("siteservice.New() error = %v", err)
+	}
+	return svc
 }
 
 func TestSiteReloaderSerializesReloads(t *testing.T) {
-	registry := indexer.NewRegistry(nil)
 	var activeLoads atomic.Int32
 	var maxActiveLoads atomic.Int32
 	loadEntered := make(chan struct{}, 2)
 	releaseLoad := make(chan struct{})
-	reloader := newSiteReloader(registry, func(context.Context) ([]indexer.Adapter, error) {
-		active := activeLoads.Add(1)
-		for {
-			maximum := maxActiveLoads.Load()
-			if active <= maximum || maxActiveLoads.CompareAndSwap(maximum, active) {
-				break
+
+	svc := newTestAppSiteService(t, siteservice.Config{
+		SettingsLoader: func(context.Context) ([]sitesvc.UserSetting, error) {
+			active := activeLoads.Add(1)
+			for {
+				maximum := maxActiveLoads.Load()
+				if active <= maximum || maxActiveLoads.CompareAndSwap(maximum, active) {
+					break
+				}
 			}
-		}
-		loadEntered <- struct{}{}
-		<-releaseLoad
-		activeLoads.Add(-1)
-		return nil, nil
+			loadEntered <- struct{}{}
+			<-releaseLoad
+			activeLoads.Add(-1)
+			return nil, nil
+		},
 	})
+	reloader := newSiteReloader(svc)
 
 	start := make(chan struct{})
 	var ready sync.WaitGroup
@@ -81,36 +92,48 @@ func TestSiteReloaderSerializesReloads(t *testing.T) {
 	}
 }
 
-func TestSiteReloaderKeepsRegistryOnLoadFailure(t *testing.T) {
-	oldAdapter := siteReloaderTestAdapter{name: "old"}
-	registry := indexer.NewRegistry([]indexer.Adapter{oldAdapter})
+func TestSiteReloaderKeepsSettingsOnLoadFailure(t *testing.T) {
 	loadErr := errors.New("load sites")
-	reloader := newSiteReloader(registry, func(context.Context) ([]indexer.Adapter, error) {
-		return []indexer.Adapter{siteReloaderTestAdapter{name: "new"}}, loadErr
+	first := true
+	svc := newTestAppSiteService(t, siteservice.Config{
+		SettingsLoader: func(context.Context) ([]sitesvc.UserSetting, error) {
+			if first {
+				first = false
+				return []sitesvc.UserSetting{{SiteID: 23, Name: "old", Enabled: true}}, nil
+			}
+			return []sitesvc.UserSetting{{SiteID: 23, Name: "new", Enabled: true}}, loadErr
+		},
 	})
-
+	reloader := newSiteReloader(svc)
+	if err := reloader.Reload(context.Background()); err != nil {
+		t.Fatalf("initial Reload() error = %v", err)
+	}
 	if err := reloader.Reload(context.Background()); !errors.Is(err, loadErr) {
 		t.Fatalf("Reload() error = %v, want %v", err, loadErr)
 	}
-	assertSiteReloaderSnapshot(t, registry, "old")
+	got := svc.EnabledSiteSettings()
+	if len(got) != 1 || got[0].Name != "old" {
+		t.Fatalf("settings after failed reload = %#v, want old", got)
+	}
 }
 
-func TestSiteReloaderReplacesRegistryOnSuccess(t *testing.T) {
-	registry := indexer.NewRegistry([]indexer.Adapter{siteReloaderTestAdapter{name: "old"}})
-	reloader := newSiteReloader(registry, func(context.Context) ([]indexer.Adapter, error) {
-		return []indexer.Adapter{siteReloaderTestAdapter{name: "new"}}, nil
+func TestSiteReloaderReplacesSettingsOnSuccess(t *testing.T) {
+	name := "old"
+	svc := newTestAppSiteService(t, siteservice.Config{
+		SettingsLoader: func(context.Context) ([]sitesvc.UserSetting, error) {
+			return []sitesvc.UserSetting{{SiteID: 23, Name: name, Enabled: true}}, nil
+		},
 	})
-
+	reloader := newSiteReloader(svc)
+	if err := reloader.Reload(context.Background()); err != nil {
+		t.Fatalf("initial Reload() error = %v", err)
+	}
+	name = "new"
 	if err := reloader.Reload(context.Background()); err != nil {
 		t.Fatalf("Reload() error = %v", err)
 	}
-	assertSiteReloaderSnapshot(t, registry, "new")
-}
-
-func assertSiteReloaderSnapshot(t *testing.T, registry *indexer.Registry, wantName string) {
-	t.Helper()
-	snapshot := registry.Snapshot()
-	if len(snapshot) != 1 || snapshot[0].Name() != wantName {
-		t.Fatalf("registry snapshot = %#v, want one adapter named %q", snapshot, wantName)
+	got := svc.EnabledSiteSettings()
+	if len(got) != 1 || got[0].Name != "new" {
+		t.Fatalf("settings after reload = %#v, want new", got)
 	}
 }

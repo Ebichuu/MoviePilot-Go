@@ -15,7 +15,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
@@ -43,15 +43,15 @@ func TestHandlerSubmitsHighestRankedCandidate(t *testing.T) {
 		}},
 	}
 	adapter := subscriptionFlowAdapter{id: 7, name: "fixture", kind: "fixture", version: 1}
-	searcher := &subscriptionFlowSearcher{search: func(_ context.Context, adapters []indexer.Adapter, query indexer.Query, onEvent func(indexer.Event)) ([]indexer.Resource, error) {
+	searcher := &subscriptionFlowSearcher{search: func(_ context.Context, adapters []SiteAdapter, query SearchQuery, onEvent func(SearchEvent)) ([]sitesvc.Resource, error) {
 		if len(adapters) != 1 || query.Keyword != "Example Movie 2026" || query.Limit != 100 {
 			t.Fatalf("search = adapters:%d query:%+v", len(adapters), query)
 		}
-		resources := []indexer.Resource{
+		resources := []sitesvc.Resource{
 			{SiteID: 7, Site: "fixture", Title: "Example.Movie.2026.720p.WEB-DL", DownloadID: "41", Seeders: 100, PriOrder: 80},
 			{SiteID: 7, Site: "fixture", Title: "Example.Movie.2026.1080p.WEB-DL", DownloadID: "42", Seeders: 10, PriOrder: 90},
 		}
-		onEvent(indexer.Event{Site: "fixture", Resources: resources})
+		onEvent(SearchEvent{Site: "fixture", Resources: resources})
 		return resources, nil
 	}}
 	submission := &subscriptionFlowSubmission{}
@@ -116,15 +116,15 @@ func TestHandlerUsesPersistedV2CandidateSortInputs(t *testing.T) {
 	}
 	searcher := &subscriptionFlowSearcher{search: func(
 		_ context.Context,
-		_ []indexer.Adapter,
-		_ indexer.Query,
-		onEvent func(indexer.Event),
-	) ([]indexer.Resource, error) {
-		resources := []indexer.Resource{
+		_ []SiteAdapter,
+		_ SearchQuery,
+		onEvent func(SearchEvent),
+	) ([]sitesvc.Resource, error) {
+		resources := []sitesvc.Resource{
 			{SiteID: 7, Site: "low-upload", Title: "Example.Movie.2026.1080p.WEB-DL", DownloadID: "low", Seeders: 100},
 			{SiteID: 8, Site: "high-upload", Title: "Example.Movie.2026.1080p.WEB-DL", DownloadID: "high", Seeders: 1},
 		}
-		onEvent(indexer.Event{Site: "fixture", Resources: resources})
+		onEvent(SearchEvent{Site: "fixture", Resources: resources})
 		return resources, nil
 	}}
 	submission := &subscriptionFlowSubmission{}
@@ -155,13 +155,13 @@ func TestHandlerPreservesV2UpstreamOrderBeforeStableCandidateSort(t *testing.T) 
 
 	tests := []struct {
 		name              string
-		eventResources    []indexer.Resource
-		returnedResources []indexer.Resource
+		eventResources    []sitesvc.Resource
+		returnedResources []sitesvc.Resource
 		wantSecret        string
 	}{
 		{
 			name: "ignores coordinator return order when seeder is not configured",
-			eventResources: []indexer.Resource{
+			eventResources: []sitesvc.Resource{
 				{
 					SiteID: 7, Site: "fixture", Title: "Example.Movie.2026.1080p.WEB-DL",
 					DownloadID: "upstream-first", Seeders: 1,
@@ -171,7 +171,7 @@ func TestHandlerPreservesV2UpstreamOrderBeforeStableCandidateSort(t *testing.T) 
 					DownloadID: "coordinator-first", Seeders: 100,
 				},
 			},
-			returnedResources: []indexer.Resource{
+			returnedResources: []sitesvc.Resource{
 				{
 					SiteID: 7, Site: "fixture", Title: "Example.Movie.2026.1080p.WEB-DL",
 					DownloadID: "coordinator-first", Seeders: 100,
@@ -200,11 +200,11 @@ func TestHandlerPreservesV2UpstreamOrderBeforeStableCandidateSort(t *testing.T) 
 			}
 			searcher := &subscriptionFlowSearcher{search: func(
 				_ context.Context,
-				_ []indexer.Adapter,
-				_ indexer.Query,
-				onEvent func(indexer.Event),
-			) ([]indexer.Resource, error) {
-				onEvent(indexer.Event{Site: "fixture", Resources: tt.eventResources})
+				_ []SiteAdapter,
+				_ SearchQuery,
+				onEvent func(SearchEvent),
+			) ([]sitesvc.Resource, error) {
+				onEvent(SearchEvent{Site: "fixture", Resources: tt.eventResources})
 				return tt.returnedResources, nil
 			}}
 			submission := &subscriptionFlowSubmission{}
@@ -245,14 +245,14 @@ func TestHandlerMapsV2CandidateSortInputFailureToStorage(t *testing.T) {
 	}
 	searcher := &subscriptionFlowSearcher{search: func(
 		_ context.Context,
-		_ []indexer.Adapter,
-		_ indexer.Query,
-		onEvent func(indexer.Event),
-	) ([]indexer.Resource, error) {
-		resources := []indexer.Resource{{
+		_ []SiteAdapter,
+		_ SearchQuery,
+		onEvent func(SearchEvent),
+	) ([]sitesvc.Resource, error) {
+		resources := []sitesvc.Resource{{
 			SiteID: 7, Site: "fixture", Title: "Example.Movie.2026.1080p.WEB-DL", DownloadID: "42",
 		}}
-		onEvent(indexer.Event{Site: "fixture", Resources: resources})
+		onEvent(SearchEvent{Site: "fixture", Resources: resources})
 		return resources, nil
 	}}
 	submission := &subscriptionFlowSubmission{}
@@ -294,12 +294,12 @@ func TestHandlerUsesPersistedMissingEpisodesAndSubmitsCoverage(t *testing.T) {
 			ID: subscriptionFlowDownloaderID, Name: "Primary", Type: "qbittorrent", Enabled: true, Default: true,
 		}},
 	}
-	searcher := &subscriptionFlowSearcher{search: func(_ context.Context, _ []indexer.Adapter, _ indexer.Query, onEvent func(indexer.Event)) ([]indexer.Resource, error) {
-		resources := []indexer.Resource{
+	searcher := &subscriptionFlowSearcher{search: func(_ context.Context, _ []SiteAdapter, _ SearchQuery, onEvent func(SearchEvent)) ([]sitesvc.Resource, error) {
+		resources := []sitesvc.Resource{
 			{SiteID: 7, Site: "fixture", Title: "Example.Movie.S01E01.2026.1080p.WEB-DL", DownloadID: "41"},
 			{SiteID: 7, Site: "fixture", Title: "Example.Movie.S01E02.2026.1080p.WEB-DL", DownloadID: "42"},
 		}
-		onEvent(indexer.Event{Site: "fixture", Resources: resources})
+		onEvent(SearchEvent{Site: "fixture", Resources: resources})
 		return resources, nil
 	}}
 	submission := &subscriptionFlowSubmission{}
@@ -358,15 +358,15 @@ func TestHandlerExecutesV2TVCandidatesSynchronously(t *testing.T) {
 	}
 	searcher := &subscriptionFlowSearcher{search: func(
 		_ context.Context,
-		_ []indexer.Adapter,
-		_ indexer.Query,
-		onEvent func(indexer.Event),
-	) ([]indexer.Resource, error) {
-		resources := []indexer.Resource{
+		_ []SiteAdapter,
+		_ SearchQuery,
+		onEvent func(SearchEvent),
+	) ([]sitesvc.Resource, error) {
+		resources := []sitesvc.Resource{
 			{SiteID: 7, Site: "fixture", Title: "Example.Movie.S01E01.2026.1080p.WEB-DL", DownloadID: "41", Seeders: 20},
 			{SiteID: 7, Site: "fixture", Title: "Example.Movie.S01E02.2026.1080p.WEB-DL", DownloadID: "42", Seeders: 10},
 		}
-		onEvent(indexer.Event{Site: "fixture", Resources: resources})
+		onEvent(SearchEvent{Site: "fixture", Resources: resources})
 		return resources, nil
 	}}
 	submission := &subscriptionFlowSubmission{}
@@ -490,12 +490,12 @@ func TestHandlerBuildsEmptyTVTargetFromMetadata(t *testing.T) {
 		}},
 	}
 	searchCalls := 0
-	searcher := &subscriptionFlowSearcher{search: func(_ context.Context, _ []indexer.Adapter, _ indexer.Query, onEvent func(indexer.Event)) ([]indexer.Resource, error) {
+	searcher := &subscriptionFlowSearcher{search: func(_ context.Context, _ []SiteAdapter, _ SearchQuery, onEvent func(SearchEvent)) ([]sitesvc.Resource, error) {
 		searchCalls++
-		resources := []indexer.Resource{{
+		resources := []sitesvc.Resource{{
 			SiteID: 7, Site: "fixture", Title: "Example.Movie.S01E02.2026.1080p.WEB-DL", DownloadID: "42",
 		}}
-		onEvent(indexer.Event{Site: "fixture", Resources: resources})
+		onEvent(SearchEvent{Site: "fixture", Resources: resources})
 		return resources, nil
 	}}
 	submission := &subscriptionFlowSubmission{}
@@ -606,13 +606,13 @@ func TestHandlerHandlesUnresolvedAndEmptyTVTargets(t *testing.T) {
 			}}
 			searchCalls := 0
 			searcher := &subscriptionFlowSearcher{search: func(
-				_ context.Context, _ []indexer.Adapter, _ indexer.Query, onEvent func(indexer.Event),
-			) ([]indexer.Resource, error) {
+				_ context.Context, _ []SiteAdapter, _ SearchQuery, onEvent func(SearchEvent),
+			) ([]sitesvc.Resource, error) {
 				searchCalls++
-				resources := []indexer.Resource{{
+				resources := []sitesvc.Resource{{
 					SiteID: 7, Site: "fixture", Title: "Example.Movie.S01E01.2026.1080p.WEB-DL", DownloadID: "42",
 				}}
-				onEvent(indexer.Event{Site: "fixture", Resources: resources})
+				onEvent(SearchEvent{Site: "fixture", Resources: resources})
 				return resources, nil
 			}}
 			submission := &subscriptionFlowSubmission{}
@@ -664,7 +664,7 @@ func TestHandlerMarksActiveWhenAnotherWorkerAcquiredAllMissingEpisodes(t *testin
 		episodes: []subscription.SubscriptionEpisode{},
 	}
 	searchCalls := 0
-	searcher := &subscriptionFlowSearcher{search: func(context.Context, []indexer.Adapter, indexer.Query, func(indexer.Event)) ([]indexer.Resource, error) {
+	searcher := &subscriptionFlowSearcher{search: func(context.Context, []SiteAdapter, SearchQuery, func(SearchEvent)) ([]sitesvc.Resource, error) {
 		searchCalls++
 		return nil, errors.New("search must not run after missing episodes were acquired")
 	}}
@@ -700,9 +700,9 @@ func TestHandlerMarksNoMatchActive(t *testing.T) {
 			return []database.Subscription{target}, nil
 		},
 	}
-	searcher := &subscriptionFlowSearcher{search: func(_ context.Context, _ []indexer.Adapter, _ indexer.Query, onEvent func(indexer.Event)) ([]indexer.Resource, error) {
-		onEvent(indexer.Event{Site: "fixture"})
-		return []indexer.Resource{}, nil
+	searcher := &subscriptionFlowSearcher{search: func(_ context.Context, _ []SiteAdapter, _ SearchQuery, onEvent func(SearchEvent)) ([]sitesvc.Resource, error) {
+		onEvent(SearchEvent{Site: "fixture"})
+		return []sitesvc.Resource{}, nil
 	}}
 	handler := mustSubscriptionFlowHandler(
 		t,
@@ -767,12 +767,12 @@ func TestHandlerPausesPermanentSubscriptionConfigurationErrors(t *testing.T) {
 				return []database.Subscription{target}, nil
 			}
 			searchCalls := 0
-			searcher := &subscriptionFlowSearcher{search: func(_ context.Context, _ []indexer.Adapter, _ indexer.Query, onEvent func(indexer.Event)) ([]indexer.Resource, error) {
+			searcher := &subscriptionFlowSearcher{search: func(_ context.Context, _ []SiteAdapter, _ SearchQuery, onEvent func(SearchEvent)) ([]sitesvc.Resource, error) {
 				searchCalls++
-				resources := []indexer.Resource{{
+				resources := []sitesvc.Resource{{
 					SiteID: 7, Site: "fixture", Title: "Example.Movie.2026.1080p.WEB-DL", DownloadID: "42",
 				}}
-				onEvent(indexer.Event{Site: "fixture", Resources: resources})
+				onEvent(SearchEvent{Site: "fixture", Resources: resources})
 				return resources, nil
 			}}
 			handler := mustSubscriptionFlowHandler(t, store, searcher, tt.adapters, &subscriptionFlowSubmission{})
@@ -798,8 +798,8 @@ func TestHandlerRetriesWhenEverySiteFails(t *testing.T) {
 	store := &subscriptionFlowStore{list: func(context.Context, time.Time, time.Time, int64, int) ([]database.Subscription, error) {
 		return []database.Subscription{target}, nil
 	}}
-	searcher := &subscriptionFlowSearcher{search: func(_ context.Context, _ []indexer.Adapter, _ indexer.Query, onEvent func(indexer.Event)) ([]indexer.Resource, error) {
-		onEvent(indexer.Event{Site: "fixture", Error: sensitiveFailure})
+	searcher := &subscriptionFlowSearcher{search: func(_ context.Context, _ []SiteAdapter, _ SearchQuery, onEvent func(SearchEvent)) ([]sitesvc.Resource, error) {
+		onEvent(SearchEvent{Site: "fixture", Error: sensitiveFailure})
 		return nil, nil
 	}}
 	handler := mustSubscriptionFlowHandler(
@@ -828,8 +828,8 @@ func TestHandlerRetriesWhenSearcherProducesNoSiteEvents(t *testing.T) {
 	handler := mustSubscriptionFlowHandler(
 		t,
 		store,
-		&subscriptionFlowSearcher{search: func(context.Context, []indexer.Adapter, indexer.Query, func(indexer.Event)) ([]indexer.Resource, error) {
-			return []indexer.Resource{}, nil
+		&subscriptionFlowSearcher{search: func(context.Context, []SiteAdapter, SearchQuery, func(SearchEvent)) ([]sitesvc.Resource, error) {
+			return []sitesvc.Resource{}, nil
 		}},
 		subscriptionFlowAdapters{subscriptionFlowAdapter{id: 7, name: "fixture", kind: "fixture", version: 1}},
 		&subscriptionFlowSubmission{},
@@ -914,7 +914,7 @@ func TestCandidateQueryBuildsInitialMissingEpisodes(t *testing.T) {
 
 func TestSelectAdaptersUsesConfiguredOrderAndDeterministicLimit(t *testing.T) {
 	t.Parallel()
-	all := make([]indexer.Adapter, 0, maxSearchAdapters+2)
+	all := make([]SiteAdapter, 0, maxSearchAdapters+2)
 	for siteID := maxSearchAdapters + 2; siteID >= 1; siteID-- {
 		all = append(all, subscriptionFlowAdapter{id: siteID, name: fmt.Sprintf("site-%d", siteID)})
 	}
@@ -923,19 +923,19 @@ func TestSelectAdaptersUsesConfiguredOrderAndDeterministicLimit(t *testing.T) {
 		t.Fatalf("configured adapters = %v", got)
 	}
 	defaults := selectAdapters(all, nil)
-	if len(defaults) != maxSearchAdapters || defaults[0].(indexer.SiteIDAdapter).SiteID() != 1 ||
-		defaults[len(defaults)-1].(indexer.SiteIDAdapter).SiteID() != maxSearchAdapters {
+	if len(defaults) != maxSearchAdapters || defaults[0].(SiteIDAdapter).SiteID() != 1 ||
+		defaults[len(defaults)-1].(SiteIDAdapter).SiteID() != maxSearchAdapters {
 		t.Fatalf("default adapters are not deterministic: first=%d last=%d len=%d",
-			defaults[0].(indexer.SiteIDAdapter).SiteID(),
-			defaults[len(defaults)-1].(indexer.SiteIDAdapter).SiteID(),
+			defaults[0].(SiteIDAdapter).SiteID(),
+			defaults[len(defaults)-1].(SiteIDAdapter).SiteID(),
 			len(defaults))
 	}
 }
 
-func adapterIDs(adapters []indexer.Adapter) []int {
+func adapterIDs(adapters []SiteAdapter) []int {
 	result := make([]int, 0, len(adapters))
 	for _, adapter := range adapters {
-		result = append(result, adapter.(indexer.SiteIDAdapter).SiteID())
+		result = append(result, adapter.(SiteIDAdapter).SiteID())
 	}
 	return result
 }
@@ -1227,22 +1227,22 @@ func (s *subscriptionFlowStore) LoadV2CandidateSortInputs(
 }
 
 type subscriptionFlowSearcher struct {
-	search func(context.Context, []indexer.Adapter, indexer.Query, func(indexer.Event)) ([]indexer.Resource, error)
+	search func(context.Context, []SiteAdapter, SearchQuery, func(SearchEvent)) ([]sitesvc.Resource, error)
 }
 
 func (s *subscriptionFlowSearcher) Search(
-	ctx context.Context, adapters []indexer.Adapter, query indexer.Query, onEvent func(indexer.Event),
-) ([]indexer.Resource, error) {
+	ctx context.Context, adapters []SiteAdapter, query SearchQuery, onEvent func(SearchEvent),
+) ([]sitesvc.Resource, error) {
 	if s.search == nil {
-		return []indexer.Resource{}, nil
+		return []sitesvc.Resource{}, nil
 	}
 	return s.search(ctx, adapters, query, onEvent)
 }
 
-type subscriptionFlowAdapters []indexer.Adapter
+type subscriptionFlowAdapters []SiteAdapter
 
-func (a subscriptionFlowAdapters) Snapshot() []indexer.Adapter {
-	return append([]indexer.Adapter(nil), a...)
+func (a subscriptionFlowAdapters) Snapshot() []SiteAdapter {
+	return append([]SiteAdapter(nil), a...)
 }
 
 type subscriptionFlowAdapter struct {
@@ -1255,11 +1255,11 @@ type subscriptionFlowAdapter struct {
 
 func (a subscriptionFlowAdapter) Name() string { return a.name }
 func (a subscriptionFlowAdapter) SiteID() int  { return a.id }
-func (a subscriptionFlowAdapter) Search(context.Context, indexer.Query) ([]indexer.Resource, error) {
+func (a subscriptionFlowAdapter) Search(context.Context, SearchQuery) ([]sitesvc.Resource, error) {
 	return nil, nil
 }
-func (a subscriptionFlowAdapter) ResolveDownload(context.Context, string) (indexer.ResolvedDownload, error) {
-	return indexer.ResolvedDownload{Body: append([]byte(nil), a.body...)}, nil
+func (a subscriptionFlowAdapter) ResolveDownload(context.Context, string) (sitesvc.TorrentFile, error) {
+	return sitesvc.TorrentFile{Body: append([]byte(nil), a.body...)}, nil
 }
 func (a subscriptionFlowAdapter) ResolverKind() string   { return a.kind }
 func (a subscriptionFlowAdapter) ResolverVersion() int16 { return a.version }
@@ -1436,4 +1436,4 @@ func (e *subscriptionFlowExecution) consumeStagedEpisodes() {
 	e.store.episodes = remaining
 }
 
-var _ indexer.VersionedDownloadResolver = subscriptionFlowAdapter{}
+var _ sitesvc.VersionedDownloadResolver = subscriptionFlowAdapter{}

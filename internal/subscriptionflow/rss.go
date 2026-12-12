@@ -16,7 +16,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/jobs"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
@@ -25,7 +25,7 @@ import (
 
 const (
 	rssPollInterval              = 30 * time.Minute
-	rssMinimumPollInterval       = 5 * time.Minute
+	rssMinimumPollInterval       = 1 * time.Minute
 	rssCursorLease               = 20 * time.Minute
 	rssTargetPageSize            = 100
 	rssMaxParsedFeedItems        = 200
@@ -298,7 +298,7 @@ func (h *RSSHandler) HandleRSSPoll(ctx context.Context, args jobs.RSSPollArgs) e
 		return h.trimRSSCaches(ctx, map[int]rssSource{source.siteID: source})
 	}
 
-	response, fetchErr := source.fetcher.FetchRSS(ctx, indexer.RSSRequest{
+	response, fetchErr := source.fetcher.FetchRSS(ctx, sitesvc.RSSRequest{
 		ETag:         cursor.ETag,
 		LastModified: cursor.LastModified,
 		Limit:        rssMaxParsedFeedItems,
@@ -327,13 +327,17 @@ func (h *RSSHandler) HandleRSSPoll(ctx context.Context, args jobs.RSSPollArgs) e
 	}
 	pollResult.ReplaceCache = source.noCache && !pollResult.NotModified && len(pollResult.Items) > 0
 	pollResult.ObservedAt = args.Cutoff.UTC()
+	nextInterval := time.Duration(h.pollInterval.Load())
+	if source.interval >= rssMinimumPollInterval {
+		nextInterval = source.interval
+	}
 	if err := h.store.CommitRSSPoll(
 		ctx,
 		cursor.SiteID,
 		cursor.Endpoint,
 		cursor.LeaseToken,
 		pollResult,
-		now.Add(time.Duration(h.pollInterval.Load())),
+		now.Add(nextInterval),
 	); err != nil {
 		if errors.Is(err, database.ErrRSSLeaseConflict) {
 			return jobs.ErrRSSLeaseBusy
@@ -424,18 +428,18 @@ func (h *RSSHandler) loadRSSPageResources(
 	cutoff time.Time,
 	sources map[int]rssSource,
 	recognitionAttemptedInput ...map[int64]struct{},
-) (map[int][]indexer.Resource, error) {
+) (map[int][]sitesvc.Resource, error) {
 	recognitionAttempted := make(map[int64]struct{})
 	if len(recognitionAttemptedInput) > 0 && recognitionAttemptedInput[0] != nil {
 		recognitionAttempted = recognitionAttemptedInput[0]
 	}
-	resourcesBySite := make(map[int][]indexer.Resource, len(sources))
+	resourcesBySite := make(map[int][]sitesvc.Resource, len(sources))
 	for _, source := range orderedRSSSources(sources) {
 		items, err := h.store.ListRSSCacheSnapshot(ctx, int64(source.siteID), cutoff)
 		if err != nil {
 			return nil, stableContextError(ctx, err, ErrRSSStorage)
 		}
-		resources := make([]indexer.Resource, 0, len(items))
+		resources := make([]sitesvc.Resource, 0, len(items))
 		for _, item := range items {
 			if resource, ok := restoreRSSResource(item); ok {
 				if err := h.retryRSSMediaRecognition(ctx, item, &resource, recognitionAttempted); err != nil {
@@ -457,7 +461,7 @@ func (h *RSSHandler) loadRSSPageResources(
 func (h *RSSHandler) retryRSSMediaRecognition(
 	ctx context.Context,
 	item database.RSSItem,
-	resource *indexer.Resource,
+	resource *sitesvc.Resource,
 	attempted map[int64]struct{},
 ) error {
 	if h == nil || h.mediaRecognizer == nil || resource == nil || item.ID < 1 ||
@@ -499,7 +503,7 @@ func (h *RSSHandler) retryRSSMediaRecognition(
 func (h *RSSHandler) matchRSSTarget(
 	ctx context.Context,
 	sources map[int]rssSource,
-	resourcesBySite map[int][]indexer.Resource,
+	resourcesBySite map[int][]sitesvc.Resource,
 	target database.Subscription,
 	defaultSiteIDsInput ...[]int,
 ) (bool, error) {
@@ -584,7 +588,7 @@ func (h *RSSHandler) matchRSSTarget(
 		}
 		return false, nil
 	}
-	adapters := make([]indexer.Adapter, 0, len(sources))
+	adapters := make([]SiteAdapter, 0, len(sources))
 	for _, source := range orderedRSSSources(sources) {
 		adapters = append(adapters, source.adapter)
 	}
@@ -759,7 +763,7 @@ func (h *RSSHandler) submitRSSCandidate(
 	ctx context.Context,
 	target database.Subscription,
 	selected subscription.Candidate,
-	resolver indexer.VersionedDownloadResolver,
+	resolver sitesvc.VersionedDownloadResolver,
 	query subscription.Query,
 ) (bool, error) {
 	configuredDownloader, savePath, err := h.subscription.downloadSettingsForTarget(ctx, target)
@@ -922,7 +926,7 @@ func v2RSSRefreshSiteIDs(
 	return result, true
 }
 
-func buildRSSPollResult(cursor database.RSSCursor, response indexer.RSSResponse, recognitionAttempted ...bool) (database.RSSPollResult, error) {
+func buildRSSPollResult(cursor database.RSSCursor, response sitesvc.RSSResult, recognitionAttempted ...bool) (database.RSSPollResult, error) {
 	result := database.RSSPollResult{
 		NotModified:  response.NotModified,
 		ETag:         response.ETag,
@@ -988,8 +992,8 @@ func buildRSSPollResult(cursor database.RSSCursor, response indexer.RSSResponse,
 	return result, nil
 }
 
-func rssRefreshWindow(input []indexer.RSSItem) []indexer.RSSItem {
-	items := append([]indexer.RSSItem(nil), input...)
+func rssRefreshWindow(input []sitesvc.RSSItem) []sitesvc.RSSItem {
+	items := append([]sitesvc.RSSItem(nil), input...)
 	sort.SliceStable(items, func(i, j int) bool {
 		return items[i].Resource.PublishedAt.After(items[j].Resource.PublishedAt)
 	})
@@ -999,11 +1003,11 @@ func rssRefreshWindow(input []indexer.RSSItem) []indexer.RSSItem {
 	return items
 }
 
-func filterRSSItemsByHistoricalSignatures(cached map[string]struct{}, items []indexer.RSSItem) []indexer.RSSItem {
+func filterRSSItemsByHistoricalSignatures(cached map[string]struct{}, items []sitesvc.RSSItem) []sitesvc.RSSItem {
 	if len(cached) == 0 || len(items) == 0 {
 		return items
 	}
-	filtered := make([]indexer.RSSItem, 0, len(items))
+	filtered := make([]sitesvc.RSSItem, 0, len(items))
 	for _, item := range items {
 		signature := item.Resource.Title + item.Resource.Description
 		if _, exists := cached[signature]; !exists {
@@ -1016,14 +1020,14 @@ func filterRSSItemsByHistoricalSignatures(cached map[string]struct{}, items []in
 // rssResourceSnapshot keeps the V2 context title and recognized media identity
 // inside the existing bounded resource JSON without exposing it through the public indexer API.
 type rssResourceSnapshot struct {
-	indexer.Resource
+	sitesvc.Resource
 	V2MediaTitle  string `json:"_v2_media_title,omitempty"`
 	V2MediaSource string `json:"_v2_media_source,omitempty"`
 	V2MediaID     string `json:"_v2_media_id,omitempty"`
 	V2TMDBID      string `json:"_v2_tmdb_id,omitempty"`
 }
 
-func marshalRSSResource(resource indexer.Resource) ([]byte, error) {
+func marshalRSSResource(resource sitesvc.Resource) ([]byte, error) {
 	return json.Marshal(rssResourceSnapshot{
 		Resource:      resource,
 		V2MediaTitle:  resource.RecognizedMediaTitle,
@@ -1035,7 +1039,7 @@ func marshalRSSResource(resource indexer.Resource) ([]byte, error) {
 
 func matchRSSSiteResources(
 	sources map[int]rssSource,
-	resourcesBySite map[int][]indexer.Resource,
+	resourcesBySite map[int][]sitesvc.Resource,
 	query subscription.Query,
 	perSiteCap int,
 ) ([]subscription.Candidate, error) {
@@ -1045,7 +1049,7 @@ func matchRSSSiteResources(
 			continue
 		}
 		cachedResources := resourcesBySite[source.siteID]
-		resources := make([]indexer.Resource, 0, len(candidates)+len(cachedResources))
+		resources := make([]sitesvc.Resource, 0, len(candidates)+len(cachedResources))
 		for _, candidate := range candidates {
 			resources = append(resources, candidate.Resource)
 		}
@@ -1072,7 +1076,7 @@ func matchRSSSiteResources(
 
 func rssSourcesHaveResources(
 	sources map[int]rssSource,
-	resourcesBySite map[int][]indexer.Resource,
+	resourcesBySite map[int][]sitesvc.Resource,
 	query subscription.Query,
 ) bool {
 	for _, source := range sources {
@@ -1086,10 +1090,10 @@ func rssSourcesHaveResources(
 	return false
 }
 
-func restoreRSSResource(item database.RSSItem) (indexer.Resource, bool) {
+func restoreRSSResource(item database.RSSItem) (sitesvc.Resource, bool) {
 	var snapshot rssResourceSnapshot
 	if len(item.Resource) == 0 || json.Unmarshal(item.Resource, &snapshot) != nil {
-		return indexer.Resource{}, false
+		return sitesvc.Resource{}, false
 	}
 	resource := snapshot.Resource
 	resource.RecognizedMediaTitle = snapshot.V2MediaTitle
@@ -1112,7 +1116,7 @@ func restoreRSSResource(item database.RSSItem) (indexer.Resource, bool) {
 		resource.DownloadID = strings.TrimSpace(resource.DownloadURL)
 	}
 	if resource.SiteID <= 0 || resource.ItemKey == "" || resource.Title == "" || resource.DownloadID == "" {
-		return indexer.Resource{}, false
+		return sitesvc.Resource{}, false
 	}
 	return resource, true
 }

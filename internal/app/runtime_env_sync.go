@@ -6,11 +6,11 @@ import (
 
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	"github.com/moviepilot-go/moviepilot-go/internal/scraper"
+	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscriptionflow"
 )
 
@@ -21,6 +21,7 @@ func syncAllRuntimeEnvSettings(
 	env *config.EnvironmentSettings,
 	dirMonitor *directoryMonitor,
 	cookieCloud any,
+	siteSvc *siteservice.DefaultService,
 	logger *slog.Logger,
 ) {
 	if env == nil {
@@ -64,8 +65,15 @@ func syncAllRuntimeEnvSettings(
 		RecognizeSource: env.GetString("RECOGNIZE_SOURCE", "themoviedb"),
 	})
 
-	indexer.SetFlareSolverrURL(env.GetString("FLARESOLVERR_URL", ""))
-	indexer.SetNoCacheSiteKeys(env.GetString("NO_CACHE_SITE_KEY", "m-team"))
+	if siteSvc != nil {
+		if tr := siteSvc.Transport(); tr != nil {
+			tr.SetFlareSolverrURL(env.GetString("FLARESOLVERR_URL", ""))
+			tr.SetNoCacheSiteKeys(env.GetString("NO_CACHE_SITE_KEY", "m-team"))
+		}
+		if maxConc := env.GetInt("SEARCH_WORKERS", 0); maxConc > 0 {
+			siteSvc.SetMaxConcurrency(maxConc)
+		}
+	}
 
 	scrapSource := env.GetString("SCRAP_SOURCE", "themoviedb")
 	scrapFollowTMDB := env.GetBool("SCRAP_FOLLOW_TMDB", true)

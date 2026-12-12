@@ -13,7 +13,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
 	"github.com/moviepilot-go/moviepilot-go/internal/events"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/jobs"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
@@ -96,7 +96,7 @@ type DownloadSuccessInputStore interface {
 
 // ResolverProvider 按持久化的站点解析器身份返回当前实现。
 type ResolverProvider interface {
-	ResolveDownloadResolver(siteID int, kind string, version int16) (indexer.VersionedDownloadResolver, error)
+	ResolveDownloadResolver(siteID int, kind string, version int16) (site.VersionedDownloadResolver, error)
 }
 
 // Handler 实现 River 下载任务的恢复、对账、CAS 许可与单次外部提交。

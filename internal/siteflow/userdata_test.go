@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/notification"
 	"github.com/moviepilot-go/moviepilot-go/internal/notificationhistory"
 )
@@ -22,7 +22,7 @@ func TestServiceAfterSiteUserDataRefreshMatchesV2OrderAndDedup(t *testing.T) {
 	publisher := &sitePublisherFake{operations: &operations}
 	service := newSiteFlowTestService(t, history, sender, publisher)
 	level := "Power User"
-	data := indexer.SiteUserData{
+	data := site.UserDataResult{
 		Ratio: 0.5, UserLevel: &level, MessageUnread: 2,
 		MessageUnreadContents: [][]any{
 			{"标题一", "2026-08-16 10:00:00", "正文一", "sunnypt-message:9"},
@@ -81,17 +81,17 @@ func TestServiceAfterSiteUserDataRefreshMatchesV2OrderAndDedup(t *testing.T) {
 func TestServiceAfterSiteUserDataRefreshMessageAndRatioBoundaries(t *testing.T) {
 	tests := []struct {
 		name      string
-		data      indexer.SiteUserData
+		data      site.UserDataResult
 		wantTitle string
 		wantCount int
 	}{
-		{name: "zero unread ignores contents", data: indexer.SiteUserData{
+		{name: "zero unread ignores contents", data: site.UserDataResult{
 			Ratio: 2, MessageUnreadContents: [][]any{{"title", "date", "body"}},
 		}},
-		{name: "summary without contents", data: indexer.SiteUserData{MessageUnread: 3},
+		{name: "summary without contents", data: site.UserDataResult{MessageUnread: 3},
 			wantTitle: "站点 Tracker 收到 3 条新消息，请登陆查看", wantCount: 1},
-		{name: "zero ratio has no warning", data: indexer.SiteUserData{}},
-		{name: "ratio one has no warning", data: indexer.SiteUserData{Ratio: 1}},
+		{name: "zero ratio has no warning", data: site.UserDataResult{}},
+		{name: "ratio one has no warning", data: site.UserDataResult{Ratio: 1}},
 		{name: "VIP skips warning", data: userDataRatioLevel(0.5, "vip")},
 		{name: "VI skips warning", data: userDataRatioLevel(0.5, "VI")},
 		{name: "Chinese VIP skips warning", data: userDataRatioLevel(0.5, "贵宾用户")},
@@ -138,7 +138,7 @@ func TestServiceAfterSiteUserDataRefreshFailureSemantics(t *testing.T) {
 			sender := &siteSenderFake{err: tt.senderErr}
 			service := newSiteFlowTestService(t, history, sender, nil)
 			err := service.AfterSiteUserDataRefresh(
-				t.Context(), 1, "Tracker", "https://tracker.example", indexer.SiteUserData{MessageUnread: 1},
+				t.Context(), 1, "Tracker", "https://tracker.example", site.UserDataResult{MessageUnread: 1},
 			)
 			if !errors.Is(err, tt.wantErr) || len(sender.messages) != tt.wantSends {
 				t.Fatalf("error=%v sends=%d, want %v/%d", err, len(sender.messages), tt.wantErr, tt.wantSends)
@@ -172,8 +172,8 @@ func newSiteFlowTestService(
 	return service
 }
 
-func userDataRatioLevel(ratio float64, level string) indexer.SiteUserData {
-	return indexer.SiteUserData{Ratio: ratio, UserLevel: &level}
+func userDataRatioLevel(ratio float64, level string) site.UserDataResult {
+	return site.UserDataResult{Ratio: ratio, UserLevel: &level}
 }
 
 func TestServiceAfterSiteUserDataRefreshColaBilledRatioWarning(t *testing.T) {
@@ -198,7 +198,7 @@ func TestServiceAfterSiteUserDataRefreshColaBilledRatioWarning(t *testing.T) {
 			history := &siteHistoryFake{seen: map[string]struct{}{}}
 			sender := &siteSenderFake{}
 			service := newSiteFlowTestService(t, history, sender, nil)
-			data := indexer.SiteUserData{
+			data := site.UserDataResult{
 				Domain:        tt.domain,
 				Ratio:         tt.ratio,
 				RatioNull:     tt.ratioNull,

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,10 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/auth"
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
+	"github.com/moviepilot-go/moviepilot-go/internal/site/defs"
+	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
+	"github.com/moviepilot-go/moviepilot-go/internal/site/transport"
 )
 
 func TestSiteUserAuthSchemaVerifyPersistenceAndLevelUpgrade(t *testing.T) {
@@ -63,19 +68,48 @@ func TestSiteUserAuthSchemaVerifyPersistenceAndLevelUpgrade(t *testing.T) {
 			},
 		},
 	}
-	verifier := NewSiteAuthVerifier()
-	verifier.IYUUAPIURL = iyuuSrv.URL
-	verifier.SiteURLs = map[string]string{
-		"hhclub": nexusSrv.URL,
+	cat, err := defs.Load("", nil)
+	if err != nil {
+		t.Fatalf("defs.Load: %v", err)
+	}
+	tr, err := transport.New(2, 5*time.Second, 1<<20)
+	if err != nil {
+		t.Fatalf("transport.New: %v", err)
+	}
+	tr.SetAllowPrivateHosts(true)
+	t.Cleanup(tr.CloseIdleConnections)
+	hhDriver := &httpapiFakeDriver{
+		verifyCredFn: func(_ context.Context, ms sitesvc.MergedSite, cred sitesvc.Credentials) (sitesvc.TestResult, error) {
+			resp, reqErr := http.Get(nexusSrv.URL + "?passkey=" + url.QueryEscape(cred.Passkey) + "&uid=" + url.QueryEscape(cred.Username))
+			if reqErr != nil {
+				return sitesvc.TestResult{SiteID: ms.Def.ID, Success: false, Status: sitesvc.StatusNetworkError, Message: reqErr.Error()}, reqErr
+			}
+			defer resp.Body.Close()
+			buf := make([]byte, 256)
+			n, _ := resp.Body.Read(buf)
+			if strings.Contains(string(buf[:n]), "<rss") {
+				return sitesvc.TestResult{SiteID: ms.Def.ID, Success: true, Status: sitesvc.StatusOK, Message: "认证成功"}, nil
+			}
+			return sitesvc.TestResult{SiteID: ms.Def.ID, Success: false, Status: sitesvc.StatusNeedLogin, Message: "认证失败"}, nil
+		},
+	}
+	siteSvc, err := siteservice.New(siteservice.Config{
+		Transport: tr,
+		Catalog:   cat,
+		Drivers:   httpapiDriverMap{"*": hhDriver},
+	})
+	if err != nil {
+		t.Fatalf("siteservice.New: %v", err)
 	}
 
 	router := NewRouter(Dependencies{
-		Config:      config.Config{MaxRequestBody: 1 << 20},
-		Auth:        authSvc,
-		Users:       userStore,
-		UserConfigs: kv,
-		Sites:       siteStore,
-		SiteAuth:    verifier,
+		Config:         config.Config{MaxRequestBody: 1 << 20},
+		Auth:           authSvc,
+		Users:          userStore,
+		UserConfigs:    kv,
+		Sites:          siteStore,
+		SiteService:    siteSvc,
+		IYUUAuthAPIURL: iyuuSrv.URL,
 	})
 
 	doLogin := func() (string, int) {
@@ -227,8 +261,8 @@ func TestSiteUserAuthSchemaVerifyPersistenceAndLevelUpgrade(t *testing.T) {
 	if err := json.Unmarshal(suppRec.Body.Bytes(), &supporting); err != nil {
 		t.Fatalf("decode supporting sites: %v", err)
 	}
-	if supporting["m-team.cc"].Name == "" {
-		t.Fatalf("expected built-in m-team.cc in supporting sites, got %#v", supporting["m-team.cc"])
+	if supporting["kp.m-team.cc"].Name == "" {
+		t.Fatalf("expected built-in kp.m-team.cc in supporting sites, got %#v", supporting["kp.m-team.cc"])
 	}
 	if supporting["custom-pt.example.org"].Name != "CustomPT" {
 		t.Fatalf("expected custom site in supporting sites, got %#v", supporting["custom-pt.example.org"])

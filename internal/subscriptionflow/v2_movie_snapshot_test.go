@@ -12,7 +12,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
@@ -36,8 +36,8 @@ func TestMovieResolveChangeStopsBeforeStaging(t *testing.T) {
 				}
 			}
 			// The outer handler must not finishTarget after the stale loop stops.
-			fixture.handler.searcher = &subscriptionFlowSearcher{search: func(_ context.Context, _ []indexer.Adapter, _ indexer.Query, emit func(indexer.Event)) ([]indexer.Resource, error) {
-				emit(indexer.Event{Site: "fixture", Resources: []indexer.Resource{fixture.candidates[0].Resource}})
+			fixture.handler.searcher = &subscriptionFlowSearcher{search: func(_ context.Context, _ []SiteAdapter, _ SearchQuery, emit func(SearchEvent)) ([]sitesvc.Resource, error) {
+				emit(SearchEvent{Site: "fixture", Resources: []sitesvc.Resource{fixture.candidates[0].Resource}})
 				return nil, nil
 			}}
 			if err := fixture.handler.handleTarget(t.Context(), fixture.target); err != nil {
@@ -61,7 +61,7 @@ func TestMovieRecoveredAttemptRefreshesVersionAndState(t *testing.T) {
 				{Outcome: downloadflow.IntentExecutionAccepted},
 			}
 			firstVersion := fixture.target.UpdatedAt
-			result, err := fixture.handler.executeV2MovieCandidates(t.Context(), fixture.target, fixture.candidates, []indexer.Adapter{fixture.adapter}, initial != subscription.PendingSearch)
+			result, err := fixture.handler.executeV2MovieCandidates(t.Context(), fixture.target, fixture.candidates, []SiteAdapter{fixture.adapter}, initial != subscription.PendingSearch)
 			if err != nil || !result.Accepted || !reflect.DeepEqual(stager.versions, []time.Time{firstVersion, firstVersion.Add(time.Second)}) {
 				t.Fatalf("result=%+v err=%v versions=%v", result, err, stager.versions)
 			}
@@ -100,7 +100,7 @@ func TestMovieRecoveredAttemptStopsAfterExternalChanges(t *testing.T) {
 				}
 			}
 			fixture.execution.results = []downloadflow.IntentExecutionResult{{Outcome: downloadflow.IntentExecutionDefinitiveFailureRecovered}}
-			result, err := fixture.handler.executeV2MovieCandidates(t.Context(), fixture.target, fixture.candidates, []indexer.Adapter{fixture.adapter}, true)
+			result, err := fixture.handler.executeV2MovieCandidates(t.Context(), fixture.target, fixture.candidates, []SiteAdapter{fixture.adapter}, true)
 			if mode == "storage" {
 				if !errors.Is(err, ErrSubscriptionSearchStorage) {
 					t.Fatalf("storage error=%v", err)
@@ -127,7 +127,7 @@ func TestMoviePlanConflictSkipsCandidateAndStorageErrorStops(t *testing.T) {
 				subscriptionFlowSubmission: fixture.submission, current: &fixture.target,
 				firstFailure: failure,
 			}
-			result, err := fixture.handler.executeV2MovieCandidates(t.Context(), fixture.target, fixture.candidates, []indexer.Adapter{fixture.adapter}, false)
+			result, err := fixture.handler.executeV2MovieCandidates(t.Context(), fixture.target, fixture.candidates, []SiteAdapter{fixture.adapter}, false)
 			if conflict {
 				if err != nil || !result.Accepted || len(fixture.execution.calls) != 1 || fixture.submission.plan.ResourceID != "102" {
 					t.Fatalf("conflicting old plan reused: result=%+v error=%v calls=%v plan=%+v", result, err, fixture.execution.calls, fixture.submission.plan)
@@ -144,7 +144,7 @@ func TestMovieStagingRejectsVersionChangeAfterRead(t *testing.T) {
 	stager := &movieSnapshotSubmission{subscriptionFlowSubmission: fixture.submission, current: &fixture.target}
 	stager.beforeVerify = func() { fixture.target.UpdatedAt = fixture.target.UpdatedAt.Add(time.Second) }
 	fixture.handler.submission = stager
-	_, err := fixture.handler.executeV2MovieCandidates(t.Context(), fixture.target, fixture.candidates, []indexer.Adapter{fixture.adapter}, false)
+	_, err := fixture.handler.executeV2MovieCandidates(t.Context(), fixture.target, fixture.candidates, []SiteAdapter{fixture.adapter}, false)
 	if !errors.Is(err, ErrSubscriptionSubmission) || len(fixture.execution.calls) != 0 || fixture.submission.stageCalls != 0 {
 		t.Fatalf("transactional version guard failed: error=%v executions=%v stages=%d", err, fixture.execution.calls, fixture.submission.stageCalls)
 	}

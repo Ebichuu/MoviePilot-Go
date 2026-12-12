@@ -16,11 +16,13 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/notification"
 	"github.com/moviepilot-go/moviepilot-go/internal/pluginengine"
+	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
 )
 
 // pluginExtraDeps 汇总「站点数据统计 (SiteStatistic v1.9.7)」与「自动订阅助手 (AutomaticSubscriptionAssistant v0.2.14)」所需的运行时依赖。
 type pluginExtraDeps struct {
 	Store           *database.Store
+	SiteService     *siteservice.DefaultService
 	Discover        *metadata.Discover
 	Metadata        *metadata.Coordinator
 	MediaServers    *mediaServerRuntime

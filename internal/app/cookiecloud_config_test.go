@@ -11,17 +11,17 @@ func TestNewCookieCloudSyncerRequiresConfiguration(t *testing.T) {
 	store := &database.Store{}
 	cfg := config.Config{CookieCloudKey: "key", CookieCloudPassword: "pass"}
 
-	if newCookieCloudSyncer(cfg, nil, nil, nil, nil, nil, nil) != nil {
+	if newCookieCloudSyncer(cfg, nil, nil, nil, nil) != nil {
 		t.Fatal("没有站点存储时不应创建同步器")
 	}
-	if newCookieCloudSyncer(config.Config{CookieCloudPassword: "pass"}, store, nil, nil, nil, nil, nil) != nil {
+	if newCookieCloudSyncer(config.Config{CookieCloudPassword: "pass"}, store, nil, nil, nil) != nil {
 		t.Fatal("缺少 key 时不应创建同步器")
 	}
-	if newCookieCloudSyncer(config.Config{CookieCloudKey: "key"}, store, nil, nil, nil, nil, nil) != nil {
+	if newCookieCloudSyncer(config.Config{CookieCloudKey: "key"}, store, nil, nil, nil) != nil {
 		t.Fatal("缺少 password 时不应创建同步器")
 	}
 
-	syncer := newCookieCloudSyncer(cfg, store, nil, nil, nil, nil, nil)
+	syncer := newCookieCloudSyncer(cfg, store, nil, nil, nil)
 	if syncer == nil {
 		t.Fatal("配置齐全时应创建同步器")
 	}
@@ -97,14 +97,14 @@ func TestCookieCloudSiteFromDatabaseDefaults(t *testing.T) {
 func TestSiteMatchesCookieDomain(t *testing.T) {
 	site := database.Site{Name: "示例站", Domain: "example.com", URL: "https://www.example.com", Adapter: "mteam"}
 
-	if !siteMatchesCookieDomain(site, "example.com") {
+	if !siteMatchesCookieDomain(site, "example.com", nil) {
 		t.Fatal("应匹配站点 domain")
 	}
-	if siteMatchesCookieDomain(site, "other.example") {
+	if siteMatchesCookieDomain(site, "other.example", nil) {
 		t.Fatal("不相关域名不应匹配")
 	}
 	// 空域名不应匹配任何站点（否则空 cookie 域会命中所有站点）。
-	if siteMatchesCookieDomain(site, "") {
+	if siteMatchesCookieDomain(site, "", nil) {
 		t.Fatal("空域名不应匹配")
 	}
 }

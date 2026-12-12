@@ -36,29 +36,13 @@ func TestCookieCloudSiteDirectoryExtDomainsIntegration(t *testing.T) {
 	}
 
 	directory := &cookieCloudSiteDirectory{store: store}
-	entries, err := directory.entries(ctx)
-	if err != nil {
-		t.Fatalf("entries() error = %v", err)
+	entry, found, err := directory.IndexerByDomain(ctx, "ext.example.com")
+	if err != nil || !found || entry.Name != "Ext Domain" {
+		t.Fatalf("IndexerByDomain(ext.example.com) = (%+v, %t, %v)", entry, found, err)
 	}
-	byName := make(map[string]bool, len(entries))
-	for _, entry := range entries {
-		byName[entry.Name] = true
-		if entry.Name == "Ext Domain" {
-			if len(entry.ExtDomains) != 1 || entry.ExtDomains[0] != "ext.example.com" {
-				t.Fatalf("扩展域名 = %#v，期望 [ext.example.com]", entry.ExtDomains)
-			}
-		}
-		if entry.Name == "Same Domain" && len(entry.ExtDomains) != 0 {
-			t.Fatalf("同域名不应补扩展域名：%#v", entry.ExtDomains)
-		}
-	}
-	if !byName["Ext Domain"] || !byName["Same Domain"] {
-		t.Fatalf("目录条目 = %#v", byName)
-	}
-
-	// 目录整体可用：站点分类与按域名查找都要能查到刚写入的站点。
-	if _, err := directory.directory(ctx); err != nil {
-		t.Fatalf("directory() error = %v", err)
+	entry, found, err = directory.IndexerByDomain(ctx, "same.example.com")
+	if err != nil || !found || entry.Name != "Same Domain" {
+		t.Fatalf("IndexerByDomain(same.example.com) = (%+v, %t, %v)", entry, found, err)
 	}
 	if _, _, err := directory.SiteCategories(ctx, "ext.example.com"); err != nil {
 		t.Fatalf("SiteCategories() error = %v", err)
@@ -82,7 +66,7 @@ func TestCookieCloudAddSiteCachesFaviconIntegration(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	siteStore := &cookieCloudSiteStore{store: store, siteHTTP: newCookieCloudSiteHTTPClient(t)}
+	siteStore := &cookieCloudSiteStore{store: store, siteSvc: newTestSiteServiceForCookieCloud(t)}
 	// 站点域名按 URL 形式保存，才符合 CookieCloud 载荷里 domain 的形态
 	// （URLDomain 会从里面取出主机名）。
 	if err := siteStore.AddSite(ctx, cookiecloud.Site{

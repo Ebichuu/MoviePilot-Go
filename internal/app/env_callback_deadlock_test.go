@@ -107,7 +107,7 @@ func TestPostSystemEnvAllCallbacksNoDeadlock(t *testing.T) {
 	var scheduleRebuildCalls atomic.Int64
 	envSettings.SetOnChange(func(ctx context.Context, snap map[string]any) {
 		onChangeCalls.Add(1)
-		syncAllRuntimeEnvSettings(ctx, envSettings, nil, nil, nil)
+		syncAllRuntimeEnvSettings(ctx, envSettings, nil, nil, nil, nil)
 		nextFP := schedulerConfigWatchFingerprint(snap)
 		watchMu.Lock()
 		changed := nextFP != lastFP
@@ -133,7 +133,7 @@ func TestPostSystemEnvAllCallbacksNoDeadlock(t *testing.T) {
 
 	cfgStore := &envCallbackTestConfigStore{}
 	t.Cleanup(func() {
-		syncAllRuntimeEnvSettings(context.Background(), config.NewEnvironmentSettings(cfg, nil), nil, nil, nil)
+		syncAllRuntimeEnvSettings(context.Background(), config.NewEnvironmentSettings(cfg, nil), nil, nil, nil, nil)
 	})
 	router := httpapi.NewRouter(httpapi.Dependencies{
 		Config:              config.Config{MaxRequestBody: 1 << 20},

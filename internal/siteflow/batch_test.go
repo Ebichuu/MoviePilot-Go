@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 )
 
 type batchSiteSourceFake struct {
@@ -30,16 +30,16 @@ type batchRefresherFake struct {
 	lastDataName string
 }
 
-func (f *batchRefresherFake) RefreshSiteUserData(_ context.Context, site BatchSite) (indexer.SiteUserData, bool, error) {
-	f.calls = append(f.calls, site.ID)
+func (f *batchRefresherFake) RefreshSiteUserData(_ context.Context, target BatchSite) (site.UserDataResult, bool, error) {
+	f.calls = append(f.calls, target.ID)
 	if f.onRefresh != nil {
-		f.onRefresh(site)
+		f.onRefresh(target)
 	}
-	if f.failures[site.ID] {
-		return indexer.SiteUserData{}, false, errors.New("用户数据拉取失败")
+	if f.failures[target.ID] {
+		return site.UserDataResult{}, false, errors.New("用户数据拉取失败")
 	}
-	data := indexer.SiteUserData{Domain: site.Name}
-	return data, f.updated[site.ID], nil
+	data := site.UserDataResult{Domain: target.Name}
+	return data, f.updated[target.ID], nil
 }
 
 type publisherFake struct {

@@ -15,7 +15,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
 	"github.com/moviepilot-go/moviepilot-go/internal/doctor"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/notification"
 	"github.com/moviepilot-go/moviepilot-go/internal/notificationconfig"
@@ -121,15 +121,10 @@ func TestStartTelegramBotsMapsRuntimeChannels(t *testing.T) {
 			Name: "Inbound", BotToken: "123:abc", ChatID: "42", APIURL: server.URL,
 		}},
 	}}
-	coordinator, err := indexer.NewCoordinator(1)
-	if err != nil {
-		t.Fatalf("NewCoordinator() error = %v", err)
-	}
-	t.Cleanup(coordinator.Close)
-
+	siteSvc := newTestAppSiteService(t, siteservice.Config{})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	manager := startTelegramBots(ctx, discardDoctorLogger(), runtime, coordinator, indexer.NewRegistry(nil), nil)
+	manager := startTelegramBots(ctx, discardDoctorLogger(), runtime, siteSvc, nil)
 	if manager == nil {
 		t.Fatal("依赖齐全时必须返回管理器")
 	}
@@ -192,13 +187,13 @@ func TestMetadataDoctorProbesReportStatuses(t *testing.T) {
 
 // TestStartTelegramBotsGuards 覆盖缺少上下文/日志/运行态时直接不启动。
 func TestStartTelegramBotsGuards(t *testing.T) {
-	if manager := startTelegramBots(nil, discardDoctorLogger(), &notificationRuntime{}, nil, nil, nil); manager != nil {
+	if manager := startTelegramBots(nil, discardDoctorLogger(), &notificationRuntime{}, nil, nil); manager != nil {
 		t.Fatal("缺上下文时不该启动")
 	}
-	if manager := startTelegramBots(context.Background(), nil, &notificationRuntime{}, nil, nil, nil); manager != nil {
+	if manager := startTelegramBots(context.Background(), nil, &notificationRuntime{}, nil, nil); manager != nil {
 		t.Fatal("缺日志时不该启动")
 	}
-	if manager := startTelegramBots(context.Background(), discardDoctorLogger(), nil, nil, nil, nil); manager != nil {
+	if manager := startTelegramBots(context.Background(), discardDoctorLogger(), nil, nil, nil); manager != nil {
 		t.Fatal("缺运行态时不该启动")
 	}
 }

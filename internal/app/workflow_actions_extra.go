@@ -24,17 +24,19 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
 	"github.com/moviepilot-go/moviepilot-go/internal/events"
 	"github.com/moviepilot-go/moviepilot-go/internal/httpapi"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	"github.com/moviepilot-go/moviepilot-go/internal/organizer"
 	"github.com/moviepilot-go/moviepilot-go/internal/scraper"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
+	"github.com/moviepilot-go/moviepilot-go/internal/site/defs"
+	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
 	"github.com/moviepilot-go/moviepilot-go/internal/storage"
 	"github.com/moviepilot-go/moviepilot-go/internal/workflow"
 )
 
-func (r *workflowRuntime) fetchWorkflowRSS(ctx context.Context, env *workflow.ActionEnv) ([]any, error) {
+func (r *workflowRuntime) fetchWorkflowRSS(ctx context.Context, env *workflow.ActionEnv, siteSvc *siteservice.DefaultService) ([]any, error) {
 	rawURL := strings.TrimSpace(env.ParamString("url"))
 	if rawURL == "" {
 		return nil, errors.New("RSS 地址不能为空")
@@ -42,6 +44,50 @@ func (r *workflowRuntime) fetchWorkflowRSS(ctx context.Context, env *workflow.Ac
 	parsedURL, err := url.Parse(rawURL)
 	if err != nil || (!strings.EqualFold(parsedURL.Scheme, "http") && !strings.EqualFold(parsedURL.Scheme, "https")) {
 		return nil, errors.New("RSS 地址必须是有效的 HTTP/HTTPS URL")
+	}
+	matchMedia := env.ParamBool("match_media")
+	// 计划 9.2：地址属于已添加站点的，走统一站点服务（带 Cookie、代理、流控）；其他地址按普通外部链接处理。
+	if siteSvc != nil {
+		urlHost := defs.NormalizeHost(rawURL)
+		for _, setting := range siteSvc.AllSiteSettings() {
+			settingHost := defs.NormalizeHost(setting.URL)
+			if settingHost == "" {
+				settingHost = defs.NormalizeHost(setting.Domain)
+			}
+			if urlHost != "" && settingHost != "" && (urlHost == settingHost || strings.TrimPrefix(urlHost, "www.") == strings.TrimPrefix(settingHost, "www.")) {
+				rssRes, rssErr := siteSvc.FetchRSS(ctx, setting.SiteID, sitesvc.RSSRequest{RSSURL: rawURL, Limit: 200})
+				if rssErr != nil || rssRes.Status.IsFailure() {
+					msg := rssRes.Message
+					if msg == "" && rssErr != nil {
+						msg = rssErr.Error()
+					}
+					return nil, fmt.Errorf("站点 RSS 拉取失败: %s", msg)
+				}
+				out := make([]any, 0, len(rssRes.Items))
+				for _, it := range rssRes.Items {
+					pubdate := ""
+					if !it.Resource.PublishedAt.IsZero() {
+						pubdate = it.Resource.PublishedAt.Format(workflowRuntimeTimeLayout)
+					}
+					entry := map[string]any{
+						"site":        it.Resource.SiteID,
+						"site_name":   it.Resource.Site,
+						"title":       it.Resource.Title,
+						"description": it.Resource.Description,
+						"enclosure":   it.Resource.DownloadURL,
+						"page_url":    it.Resource.DetailURL,
+						"size":        it.Resource.SizeBytes,
+						"pubdate":     pubdate,
+					}
+					if matchMedia {
+						parsed := media.Parse(it.Resource.Title, media.Options{})
+						r.enrichTorrentMediaInfo(ctx, entry, parsed)
+					}
+					out = append(out, entry)
+				}
+				return out, nil
+			}
+		}
 	}
 	timeoutSec := 15
 	if v, ok := anyToInt(env.Action.Data["timeout"]); ok && v > 0 && v <= 120 {
@@ -71,7 +117,6 @@ func (r *workflowRuntime) fetchWorkflowRSS(ctx context.Context, env *workflow.Ac
 		req.Header.Set("Accept", ct)
 		req.Header.Set("Content-Type", ct)
 	}
-	matchMedia := env.ParamBool("match_media")
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("请求 RSS 失败: %w", err)
@@ -134,7 +179,7 @@ func (r *workflowRuntime) fetchWorkflowRSS(ctx context.Context, env *workflow.Ac
 func (r *workflowRuntime) addWorkflowDownloads(
 	ctx context.Context,
 	env *workflow.ActionEnv,
-	siteRegistry *indexer.Registry,
+	siteSvc *siteservice.DefaultService,
 ) ([]any, error) {
 	if r.services.Downloads == nil {
 		return nil, errors.New("下载器运行时未配置")
@@ -171,22 +216,13 @@ func (r *workflowRuntime) addWorkflowDownloads(
 		// 如果 enclosure 为内部下载路径 `/api/v1/resource/download/{site_id}/{download_id}`，尝试解析。
 		var resolvedBody []byte
 		var resolvedName string
-		if strings.HasPrefix(enclosure, "/api/v1/resource/download/") && siteRegistry != nil {
+		if strings.HasPrefix(enclosure, "/api/v1/resource/download/") && siteSvc != nil {
 			parts := strings.Split(strings.TrimPrefix(enclosure, "/api/v1/resource/download/"), "/")
 			if len(parts) >= 2 {
 				siteID, _ := strconv.Atoi(parts[0])
-				for _, ad := range siteRegistry.Snapshot() {
-					idAd, hasID := ad.(indexer.SiteIDAdapter)
-					if !hasID || idAd.SiteID() != siteID {
-						continue
-					}
-					if resolver, ok := ad.(indexer.DownloadResolver); ok {
-						if res, rerr := resolver.ResolveDownload(ctx, parts[1]); rerr == nil && len(res.Body) > 0 {
-							resolvedBody = res.Body
-							resolvedName = res.Filename
-						}
-					}
-					break
+				if res, rerr := siteSvc.Download(ctx, sitesvc.DownloadRef{SiteID: siteID, DownloadID: parts[1], TorrentID: parts[1]}); rerr == nil && len(res.Body) > 0 {
+					resolvedBody = res.Body
+					resolvedName = res.Filename
 				}
 			}
 		}
@@ -649,24 +685,6 @@ func parseWorkflowIntSlice(raw any) []int {
 	return out
 }
 
-func filterSiteAdaptersByIDs(adapters []indexer.Adapter, siteIDs []int) []indexer.Adapter {
-	if len(siteIDs) == 0 {
-		return adapters
-	}
-	allowed := make(map[int]struct{}, len(siteIDs))
-	for _, id := range siteIDs {
-		allowed[id] = struct{}{}
-	}
-	filtered := make([]indexer.Adapter, 0, len(adapters))
-	for _, ad := range adapters {
-		if idAd, ok := ad.(indexer.SiteIDAdapter); ok {
-			if _, want := allowed[idAd.SiteID()]; want {
-				filtered = append(filtered, ad)
-			}
-		}
-	}
-	return filtered
-}
 
 func anyToInt64(raw any) (int64, bool) {
 	switch v := raw.(type) {

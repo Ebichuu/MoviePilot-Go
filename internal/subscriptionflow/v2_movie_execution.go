@@ -14,7 +14,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 	"github.com/moviepilot-go/moviepilot-go/internal/torrentmeta"
@@ -27,7 +27,7 @@ type v2MovieExecutionResult struct {
 
 type v2MovieCandidateRecord struct {
 	candidate   subscription.Candidate
-	resolver    indexer.VersionedDownloadResolver
+	resolver    sitesvc.VersionedDownloadResolver
 	fingerprint string
 }
 
@@ -50,7 +50,7 @@ func (h *Handler) executeV2MovieCandidates(
 	ctx context.Context,
 	target persistedSubscription,
 	candidates []subscription.Candidate,
-	adapters []indexer.Adapter,
+	adapters []SiteAdapter,
 	rss bool,
 ) (v2MovieExecutionResult, error) {
 	candidates, err := filterMovieUpgradeCandidates(target, candidates)
@@ -146,7 +146,7 @@ func newV2MovieExecutionSession(
 	handler *Handler,
 	target persistedSubscription,
 	candidates []subscription.Candidate,
-	adapters []indexer.Adapter,
+	adapters []SiteAdapter,
 	rss bool,
 ) *v2MovieExecutionSession {
 	session := &v2MovieExecutionSession{
@@ -157,10 +157,10 @@ func newV2MovieExecutionSession(
 	if store, ok := handler.store.(v2DownloadFailureStore); ok {
 		session.failures = store
 	}
-	resolvers := make(map[int]indexer.VersionedDownloadResolver, len(adapters))
+	resolvers := make(map[int]sitesvc.VersionedDownloadResolver, len(adapters))
 	for _, adapter := range adapters {
-		identified, identifiedOK := adapter.(indexer.SiteIDAdapter)
-		resolver, resolverOK := adapter.(indexer.VersionedDownloadResolver)
+		identified, identifiedOK := adapter.(SiteIDAdapter)
+		resolver, resolverOK := adapter.(sitesvc.VersionedDownloadResolver)
 		if !identifiedOK || !resolverOK || strings.TrimSpace(resolver.ResolverKind()) == "" ||
 			resolver.ResolverVersion() <= 0 {
 			continue

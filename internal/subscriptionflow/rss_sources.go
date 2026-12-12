@@ -3,25 +3,27 @@ package subscriptionflow
 import (
 	"sort"
 	"strings"
+	"time"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
 
 type rssSource struct {
 	siteID    int
 	cursorKey string
-	adapter   indexer.Adapter
-	fetcher   indexer.RSSCursorSource
+	adapter   SiteAdapter
+	fetcher   RSSCursorSource
 	noCache   bool
+	interval  time.Duration
 }
 
-func rssSources(adapters []indexer.Adapter) map[int]rssSource {
+func rssSources(adapters []SiteAdapter) map[int]rssSource {
 	sources := make(map[int]rssSource)
 	for _, adapter := range adapters {
-		identified, idOK := adapter.(indexer.SiteIDAdapter)
-		fetcher, fetchOK := adapter.(indexer.RSSCursorSource)
-		resolver, resolverOK := adapter.(indexer.VersionedDownloadResolver)
+		identified, idOK := adapter.(SiteIDAdapter)
+		fetcher, fetchOK := adapter.(RSSCursorSource)
+		resolver, resolverOK := adapter.(sitesvc.VersionedDownloadResolver)
 		if !idOK || !fetchOK || !resolverOK || identified.SiteID() <= 0 || strings.TrimSpace(fetcher.RSSCursorKey()) == "" {
 			continue
 		}
@@ -32,8 +34,12 @@ func rssSources(adapters []indexer.Adapter) map[int]rssSource {
 			continue
 		}
 		noCache := false
-		if policy, policyOK := adapter.(indexer.RSSNoCacheSource); policyOK {
+		if policy, policyOK := adapter.(RSSNoCacheSource); policyOK {
 			noCache = policy.RSSNoCache()
+		}
+		var interval time.Duration
+		if timed, timedOK := adapter.(RSSIntervalSource); timedOK {
+			interval = timed.RSSInterval()
 		}
 		sources[identified.SiteID()] = rssSource{
 			siteID:    identified.SiteID(),
@@ -41,6 +47,7 @@ func rssSources(adapters []indexer.Adapter) map[int]rssSource {
 			adapter:   adapter,
 			fetcher:   fetcher,
 			noCache:   noCache,
+			interval:  interval,
 		}
 	}
 	return sources

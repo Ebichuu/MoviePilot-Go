@@ -8,6 +8,7 @@ import (
 
 	"github.com/moviepilot-go/moviepilot-go/internal/cookiecloud"
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
+	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
 )
 
 func TestSyncCookieCloudRequiresConfiguration(t *testing.T) {
@@ -25,30 +26,16 @@ func TestSyncCookieCloudRequiresConfiguration(t *testing.T) {
 }
 
 func TestCookieCloudSiteDirectoryGuards(t *testing.T) {
-	cases := map[string]*cookieCloudSiteDirectory{
-		"nil 目录":  nil,
-		"缺 store": {},
+	directory := &cookieCloudSiteDirectory{}
+	if _, found, err := directory.SiteCategories(context.Background(), "unknown.example.invalid"); err != nil || found {
+		t.Fatalf("未知域名 SiteCategories = (found=%t, err=%v)", found, err)
 	}
-	for name, directory := range cases {
-		if _, err := directory.entries(context.Background()); err == nil ||
-			!strings.Contains(err.Error(), "未初始化") {
-			t.Fatalf("%s entries 错误 = %v", name, err)
-		}
-		if _, err := directory.directory(context.Background()); err == nil {
-			t.Fatalf("%s directory 应报错", name)
-		}
-		if _, _, err := directory.SiteCategories(context.Background(), "example.com"); err == nil {
-			t.Fatalf("%s SiteCategories 应报错", name)
-		}
-		if _, _, err := directory.IndexerByDomain(context.Background(), "example.com"); err == nil {
-			t.Fatalf("%s IndexerByDomain 应报错", name)
-		}
+	if _, found, err := directory.IndexerByDomain(context.Background(), "unknown.example.invalid"); err != nil || found {
+		t.Fatalf("未知域名 IndexerByDomain = (found=%t, err=%v)", found, err)
 	}
-
-	// 上下文缺失同样视为未初始化（否则会拿 nil ctx 去打数据库）。
-	usable := &cookieCloudSiteDirectory{store: &database.Store{}}
-	if _, err := usable.entries(nil); err == nil {
-		t.Fatal("nil 上下文应报错")
+	// 内置 139 站域名可命中（如 M-Team）。
+	if idx, found, err := directory.IndexerByDomain(context.Background(), "kp.m-team.cc"); err != nil || !found || idx.Name == "" {
+		t.Fatalf("内置站 IndexerByDomain = (%+v, found=%t, err=%v)", idx, found, err)
 	}
 }
 
@@ -58,12 +45,12 @@ func TestCookieCloudConnectivityTesterGuards(t *testing.T) {
 		t.Fatalf("nil 测试器应返回未初始化: %v %q %v", ok, message, err)
 	}
 	if ok, _, err := (&cookieCloudConnectivityTester{}).Test(context.Background(), cookiecloud.Site{}); ok || err == nil {
-		t.Fatal("缺 store 的测试器应报错")
+		t.Fatal("缺 siteSvc 的测试器应报错")
 	}
 
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	tester := &cookieCloudConnectivityTester{store: &database.Store{}}
+	tester := &cookieCloudConnectivityTester{siteSvc: newTestAppSiteService(t, siteservice.Config{})}
 	if _, _, err := tester.Test(cancelled, cookiecloud.Site{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("已取消上下文错误 = %v，期望 context.Canceled", err)
 	}
@@ -96,10 +83,10 @@ func TestCookieCloudAddSiteGuards(t *testing.T) {
 }
 
 func TestCookieCloudCacheSiteIconGuard(t *testing.T) {
-	// 没有站点 HTTP 客户端时静默返回：图标是装饰，不该让同步失败。
-	(&cookieCloudSiteStore{}).cacheSiteIcon(context.Background(), database.Site{})
+	// 没有站点服务时静默返回：图标是装饰，不该让同步失败。
+	(&cookieCloudSiteStore{}).fetchIconViaTransport(context.Background(), "", "", "", false)
 	var nilStore *cookieCloudSiteStore
-	nilStore.cacheSiteIcon(context.Background(), database.Site{})
+	nilStore.fetchIconViaTransport(context.Background(), "", "", "", false)
 }
 
 func TestCookieCloudReloadIfChanged(t *testing.T) {

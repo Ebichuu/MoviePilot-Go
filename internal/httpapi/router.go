@@ -30,10 +30,10 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/doctor"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/pluginengine"
+	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
 	"github.com/moviepilot-go/moviepilot-go/internal/storage"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 	"github.com/moviepilot-go/moviepilot-go/internal/subtitle"
@@ -55,11 +55,9 @@ type Dependencies struct {
 	Doctor         *doctor.Runner
 	Users          UserLookup
 	Auth           *auth.Service
-	Logger         *slog.Logger
-	Search         *indexer.Coordinator
-	SearchAdapters []indexer.Adapter
-	SearchRegistry *indexer.Registry
-	Metadata       *metadata.Coordinator
+	Logger      *slog.Logger
+	SiteService *siteservice.DefaultService
+	Metadata    *metadata.Coordinator
 	Discover       *metadata.Discover
 	// ReloadMetadata 在系统设置里的媒体源密钥（TMDB_API_KEY 等）变化后重建客户端，
 	// 对齐 V2 的 CONFIG_WATCH：不重启就生效。为 nil 表示本部署不支持热加载。
@@ -75,7 +73,6 @@ type Dependencies struct {
 	Sites                       SiteStore
 	SiteStatistics              SiteStatisticStore
 	SiteValidator               func(database.Site) error
-	BuildSiteAdapter            func(database.Site) (indexer.Adapter, error)
 	ReloadSites                 func(context.Context) error
 	ReloadDownloaders           func(context.Context) error
 	MediaServerSettings         MediaServerSettingStore
@@ -114,7 +111,8 @@ type Dependencies struct {
 	PasskeyChallenges           *PasskeyChallengeStore
 	Wallpapers                  *WallpaperCache
 	SystemMessages              *SystemMessageHub
-	SiteAuth                    *SiteAuthVerifier
+	IYUUAuthAPIURL              string
+	IYUUHTTPClient              *http.Client
 	SSO                         *SSOService
 	// Plugins 是原生插件注册表；为 nil 表示本部署不启用插件体系，
 	// 此时插件路由返回空列表/明确失败，而不是 panic。
@@ -178,9 +176,6 @@ func NewRouter(deps Dependencies) http.Handler {
 	}
 	if deps.SystemMessages == nil {
 		deps.SystemMessages = NewSystemMessageHub()
-	}
-	if deps.SiteAuth == nil {
-		deps.SiteAuth = NewSiteAuthVerifier()
 	}
 	if deps.SSO == nil {
 		deps.SSO = NewSSOService()

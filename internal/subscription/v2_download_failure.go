@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 )
 
 const (
@@ -210,7 +210,7 @@ func formatV2DownloadFailureEpisodes(input []int) string {
 	return strings.Join(parts, "、")
 }
 
-func v2DownloadFailureResourceKey(resource indexer.Resource) string {
+func v2DownloadFailureResourceKey(resource site.Resource) string {
 	if resourceID := strings.TrimSpace(resource.TorrentID); resourceID != "" {
 		return resourceID
 	}

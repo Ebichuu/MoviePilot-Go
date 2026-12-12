@@ -12,8 +12,8 @@ import (
 
 	"github.com/moviepilot-go/moviepilot-go/internal/auth"
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
 
@@ -24,12 +24,6 @@ func TestCustomWordsReleaseGroupsCustomizationAndSearchFilterRulesEndToEnd(t *te
 	adminUser := auth.User{ID: 1, Username: "admin", SuperUser: true}
 	token := accessTokenForTest(t, authService, adminUser)
 	store := &memoryUserConfigStore{values: make(map[string]any)}
-	coord, err := indexer.NewCoordinator(1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer coord.Close()
-
 	metaCoord, err := metadata.NewCoordinator([]metadata.Provider{staticRecognizeProvider{
 		matches: []metadata.Media{{
 			Source: "themoviedb", ID: "30983", Type: "tv", Title: "名侦探柯南",
@@ -43,41 +37,47 @@ func TestCustomWordsReleaseGroupsCustomizationAndSearchFilterRulesEndToEnd(t *te
 
 	zero := 0.0
 	one := 1.0
+	siteSvc := newTestHTTPAPISiteService(t, testSiteSpec{
+		ID: 1, Key: "mteam", Name: "MTeam",
+		Driver: &httpapiFakeDriver{
+			searchFn: func(_ context.Context, ms sitesvc.MergedSite, _ string, _ string, _ []string, _ int) (sitesvc.SiteResult, error) {
+				return sitesvc.SiteResult{
+					SiteID: ms.Def.ID,
+					Site:   ms.EffectiveName(),
+					Status: sitesvc.StatusOK,
+					Resources: []sitesvc.Resource{
+						{
+							SiteID:               1,
+							Site:                 "MTeam",
+							Title:                "[喵萌奶茶屋] 葬送的芙莉莲 [01][1080p][CHS&CHT&JPN].mkv",
+							DownloadID:           "non-gz",
+							Seeders:              99,
+							Labels:               []string{"中字"},
+							DownloadVolumeFactor: &zero,
+							UploadVolumeFactor:   &one,
+						},
+						{
+							SiteID:               1,
+							Site:                 "MTeam",
+							Title:                "[SBSUB][CONAN][1150][1080P][CHS_JP](1234ABCD).mp4",
+							DownloadID:           "gz-hit",
+							Seeders:              15,
+							Labels:               []string{"官方", "中字"},
+							DownloadVolumeFactor: &zero,
+							UploadVolumeFactor:   &one,
+						},
+					},
+				}, nil
+			},
+		},
+	})
 	handler := NewRouter(Dependencies{
 		Config:      config.Config{MaxRequestBody: 1 << 20},
 		Auth:        authService,
 		Users:       fakeUserLookup{user: adminUser},
 		UserConfigs: store,
 		Metadata:    metaCoord,
-		Search:      coord,
-		SearchAdapters: []indexer.Adapter{
-			stubSiteResourceAdapter{
-				id:   1,
-				name: "MTeam",
-				items: []indexer.Resource{
-					{
-						SiteID:               1,
-						Site:                 "MTeam",
-						Title:                "[喵萌奶茶屋] 葬送的芙莉莲 [01][1080p][CHS&CHT&JPN].mkv",
-						DownloadID:           "non-gz",
-						Seeders:              99,
-						Labels:               []string{"中字"},
-						DownloadVolumeFactor: &zero,
-						UploadVolumeFactor:   &one,
-					},
-					{
-						SiteID:               1,
-						Site:                 "MTeam",
-						Title:                "[SBSUB][CONAN][1150][1080P][CHS_JP](1234ABCD).mp4",
-						DownloadID:           "gz-hit",
-						Seeders:              15,
-						Labels:               []string{"官方", "中字"},
-						DownloadVolumeFactor: &zero,
-						UploadVolumeFactor:   &one,
-					},
-				},
-			},
-		},
+		SiteService: siteSvc,
 	})
 
 	doGet := func(path string) *httptest.ResponseRecorder {

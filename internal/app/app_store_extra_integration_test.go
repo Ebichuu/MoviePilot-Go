@@ -8,11 +8,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/cookiecloud"
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
 
@@ -26,16 +24,12 @@ func TestCookieCloudSiteDirectoryIntegration(t *testing.T) {
 	})
 	directory := &cookieCloudSiteDirectory{store: store}
 
-	entries, err := directory.entries(ctx)
-	if err != nil {
-		t.Fatalf("entries() error = %v", err)
+	cat := directory.catalog()
+	if cat == nil || len(cat.All()) < 139 {
+		t.Fatalf("内置目录数量异常: %v", cat)
 	}
-	if len(entries) < 1+len(indexer.BuiltinSiteCatalog()) || entries[0].Name != "RSS站" || entries[0].Domain != "a.example" ||
-		entries[0].Adapter != "rss" {
-		t.Fatalf("站点目录条目首项不符或缺少内置目录: len=%d first=%+v", len(entries), entries[0])
-	}
-	if _, err := directory.directory(ctx); err != nil {
-		t.Fatalf("directory() error = %v", err)
+	if _, ok := cat.ByID(10001); ok {
+		t.Fatalf("不应存在自定义测试 ID")
 	}
 
 	// 分类清单对 RSS 站点没有可枚举的分类，但不能因此报错。
@@ -68,11 +62,7 @@ func TestCookieCloudSiteStoreCacheSiteIconIntegration(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	client, err := indexer.NewHTTPClient(2, 5*time.Second, 1<<20)
-	if err != nil {
-		t.Fatalf("NewHTTPClient() error = %v", err)
-	}
-	client.SetAllowPrivateHosts(true)
+	siteSvc := newTestSiteServiceForCookieCloud(t)
 
 	store := newAppIntegrationStore(t)
 	mustUpsertAppSite(t, store, database.Site{
@@ -80,7 +70,7 @@ func TestCookieCloudSiteStoreCacheSiteIconIntegration(t *testing.T) {
 		Config: map[string]any{"rss": "/feed"},
 	})
 	// UpdateCookie 的 refreshIcon=true 分支会顺带抓取图标并写入 sites.config._site_icon。
-	siteStore := &cookieCloudSiteStore{store: store, siteHTTP: client}
+	siteStore := &cookieCloudSiteStore{store: store, siteSvc: siteSvc}
 	if err := siteStore.UpdateCookie(t.Context(), "a.example", "uid=1"); err != nil {
 		t.Fatalf("UpdateCookie() error = %v", err)
 	}
@@ -121,7 +111,7 @@ func TestTelegramServicesSubscriptionLinesIntegration(t *testing.T) {
 		}
 	}
 
-	services := newTelegramServices(nil, nil, store, "alice")
+	services := newTelegramServices(nil, store, "alice")
 	lines, err := services.Subscriptions(ctx)
 	if err != nil {
 		t.Fatalf("Subscriptions() error = %v", err)
@@ -140,7 +130,7 @@ func TestTelegramServicesSubscriptionLinesIntegration(t *testing.T) {
 
 	// 机器人以管理员视角列出全部订阅（`ListSubscriptions(..., true)`）：
 	// 账号名只用于确定操作者，不改变可见范围。
-	other := newTelegramServices(nil, nil, store, "bob")
+	other := newTelegramServices(nil, store, "bob")
 	otherLines, err := other.Subscriptions(ctx)
 	if err != nil {
 		t.Fatalf("bob Subscriptions() error = %v", err)

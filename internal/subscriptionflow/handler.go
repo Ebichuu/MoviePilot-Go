@@ -16,7 +16,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
@@ -104,14 +104,14 @@ type satisfiedBestVersionTVSubscriptionStore interface {
 type Searcher interface {
 	Search(
 		ctx context.Context,
-		adapters []indexer.Adapter,
-		query indexer.Query,
-		onEvent func(indexer.Event),
-	) ([]indexer.Resource, error)
+		adapters []SiteAdapter,
+		query SearchQuery,
+		onEvent func(SearchEvent),
+	) ([]sitesvc.Resource, error)
 }
 
 type AdapterProvider interface {
-	Snapshot() []indexer.Adapter
+	Snapshot() []SiteAdapter
 }
 
 type DownloadSubmission interface {
@@ -416,12 +416,12 @@ func (h *Handler) handleTarget(ctx context.Context, target database.Subscription
 	}
 
 	events, failures := 0, 0
-	resources := make([]indexer.Resource, 0)
+	resources := make([]sitesvc.Resource, 0)
 	_, err = h.searcher.Search(
 		ctx,
 		adapters,
-		indexer.Query{Keyword: searchKeyword, Page: 0, Limit: 100},
-		func(event indexer.Event) {
+		SearchQuery{Keyword: searchKeyword, Page: 0, Limit: 100},
+		func(event SearchEvent) {
 			events++
 			if event.Error != "" {
 				failures++
@@ -454,12 +454,12 @@ func (h *Handler) handleTarget(ctx context.Context, target database.Subscription
 		}
 		if len(candidates) == 0 && len(fallbackKeywords) > 0 {
 			for _, kw := range fallbackKeywords {
-				extra := make([]indexer.Resource, 0)
+				extra := make([]sitesvc.Resource, 0)
 				_, fbErr := h.searcher.Search(
 					ctx,
 					adapters,
-					indexer.Query{Keyword: kw, Page: 0, Limit: 100},
-					func(event indexer.Event) {
+					SearchQuery{Keyword: kw, Page: 0, Limit: 100},
+					func(event SearchEvent) {
 						extra = append(extra, event.Resources...)
 					},
 				)
@@ -867,13 +867,13 @@ func (h *Handler) downloadSettingsWithMedia(
 	return selected, savePath, nil
 }
 
-func missingRequestedSiteIDs(requested []int, loaded []indexer.Adapter) []int {
+func missingRequestedSiteIDs(requested []int, loaded []SiteAdapter) []int {
 	if len(requested) == 0 {
 		return nil
 	}
 	present := make(map[int]struct{}, len(loaded))
 	for _, adapter := range loaded {
-		if identified, ok := adapter.(indexer.SiteIDAdapter); ok && identified.SiteID() > 0 {
+		if identified, ok := adapter.(SiteIDAdapter); ok && identified.SiteID() > 0 {
 			present[identified.SiteID()] = struct{}{}
 		}
 	}
@@ -894,10 +894,10 @@ func missingRequestedSiteIDs(requested []int, loaded []indexer.Adapter) []int {
 	return missing
 }
 
-func selectAdapters(all []indexer.Adapter, siteIDs []int) []indexer.Adapter {
-	byID := make(map[int]indexer.Adapter, len(all))
+func selectAdapters(all []SiteAdapter, siteIDs []int) []SiteAdapter {
+	byID := make(map[int]SiteAdapter, len(all))
 	for _, adapter := range all {
-		identified, ok := adapter.(indexer.SiteIDAdapter)
+		identified, ok := adapter.(SiteIDAdapter)
 		if !ok || identified.SiteID() <= 0 {
 			continue
 		}
@@ -905,7 +905,7 @@ func selectAdapters(all []indexer.Adapter, siteIDs []int) []indexer.Adapter {
 			byID[identified.SiteID()] = adapter
 		}
 	}
-	selected := make([]indexer.Adapter, 0, min(len(byID), maxSearchAdapters))
+	selected := make([]SiteAdapter, 0, min(len(byID), maxSearchAdapters))
 	if len(siteIDs) > 0 {
 		for _, siteID := range siteIDs {
 			if adapter := byID[siteID]; adapter != nil {
@@ -934,12 +934,12 @@ func selectAdapters(all []indexer.Adapter, siteIDs []int) []indexer.Adapter {
 
 func firstDownloadableCandidate(
 	candidates []subscription.Candidate,
-	adapters []indexer.Adapter,
-) (subscription.Candidate, indexer.VersionedDownloadResolver, bool) {
-	resolvers := make(map[int]indexer.VersionedDownloadResolver, len(adapters))
+	adapters []SiteAdapter,
+) (subscription.Candidate, sitesvc.VersionedDownloadResolver, bool) {
+	resolvers := make(map[int]sitesvc.VersionedDownloadResolver, len(adapters))
 	for _, adapter := range adapters {
-		identified, identifiedOK := adapter.(indexer.SiteIDAdapter)
-		resolver, resolverOK := adapter.(indexer.VersionedDownloadResolver)
+		identified, identifiedOK := adapter.(SiteIDAdapter)
+		resolver, resolverOK := adapter.(sitesvc.VersionedDownloadResolver)
 		if !identifiedOK || !resolverOK || strings.TrimSpace(resolver.ResolverKind()) == "" || resolver.ResolverVersion() <= 0 {
 			continue
 		}

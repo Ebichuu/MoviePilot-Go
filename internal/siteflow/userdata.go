@@ -13,7 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/notification"
 	"github.com/moviepilot-go/moviepilot-go/internal/notificationhistory"
 )
@@ -68,7 +68,7 @@ func (s *Service) AfterSiteUserDataRefresh(
 	siteID int,
 	siteName string,
 	siteURL string,
-	data indexer.SiteUserData,
+	data site.UserDataResult,
 ) error {
 	if ctx == nil || s == nil || s.history == nil || s.sender == nil || siteID <= 0 {
 		return errInvalidRefresh
@@ -96,7 +96,7 @@ func (s *Service) postUnreadMessages(
 	ctx context.Context,
 	siteName string,
 	siteURL string,
-	data indexer.SiteUserData,
+	data site.UserDataResult,
 ) error {
 	if data.MessageUnread == 0 {
 		return nil

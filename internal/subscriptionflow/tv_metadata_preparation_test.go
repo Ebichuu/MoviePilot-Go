@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
@@ -126,8 +126,8 @@ type tvMetadataProgressStore struct {
 type tvMetadataRSSAdapter struct{ *v2TVTestAdapter }
 
 func (*tvMetadataRSSAdapter) RSSCursorKey() string { return "sha256:metadata-rss" }
-func (*tvMetadataRSSAdapter) FetchRSS(context.Context, indexer.RSSRequest) (indexer.RSSResponse, error) {
-	return indexer.RSSResponse{}, nil
+func (*tvMetadataRSSAdapter) FetchRSS(context.Context, sitesvc.RSSRequest) (sitesvc.RSSResult, error) {
+	return sitesvc.RSSResult{}, nil
 }
 
 func (s *tvMetadataProgressStore) RecordEmptyTVSubscriptionProgress(_ context.Context, owner string, id int64, state subscription.State, version time.Time) error {
@@ -185,13 +185,13 @@ func TestOrdinaryTVMetadataEmptyBranchesMatchFrozenOuterFlow(t *testing.T) {
 				}
 			}
 			searchCalls := 0
-			resources := []indexer.Resource{}
+			resources := []sitesvc.Resource{}
 			if tc.Input.MatchingContexts > 0 {
-				resources = append(resources, indexer.Resource{SiteID: 7, Title: "Fixture.TV.S01E01.2026.1080p.WEB-DL", DownloadID: "resource"})
+				resources = append(resources, sitesvc.Resource{SiteID: 7, Title: "Fixture.TV.S01E01.2026.1080p.WEB-DL", DownloadID: "resource"})
 			}
-			searcher := &subscriptionFlowSearcher{search: func(_ context.Context, _ []indexer.Adapter, _ indexer.Query, onEvent func(indexer.Event)) ([]indexer.Resource, error) {
+			searcher := &subscriptionFlowSearcher{search: func(_ context.Context, _ []SiteAdapter, _ SearchQuery, onEvent func(SearchEvent)) ([]sitesvc.Resource, error) {
 				searchCalls++
-				onEvent(indexer.Event{Resources: resources})
+				onEvent(SearchEvent{Resources: resources})
 				return resources, nil
 			}}
 			adapter := &tvMetadataRSSAdapter{v2TVTestAdapter: &v2TVTestAdapter{id: 7}}
@@ -210,7 +210,7 @@ func TestOrdinaryTVMetadataEmptyBranchesMatchFrozenOuterFlow(t *testing.T) {
 				if createErr != nil {
 					t.Fatal(createErr)
 				}
-				matched, matchErr := rss.matchRSSTarget(t.Context(), rssSources([]indexer.Adapter{adapter}), map[int][]indexer.Resource{7: resources}, target)
+				matched, matchErr := rss.matchRSSTarget(t.Context(), rssSources([]SiteAdapter{adapter}), map[int][]sitesvc.Resource{7: resources}, target)
 				if matched {
 					t.Fatal("empty missing container accepted a download")
 				}
@@ -423,9 +423,9 @@ func TestTVMetadataEmptyMatchingNeverUsesAsyncFallbackSubmission(t *testing.T) {
 			store := &tvMetadataProgressStore{rssFlowStore: newRSSFlowStore(target)}
 			reader := &tvMetadataBranchReader{initial: nativeMetadataDetail(map[string][]int{}), retryErr: errors.New("missing")}
 			adapter := &tvMetadataRSSAdapter{v2TVTestAdapter: &v2TVTestAdapter{id: 7}}
-			resources := []indexer.Resource{{SiteID: 7, Title: "Fixture.TV.S01E01.2026.1080p.WEB-DL", DownloadID: "resource"}}
-			searcher := &subscriptionFlowSearcher{search: func(_ context.Context, _ []indexer.Adapter, _ indexer.Query, emit func(indexer.Event)) ([]indexer.Resource, error) {
-				emit(indexer.Event{Resources: resources})
+			resources := []sitesvc.Resource{{SiteID: 7, Title: "Fixture.TV.S01E01.2026.1080p.WEB-DL", DownloadID: "resource"}}
+			searcher := &subscriptionFlowSearcher{search: func(_ context.Context, _ []SiteAdapter, _ SearchQuery, emit func(SearchEvent)) ([]sitesvc.Resource, error) {
+				emit(SearchEvent{Resources: resources})
 				return resources, nil
 			}}
 			submission := &subscriptionFlowSubmission{}
@@ -439,7 +439,7 @@ func TestTVMetadataEmptyMatchingNeverUsesAsyncFallbackSubmission(t *testing.T) {
 				if createErr != nil {
 					t.Fatal(createErr)
 				}
-				_, err = rss.matchRSSTarget(t.Context(), rssSources([]indexer.Adapter{adapter}), map[int][]indexer.Resource{7: resources}, target)
+				_, err = rss.matchRSSTarget(t.Context(), rssSources([]SiteAdapter{adapter}), map[int][]sitesvc.Resource{7: resources}, target)
 			} else {
 				err = handler.handleTarget(t.Context(), target)
 			}

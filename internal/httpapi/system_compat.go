@@ -85,7 +85,7 @@ func (d Dependencies) systemModuleTest(w http.ResponseWriter, r *http.Request) {
 func (d Dependencies) evaluateRuntimeModule(ctx context.Context, moduleID string) (bool, string) {
 	switch moduleID {
 	case "IndexerModule":
-		if d.Search != nil || len(d.SearchAdapters) > 0 || d.Sites != nil || d.Store != nil {
+		if d.SiteService != nil || d.Sites != nil || d.Store != nil {
 			return true, ""
 		}
 		return false, ""

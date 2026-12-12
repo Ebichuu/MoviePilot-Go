@@ -6,7 +6,7 @@ import (
 
 	"github.com/dlclark/regexp2"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 )
 
@@ -65,7 +65,7 @@ func matchCandidatePatterns(value string, include, exclude []*regexp2.Regexp) bo
 	return true
 }
 
-func candidateFilterText(resource indexer.Resource) string {
+func candidateFilterText(resource site.Resource) string {
 	return strings.Join([]string{
 		resource.Title,
 		resource.Description,

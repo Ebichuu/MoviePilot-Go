@@ -20,7 +20,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
 	"github.com/moviepilot-go/moviepilot-go/internal/cookiecloud"
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/siteflow"
 )
 
@@ -269,7 +269,7 @@ func TestTelegramServicesReadStoreIntegration(t *testing.T) {
 		Config: map[string]any{"rss": "/feed"},
 	})
 
-	services := newTelegramServices(nil, nil, store, "alice")
+	services := newTelegramServices(nil, store, "alice")
 	lines, err := services.Sites(ctx)
 	if err != nil {
 		t.Fatalf("Sites() error = %v", err)
@@ -320,39 +320,14 @@ func TestTelegramOwnerUsernameIntegration(t *testing.T) {
 	}
 }
 
-type siteUserDataAdapterFake struct {
-	data indexer.SiteUserData
-	err  error
+type siteUserDataServiceFake struct {
+	data  sitesvc.UserDataResult
+	err   error
+	calls int
 }
 
-func (a *siteUserDataAdapterFake) Name() string { return "fake-userdata" }
-
-func (a *siteUserDataAdapterFake) Search(context.Context, indexer.Query) ([]indexer.Resource, error) {
-	return nil, nil
-}
-
-func (a *siteUserDataAdapterFake) FetchSiteUserData(context.Context) (indexer.SiteUserData, error) {
-	return a.data, a.err
-}
-
-type siteUserDataSearchFake struct {
-	data   indexer.SiteUserData
-	err    error
-	calls  int
-	last   indexer.Adapter
-	fetchM bool
-}
-
-func (s *siteUserDataSearchFake) FetchSiteUserData(
-	_ context.Context,
-	adapter indexer.Adapter,
-	options ...indexer.SiteUserDataOptions,
-) (indexer.SiteUserData, error) {
+func (s *siteUserDataServiceFake) UserData(_ context.Context, _ int) (sitesvc.UserDataResult, error) {
 	s.calls++
-	s.last = adapter
-	if len(options) > 0 {
-		s.fetchM = options[0].FetchMessages
-	}
 	return s.data, s.err
 }
 
@@ -375,35 +350,24 @@ func TestSiteUserDataRefresherIntegration(t *testing.T) {
 	}
 	batchSite := siteflow.BatchSite{ID: siteID, Name: "A站", Active: true}
 
-	// 未配置适配器构建器：跳过（false, nil），不算失败。
+	// 未配置站点服务：跳过（false, nil），不算失败。
 	if _, ok, err := refresher.RefreshSiteUserData(ctx, batchSite); err != nil || ok {
-		t.Fatalf("缺构建器 = (ok=%t, err=%v)", ok, err)
-	}
-	// 适配器不支持用户数据抓取：同样跳过。
-	refresher.buildAdapter = func(database.Site) (indexer.Adapter, error) {
-		return &telegramSearchAdapterFake{name: "no-userdata"}, nil
-	}
-	refresher.search = &siteUserDataSearchFake{}
-	if _, ok, err := refresher.RefreshSiteUserData(ctx, batchSite); err != nil || ok {
-		t.Fatalf("不支持抓取 = (ok=%t, err=%v)", ok, err)
+		t.Fatalf("缺站点服务 = (ok=%t, err=%v)", ok, err)
 	}
 
 	// 正常路径：抓取 → 落库日快照 → 返回 true。
 	profileUsername := "alice"
-	search := &siteUserDataSearchFake{data: indexer.SiteUserData{
+	userDataSvc := &siteUserDataServiceFake{data: sitesvc.UserDataResult{
 		Domain: "a.example", Username: &profileUsername, UserID: 42, Upload: 1024, Download: 512, Ratio: 2,
 		Seeding: 3, Leeching: 1, Bonus: 1.5,
 	}}
-	refresher.buildAdapter = func(database.Site) (indexer.Adapter, error) {
-		return &siteUserDataAdapterFake{data: search.data}, nil
-	}
-	refresher.search = search
+	refresher.siteSvc = userDataSvc
 	data, ok, err := refresher.RefreshSiteUserData(ctx, batchSite)
 	if err != nil || !ok {
 		t.Fatalf("RefreshSiteUserData() = (ok=%t, err=%v)", ok, err)
 	}
-	if data.Upload != 1024 || search.calls != 1 {
-		t.Fatalf("抓取结果 = (%+v, calls=%d)", data, search.calls)
+	if data.Upload != 1024 || userDataSvc.calls != 1 {
+		t.Fatalf("抓取结果 = (%+v, calls=%d)", data, userDataSvc.calls)
 	}
 	rows, err := store.SiteUserDataByDomain(ctx, "a.example", "")
 	if err != nil {
@@ -415,7 +379,7 @@ func TestSiteUserDataRefresherIntegration(t *testing.T) {
 	}
 
 	// 抓取失败如实上抛，不写半条快照。
-	search.err = errors.New("站点抓取失败")
+	userDataSvc.err = errors.New("站点抓取失败")
 	if _, ok, err := refresher.RefreshSiteUserData(ctx, batchSite); err == nil || ok {
 		t.Fatalf("抓取失败 = (ok=%t, err=%v)", ok, err)
 	}
@@ -424,7 +388,7 @@ func TestSiteUserDataRefresherIntegration(t *testing.T) {
 		Name: "过期站", Domain: "expired.example", URL: "https://expired.example", Adapter: "rss", Enabled: true,
 		Config: map[string]any{"rss": "/feed"},
 	})
-	search.err = errors.New("站点 Cookie 已失效")
+	userDataSvc.err = errors.New("站点 Cookie 已失效")
 	if _, ok, err := refresher.RefreshSiteUserData(ctx, siteflow.BatchSite{ID: expiredSiteID, Name: "过期站", Active: true}); err == nil || ok {
 		t.Fatalf("过期 Cookie 刷新 = (ok=%t, err=%v)", ok, err)
 	}
@@ -443,16 +407,16 @@ func TestSiteUserDataRefresherIntegration(t *testing.T) {
 	}
 
 	// 批量入口：站点列表 + 逐站刷新全流程。
-	search.err = nil
+	userDataSvc.err = nil
 	if err := refresher.HandleSiteUserDataRefresh(ctx); err != nil {
 		t.Fatalf("HandleSiteUserDataRefresh() error = %v", err)
 	}
-	if search.calls < 2 {
-		t.Fatalf("批量刷新未调用抓取: %d", search.calls)
+	if userDataSvc.calls < 2 {
+		t.Fatalf("批量刷新未调用抓取: %d", userDataSvc.calls)
 	}
 }
 
-func TestLoadSiteAdaptersIntegration(t *testing.T) {
+func TestLoadUserSiteSettingsIntegration(t *testing.T) {
 	store := newAppIntegrationStore(t)
 	ctx := t.Context()
 
@@ -460,25 +424,16 @@ func TestLoadSiteAdaptersIntegration(t *testing.T) {
 		Name: "RSS站", Domain: "a.example", URL: "https://a.example", Adapter: "rss", Enabled: true,
 		Config: map[string]any{"rss": "/feed"},
 	})
-	// 不支持的适配器与未启用站点都不应出现在运行时适配器列表里。
-	mustUpsertAppSite(t, store, database.Site{
-		Name: "旧站", Domain: "b.example", URL: "https://b.example", Adapter: "python-legacy", Enabled: true,
-		Config: map[string]any{},
-	})
 	mustUpsertAppSite(t, store, database.Site{
 		Name: "停用站", Domain: "c.example", URL: "https://c.example", Adapter: "rss", Enabled: false,
 		Config: map[string]any{"rss": "/feed"},
 	})
 
-	client, err := indexer.NewHTTPClient(2, 5*time.Second, 1<<20)
+	settings, err := loadUserSiteSettings(ctx, store)
 	if err != nil {
-		t.Fatalf("NewHTTPClient() error = %v", err)
+		t.Fatalf("loadUserSiteSettings() error = %v", err)
 	}
-	adapters, err := loadSiteAdapters(ctx, store, client, appIntegrationLogger())
-	if err != nil {
-		t.Fatalf("loadSiteAdapters() error = %v", err)
-	}
-	if len(adapters) != 1 || adapters[0].Name() != "RSS站" {
-		t.Fatalf("运行时适配器 = %#v", adapters)
+	if len(settings) != 2 || settings[0].Name != "RSS站" || !settings[0].Enabled || settings[1].Enabled {
+		t.Fatalf("用户站点配置 = %#v", settings)
 	}
 }

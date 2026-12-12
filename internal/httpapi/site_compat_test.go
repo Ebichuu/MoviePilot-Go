@@ -15,7 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 )
 
 const siteProbeTestWaitTimeout = time.Second
@@ -124,20 +124,22 @@ func TestSiteProbeRecordsStatisticsWithoutChangingProbeResult(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			coordinator, err := indexer.NewCoordinator(1)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer coordinator.Close()
-
 			statistics := &fakeSiteStatisticStore{recordErr: tt.recordErr}
+			siteSvc := newTestHTTPAPISiteService(t, testSiteSpec{
+				ID: tt.site.ID, Key: "fixture", Name: tt.site.Name, URL: tt.site.URL,
+				Driver: &httpapiFakeDriver{
+					testFn: func(_ context.Context, ms sitesvc.MergedSite) (sitesvc.TestResult, error) {
+						if tt.probeErr != nil {
+							return sitesvc.TestResult{SiteID: ms.Def.ID, Success: false, Status: sitesvc.StatusNetworkError, Message: "站点连接失败", Recordable: true}, tt.probeErr
+						}
+						return sitesvc.TestResult{SiteID: ms.Def.ID, Success: true, Status: sitesvc.StatusOK, Message: "连接成功", Recordable: true}, nil
+					},
+				},
+			})
 			deps := Dependencies{
 				Sites:          &fakeSiteStore{sites: map[int]database.Site{tt.site.ID: tt.site}},
 				SiteStatistics: statistics,
-				Search:         coordinator,
-				SearchAdapters: []indexer.Adapter{siteProbeTestAdapter{id: tt.site.ID, name: tt.site.Name, probe: func(context.Context) error {
-					return tt.probeErr
-				}}},
+				SiteService:    siteSvc,
 			}
 			router := chi.NewRouter()
 			deps.registerSiteCompatibility(router)
@@ -167,26 +169,24 @@ func TestSiteProbeRecordsStatisticsWithoutChangingProbeResult(t *testing.T) {
 }
 
 func TestSiteProbeRequestCancellationDoesNotRecordSiteFailure(t *testing.T) {
-	coordinator, err := indexer.NewCoordinator(1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(coordinator.Close)
-
 	probeStarted := make(chan struct{})
-	adapter := siteProbeTestAdapter{id: 8, name: "Cancelled", probe: func(ctx context.Context) error {
-		close(probeStarted)
-		<-ctx.Done()
-		return ctx.Err()
-	}}
+	siteSvc := newTestHTTPAPISiteService(t, testSiteSpec{
+		ID: 8, Key: "cancelled", Name: "Cancelled", URL: "https://cancelled.example",
+		Driver: &httpapiFakeDriver{
+			testFn: func(ctx context.Context, ms sitesvc.MergedSite) (sitesvc.TestResult, error) {
+				close(probeStarted)
+				<-ctx.Done()
+				return sitesvc.TestResult{SiteID: ms.Def.ID, Success: false, Status: sitesvc.StatusNetworkError, Message: "连接测试已取消", Recordable: false}, ctx.Err()
+			},
+		},
+	})
 	statistics := &fakeSiteStatisticStore{}
 	deps := Dependencies{
 		Sites: &fakeSiteStore{sites: map[int]database.Site{8: {
 			ID: 8, Name: "Cancelled", Domain: "cancelled.example", URL: "https://cancelled.example", Adapter: "fixture", Enabled: true,
 		}}},
 		SiteStatistics: statistics,
-		Search:         coordinator,
-		SearchAdapters: []indexer.Adapter{adapter},
+		SiteService:    siteSvc,
 	}
 	router := chi.NewRouter()
 	deps.registerSiteCompatibility(router)
@@ -244,113 +244,72 @@ func TestSiteProbeStatisticWriteUsesDetachedContext(t *testing.T) {
 	}
 }
 
-func TestSiteProbeDoesNotRecordLocalBackpressureAsSiteFailure(t *testing.T) {
-	coordinator, err := indexer.NewCoordinator(2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(coordinator.Close)
-
-	probeStarted := make(chan struct{})
-	releaseProbe := make(chan struct{})
-	var releaseProbeOnce sync.Once
-	finishProbe := func() {
-		releaseProbeOnce.Do(func() { close(releaseProbe) })
-	}
-	t.Cleanup(finishProbe)
-	adapter := siteProbeTestAdapter{id: 9, name: "Busy", probe: func(ctx context.Context) error {
-		close(probeStarted)
-		select {
-		case <-releaseProbe:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}}
+func TestSiteProbeDoesNotRecordUnrecordableResult(t *testing.T) {
 	statistics := &fakeSiteStatisticStore{}
+	siteSvc := newTestHTTPAPISiteService(t, testSiteSpec{
+		ID: 9, Key: "busy", Name: "Busy", URL: "https://busy.example",
+		Driver: &httpapiFakeDriver{
+			testFn: func(_ context.Context, ms sitesvc.MergedSite) (sitesvc.TestResult, error) {
+				return sitesvc.TestResult{SiteID: ms.Def.ID, Success: false, Status: sitesvc.StatusPaused, Message: "站点暂停中", Recordable: false}, nil
+			},
+		},
+	})
 	deps := Dependencies{
 		Sites: &fakeSiteStore{sites: map[int]database.Site{9: {
 			ID: 9, Name: "Busy", Domain: "busy.example", URL: "https://busy.example", Adapter: "fixture", Enabled: true,
 		}}},
 		SiteStatistics: statistics,
-		Search:         coordinator,
-		SearchAdapters: []indexer.Adapter{adapter},
+		SiteService:    siteSvc,
 	}
 	router := chi.NewRouter()
 	deps.registerSiteCompatibility(router)
 
-	firstResponse := httptest.NewRecorder()
-	firstDone := make(chan struct{})
-	go func() {
-		defer close(firstDone)
-		request := httptest.NewRequest(http.MethodGet, "/site/test/9", nil).WithContext(t.Context())
-		router.ServeHTTP(firstResponse, request)
-	}()
-	waitForSiteProbeTestSignal(t, probeStarted, "首个站点探测未开始")
-
-	secondResponse := httptest.NewRecorder()
-	router.ServeHTTP(secondResponse, httptest.NewRequest(http.MethodGet, "/site/test/9", nil))
-	var secondResult Response
-	if err := json.Unmarshal(secondResponse.Body.Bytes(), &secondResult); err != nil {
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/site/test/9", nil))
+	var result Response
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if secondResponse.Code != http.StatusOK || secondResult.Success || secondResult.Message != "站点正在执行其他请求" {
-		t.Fatalf("背压响应不匹配: status=%d result=%#v", secondResponse.Code, secondResult)
+	if response.Code != http.StatusOK || result.Success || result.Message != "站点暂停中" {
+		t.Fatalf("暂停响应不匹配: status=%d result=%#v", response.Code, result)
 	}
 	if records := statistics.recorded(); len(records) != 0 {
-		t.Fatalf("本地背压被错误记录为站点失败: %#v", records)
-	}
-
-	finishProbe()
-	waitForSiteProbeTestSignal(t, firstDone, "首个站点探测未结束")
-	if records := statistics.recorded(); len(records) != 1 || !records[0].success {
-		t.Fatalf("真实探测统计不匹配: %#v", records)
+		t.Fatalf("非可记录状态被错误记入统计: %#v", records)
 	}
 }
 
-func TestSiteProbeBuildsAdapterFromCurrentDatabaseSnapshot(t *testing.T) {
-	coordinator, err := indexer.NewCoordinator(1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer coordinator.Close()
-
-	var staleCalls atomic.Int32
+func TestSiteProbeUsesSiteService(t *testing.T) {
 	var currentCalls atomic.Int32
 	statistics := &fakeSiteStatisticStore{}
 	site := database.Site{
 		ID: 11, Name: "Current", Domain: "current.example", URL: "https://current.example", Adapter: "fixture", Enabled: true,
 	}
+	siteSvc := newTestHTTPAPISiteService(t, testSiteSpec{
+		ID: site.ID, Key: "current", Name: site.Name, URL: site.URL,
+		Driver: &httpapiFakeDriver{
+			testFn: func(_ context.Context, ms sitesvc.MergedSite) (sitesvc.TestResult, error) {
+				currentCalls.Add(1)
+				return sitesvc.TestResult{SiteID: ms.Def.ID, Success: true, Status: sitesvc.StatusOK, Message: "连接成功", Recordable: true}, nil
+			},
+		},
+	})
 	deps := Dependencies{
 		Sites:          &fakeSiteStore{sites: map[int]database.Site{site.ID: site}},
 		SiteStatistics: statistics,
-		Search:         coordinator,
-		SearchAdapters: []indexer.Adapter{siteProbeTestAdapter{id: site.ID, name: "Stale", probe: func(context.Context) error {
-			staleCalls.Add(1)
-			return nil
-		}}},
-		BuildSiteAdapter: func(got database.Site) (indexer.Adapter, error) {
-			if got.Domain != site.Domain || got.URL != site.URL {
-				t.Fatalf("构建器未收到当前数据库快照: %#v", got)
-			}
-			return siteProbeTestAdapter{id: got.ID, name: got.Name, probe: func(context.Context) error {
-				currentCalls.Add(1)
-				return nil
-			}}, nil
-		},
+		SiteService:    siteSvc,
 	}
 	router := chi.NewRouter()
 	deps.registerSiteCompatibility(router)
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/site/test/11", nil))
 
-	if response.Code != http.StatusOK || staleCalls.Load() != 0 || currentCalls.Load() != 1 {
-		t.Fatalf("探测未使用当前数据库适配器: status=%d stale=%d current=%d body=%s",
-			response.Code, staleCalls.Load(), currentCalls.Load(), response.Body.String())
+	if response.Code != http.StatusOK || currentCalls.Load() != 1 {
+		t.Fatalf("探测未调用站点服务: status=%d current=%d body=%s",
+			response.Code, currentCalls.Load(), response.Body.String())
 	}
 	records := statistics.recorded()
 	if len(records) != 1 || records[0].domain != "current.example" || !records[0].success {
-		t.Fatalf("当前数据库快照统计不匹配: %#v", records)
+		t.Fatalf("当前站点统计不匹配: %#v", records)
 	}
 }
 

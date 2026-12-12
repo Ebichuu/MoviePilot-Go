@@ -12,7 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 )
 
 // responseBody 是这些兼容端点共用的 `Response` 子集。
@@ -226,22 +226,28 @@ func TestLastSearchEndpointsExposeLastQuery(t *testing.T) {
 		t.Fatalf("无搜索源 lastSearchContext = %s", recorder.Body.String())
 	}
 
-	coordinator, err := indexer.NewCoordinator(1)
-	if err != nil {
-		t.Fatalf("创建协调器失败: %v", err)
+	drv := &httpapiFakeDriver{
+		searchFn: func(_ context.Context, ms sitesvc.MergedSite, _ string, _ string, _ []string, _ int) (sitesvc.SiteResult, error) {
+			return sitesvc.SiteResult{
+				SiteID: ms.Def.ID,
+				Site:   ms.EffectiveName(),
+				Status: sitesvc.StatusOK,
+				Resources: []sitesvc.Resource{{
+					SiteID: ms.Def.ID, Site: ms.EffectiveName(),
+					Title: "Show S01E01 1080p", DownloadURL: "https://example.test/1.torrent",
+					SizeBytes: 1024, Seeders: 3, PublishedAt: time.Date(2026, 8, 10, 12, 0, 0, 0, time.UTC),
+				}},
+			}, nil
+		},
 	}
-	t.Cleanup(coordinator.Close)
-	adapter := searchTestAdapter{id: 1, name: "alpha", resources: []indexer.Resource{{
-		Title: "Show S01E01 1080p", DownloadURL: "https://example.test/1.torrent",
-		SizeBytes: 1024, Seeders: 3, PublishedAt: time.Date(2026, 8, 10, 12, 0, 0, 0, time.UTC),
-	}}}
-	if _, err := coordinator.Search(t.Context(), []indexer.Adapter{adapter}, indexer.Query{
+	siteSvc := newTestHTTPAPISiteService(t, testSiteSpec{ID: 1, Key: "alpha", Name: "alpha", Driver: drv})
+	if _, err := siteSvc.Search(t.Context(), sitesvc.SearchRequest{
 		Keyword: "show", Page: 1, Limit: 5,
 	}, nil); err != nil {
 		t.Fatalf("执行搜索失败: %v", err)
 	}
 
-	deps := Dependencies{Search: coordinator, Config: config.Config{Location: time.UTC}}
+	deps := Dependencies{SiteService: siteSvc, Config: config.Config{Location: time.UTC}}
 	recorder = httptest.NewRecorder()
 	deps.lastSearch(recorder, httptest.NewRequest(http.MethodGet, "/search/last", nil))
 	var results []map[string]any

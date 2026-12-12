@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
+	"github.com/moviepilot-go/moviepilot-go/internal/site/defs"
 )
 
 type SiteStore interface {
@@ -33,6 +35,7 @@ type siteRequest struct {
 	Parser        string           `json:"parser"`
 	Pri           siteOptionalInt  `json:"pri"`
 	RSS           *string          `json:"rss"`
+	RSSInterval   siteOptionalInt  `json:"rss_interval"`
 	Cookie        *string          `json:"cookie"`
 	UA            *string          `json:"ua"`
 	APIKey        *string          `json:"apikey"`
@@ -124,7 +127,7 @@ func (d Dependencies) createSite(w http.ResponseWriter, r *http.Request) {
 		writeUnsupportedSite(w, "站点地址不能为空")
 		return
 	}
-	site, err := input.toSite(true, database.Site{})
+	site, err := input.toSite(true, database.Site{}, d.siteCatalog())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -223,7 +226,7 @@ func (d Dependencies) updateSite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "查询站点失败")
 		return
 	}
-	site, err := input.toSite(false, current)
+	site, err := input.toSite(false, current, d.siteCatalog())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -316,9 +319,22 @@ func decodeSiteRequest(r *http.Request) (siteRequest, error) {
 	return input, nil
 }
 
-func (input siteRequest) toSite(create bool, current database.Site) (database.Site, error) {
+func (d Dependencies) siteCatalog() sitesvc.Catalog {
+	if d.SiteService != nil && d.SiteService.Catalog() != nil {
+		return d.SiteService.Catalog()
+	}
+	if loaded, err := defs.Load("", nil); err == nil {
+		return loaded
+	}
+	return nil
+}
+
+func (input siteRequest) toSite(create bool, current database.Site, cat sitesvc.Catalog) (database.Site, error) {
 	site := current
 	if !create && input.ID.Value > 0 {
+		site.ID = input.ID.Value
+	}
+	if create && input.ID.Value > 0 {
 		site.ID = input.ID.Value
 	}
 	if input.Name != "" {
@@ -327,6 +343,30 @@ func (input siteRequest) toSite(create bool, current database.Site) (database.Si
 	if input.URL != "" {
 		site.URL = strings.TrimSpace(input.URL)
 	}
+	targetURL := input.URL
+	if strings.TrimSpace(targetURL) == "" {
+		targetURL = site.URL
+	}
+	var matchedDef sitesvc.Definition
+	hasDef := false
+	if cat != nil {
+		if site.ID > 0 {
+			matchedDef, hasDef = cat.ByID(site.ID)
+		}
+		if !hasDef && strings.TrimSpace(targetURL) != "" {
+			matchedDef, hasDef = cat.ByDomain(targetURL)
+		}
+		if !hasDef && strings.TrimSpace(input.Domain) != "" {
+			matchedDef, hasDef = cat.ByDomain(input.Domain)
+		}
+	}
+	if create && hasDef && matchedDef.ID > 0 {
+		// 按计划第四节：数据库 sites 表的站点编号直接等于内置目录编号（如 M-Team = 23）。
+		site.ID = matchedDef.ID
+		if site.Name == "" {
+			site.Name = matchedDef.DisplayName()
+		}
+	}
 	adapter := strings.TrimSpace(input.Adapter)
 	if adapter == "" {
 		adapter = strings.TrimSpace(input.Parser)
@@ -334,25 +374,11 @@ func (input siteRequest) toSite(create bool, current database.Site) (database.Si
 	if adapter == "" {
 		adapter = configString(input.Config, "adapter")
 	}
-	targetURL := input.URL
-	if strings.TrimSpace(targetURL) == "" {
-		targetURL = site.URL
-	}
-	targetName := input.Name
-	if strings.TrimSpace(targetName) == "" {
-		targetName = site.Name
-	}
 	if adapter == "" && (create || strings.TrimSpace(site.Adapter) == "") {
-		if configString(input.Config, "format") != "" || configString(site.Config, "format") != "" {
-			adapter = "declarative"
-		} else {
-			adapter = inferSiteAdapter(targetURL, targetName)
-		}
-	} else if !create &&
-		(adapter == "" || strings.EqualFold(adapter, "nexusphp") || strings.EqualFold(adapter, "mtorrent")) &&
-		(strings.EqualFold(strings.TrimSpace(site.Adapter), "nexusphp") || strings.EqualFold(strings.TrimSpace(site.Adapter), "mtorrent")) {
-		if inferred := inferSiteAdapter(targetURL, targetName); inferred != "" && !strings.EqualFold(inferred, strings.TrimSpace(site.Adapter)) {
-			adapter = inferred
+		if hasDef && strings.TrimSpace(matchedDef.Schema) != "" {
+			adapter = matchedDef.Schema
+		} else if normalizedSiteDomain(targetURL) != "" {
+			adapter = "NexusPHP"
 		}
 	}
 	if adapter != "" {
@@ -381,6 +407,11 @@ func (input siteRequest) toSite(create bool, current database.Site) (database.Si
 		site.Config = make(map[string]any)
 	}
 	applySiteConfigFields(site.Config, input)
+	if create {
+		if _, hasInterval := configValue(site.Config, "rss_interval"); !hasInterval {
+			site.Config["rss_interval"] = 30
+		}
+	}
 	if site.Name == "" {
 		site.Name = inferSiteName(site.URL)
 	}
@@ -422,10 +453,14 @@ func siteView(site database.Site) map[string]any {
 	if pri <= 0 {
 		pri = 1
 	}
+	rssInterval := configInt(site.Config, "rss_interval", 30)
+	if rssInterval < 1 {
+		rssInterval = 1
+	}
 	return map[string]any{
 		"id": site.ID, "name": site.Name, "url": site.URL, "domain": domain,
 		"adapter": site.Adapter, "parser": site.Adapter, "enabled": site.Enabled, "is_active": site.Enabled,
-		"pri": pri, "rss": configOrNil(site.Config, "rss"),
+		"pri": pri, "rss": configOrNil(site.Config, "rss"), "rss_interval": rssInterval,
 		"cookie": configOrNil(site.Config, "cookie"), "ua": ua,
 		"apikey": apiKey, "token": configOrNil(site.Config, "token"),
 		"proxy": configInt(site.Config, "proxy", 0), "filter": configOrNil(site.Config, "filter"),
@@ -461,10 +496,23 @@ func sanitizedSiteView(site database.Site) map[string]any {
 }
 
 func (d Dependencies) readableSiteView(r *http.Request, site database.Site) map[string]any {
+	var view map[string]any
 	if d.isRequestSuperuser(r) {
-		return siteView(site)
+		view = siteView(site)
+	} else {
+		view = sanitizedSiteView(site)
 	}
-	return sanitizedSiteView(site)
+	if d.SiteService != nil {
+		st := d.SiteService.SiteState(site.ID)
+		view["status"] = string(st.Status)
+		if st.Reason != "" {
+			view["status_message"] = st.Reason
+		}
+		if !st.PausedUntil.IsZero() {
+			view["paused_until"] = st.PausedUntil.Format("2006-01-02 15:04:05")
+		}
+	}
+	return view
 }
 
 func applySiteConfigFields(config map[string]any, input siteRequest) {
@@ -472,6 +520,13 @@ func applySiteConfigFields(config map[string]any, input siteRequest) {
 		config["pri"] = input.Pri.Value
 	}
 	applySiteString(config, "rss", input.RSS)
+	if input.RSSInterval.Set {
+		interval := input.RSSInterval.Value
+		if interval < 1 {
+			interval = 1
+		}
+		config["rss_interval"] = interval
+	}
 	applySiteString(config, "ua", input.UA)
 	if input.UA != nil {
 		if *input.UA == "" {

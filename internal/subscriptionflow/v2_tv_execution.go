@@ -18,7 +18,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
@@ -80,7 +80,7 @@ type stagedRSSTVDownloadSubmission interface {
 
 type v2TVCandidateRecord struct {
 	candidate subscription.Candidate
-	resolver  indexer.VersionedDownloadResolver
+	resolver  sitesvc.VersionedDownloadResolver
 }
 
 type v2TVProjectedTorrent struct {
@@ -112,7 +112,7 @@ func (h *Handler) executeV2TVCandidates(
 	target persistedSubscription,
 	query subscription.Query,
 	candidates []subscription.Candidate,
-	adapters []indexer.Adapter,
+	adapters []SiteAdapter,
 	rss bool,
 ) (subscription.V2TVSelectionResult, error) {
 	if subscriptionBestVersionEnabled(target.Config) {
@@ -175,7 +175,7 @@ func buildV2TVSelectionRequest(
 	target persistedSubscription,
 	query subscription.Query,
 	candidates []subscription.Candidate,
-	adapters []indexer.Adapter,
+	adapters []SiteAdapter,
 ) (subscription.V2TVSelectionRequest, map[string]v2TVCandidateRecord, error) {
 	state := subscription.V2TVSubscriptionStateReady
 	if target.InternalState == subscription.PendingIdentification {
@@ -195,12 +195,12 @@ func buildV2TVSelectionRequest(
 
 func downloadableV2TVCandidates(
 	candidates []subscription.Candidate,
-	adapters []indexer.Adapter,
+	adapters []SiteAdapter,
 ) ([]subscription.V2TVCandidate, map[string]v2TVCandidateRecord) {
-	resolvers := make(map[int]indexer.VersionedDownloadResolver, len(adapters))
+	resolvers := make(map[int]sitesvc.VersionedDownloadResolver, len(adapters))
 	for _, adapter := range adapters {
-		identified, identifiedOK := adapter.(indexer.SiteIDAdapter)
-		resolver, resolverOK := adapter.(indexer.VersionedDownloadResolver)
+		identified, identifiedOK := adapter.(SiteIDAdapter)
+		resolver, resolverOK := adapter.(sitesvc.VersionedDownloadResolver)
 		if identifiedOK && resolverOK && identified.SiteID() > 0 &&
 			strings.TrimSpace(resolver.ResolverKind()) != "" && resolver.ResolverVersion() > 0 {
 			resolvers[identified.SiteID()] = resolver

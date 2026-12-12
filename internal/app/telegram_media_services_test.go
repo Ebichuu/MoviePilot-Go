@@ -20,7 +20,7 @@ func TestTelegramAutoDownloadTVComplementaryBatchAndFallbackSubscription(t *test
 	var downloaded []string
 	var createdSubs []database.NewSubscription
 
-	svc := newTelegramMediaServices(nil, nil, nil, nil, nil, nil, "admin")
+	svc := newTelegramMediaServices(nil, nil, nil, nil, nil, "admin")
 	svc.detailFn = func(_ context.Context, source, id string) (metadata.Media, error) {
 		if source != "themoviedb" || id != "tv:95396" {
 			t.Fatalf("unexpected detail query %s / %s", source, id)
@@ -111,7 +111,7 @@ func TestTelegramAutoDownloadTVFullSeasonPackAndCompleteCoverageSkipSubscription
 		var downloaded []string
 		subCalls := 0
 
-		svc := newTelegramMediaServices(nil, nil, nil, nil, nil, nil, "admin")
+		svc := newTelegramMediaServices(nil, nil, nil, nil, nil, "admin")
 		svc.detailFn = func(context.Context, string, string) (metadata.Media, error) {
 			return metadata.Media{
 				SeasonInfo: []metadata.SeasonInfo{{SeasonNumber: 1, EpisodeCount: 8}},
@@ -155,7 +155,7 @@ func TestTelegramAutoDownloadTVFullSeasonPackAndCompleteCoverageSkipSubscription
 		var downloaded []string
 		subCalls := 0
 
-		svc := newTelegramMediaServices(nil, nil, nil, nil, nil, nil, "admin")
+		svc := newTelegramMediaServices(nil, nil, nil, nil, nil, "admin")
 		svc.detailFn = func(context.Context, string, string) (metadata.Media, error) {
 			return metadata.Media{
 				SeasonInfo: []metadata.SeasonInfo{{SeasonNumber: 1, EpisodeCount: 3}},
@@ -198,7 +198,7 @@ func TestTelegramAutoDownloadMovieRetryAndFallbackSubscription(t *testing.T) {
 
 	t.Run("retries next highest-seeder torrent when top torrent fails", func(t *testing.T) {
 		var tried []string
-		svc := newTelegramMediaServices(nil, nil, nil, nil, nil, nil, "admin")
+		svc := newTelegramMediaServices(nil, nil, nil, nil, nil, "admin")
 		svc.downloadOneFn = func(_ context.Context, _ int64, _ string, _ telegrambot.MediaCandidate, torrent telegrambot.TorrentCandidate, _ string) (string, error) {
 			tried = append(tried, torrent.Title)
 			if torrent.Title == "Dune.Part.Two.Broken" {
@@ -228,7 +228,7 @@ func TestTelegramAutoDownloadMovieRetryAndFallbackSubscription(t *testing.T) {
 
 	t.Run("creates fallback movie subscription when all movie downloads fail", func(t *testing.T) {
 		var created []database.NewSubscription
-		svc := newTelegramMediaServices(nil, nil, nil, nil, nil, nil, "admin")
+		svc := newTelegramMediaServices(nil, nil, nil, nil, nil, "admin")
 		svc.downloadOneFn = func(context.Context, int64, string, telegrambot.MediaCandidate, telegrambot.TorrentCandidate, string) (string, error) {
 			return "", errors.New("downloader offline")
 		}

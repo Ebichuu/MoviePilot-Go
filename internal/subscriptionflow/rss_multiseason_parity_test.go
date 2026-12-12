@@ -3,7 +3,7 @@ package subscriptionflow
 import (
 	"testing"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
@@ -89,15 +89,15 @@ func TestRSSHandlerMatchesFrozenV2MultiSeasonRejection(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					resources := make([]indexer.Resource, 0, len(tt.titles))
+					resources := make([]sitesvc.Resource, 0, len(tt.titles))
 					for i, title := range tt.titles {
 						resourceID := "41"
 						if i > 0 {
 							resourceID = "42"
 						}
-						resources = append(resources, indexer.Resource{SiteID: 7, Site: "rss", Title: title, DownloadID: resourceID})
+						resources = append(resources, sitesvc.Resource{SiteID: 7, Site: "rss", Title: title, DownloadID: resourceID})
 					}
-					matched, err := handler.matchRSSTarget(t.Context(), rssSources([]indexer.Adapter{adapter}), map[int][]indexer.Resource{7: resources}, target)
+					matched, err := handler.matchRSSTarget(t.Context(), rssSources([]SiteAdapter{adapter}), map[int][]sitesvc.Resource{7: resources}, target)
 					if err != nil {
 						t.Fatal(err)
 					}

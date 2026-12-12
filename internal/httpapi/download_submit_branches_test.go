@@ -50,7 +50,7 @@ func TestSubmitDownloadRejectsInvalidRequests(t *testing.T) {
 			body: submitDownloadBody("/api/v1/resource/download/99/abc", 99, "", ""),
 			code: http.StatusOK, message: "下载来源无效"},
 		{name: "下载请求存储不可用", deps: Dependencies{
-			Config: valid.Config, SearchRegistry: downloadHTTPRegistry(), DownloadSubmissions: submission,
+			Config: valid.Config, SiteService: downloadHTTPSiteService(), DownloadSubmissions: submission,
 		}, body: submitDownloadBody(validDownloadEnclosure, 7, "", ""),
 			code: http.StatusOK, message: "下载服务暂不可用"},
 		{name: "没有可用下载器", deps: standardDownloadDependencies(&fakeDownloadRequestStore{}, submission),
@@ -60,7 +60,7 @@ func TestSubmitDownloadRejectsInvalidRequests(t *testing.T) {
 			body: submitDownloadBody(validDownloadEnclosure, 7, "", "/etc/passwd"),
 			code: http.StatusOK, message: "保存路径不在允许的下载目录中"},
 		{name: "下载提交能力缺失", deps: Dependencies{
-			Config: valid.Config, SearchRegistry: downloadHTTPRegistry(),
+			Config: valid.Config, SiteService: downloadHTTPSiteService(),
 			DownloadRequests: standardDownloadRequestStore(),
 		}, body: submitDownloadBody(validDownloadEnclosure, 7, "", ""),
 			code: http.StatusOK, message: "下载服务暂不可用"},

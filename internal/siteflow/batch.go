@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 )
 
 var errInvalidBatchRefresh = errors.New("站点批量刷新参数无效")
@@ -24,7 +24,7 @@ type BatchSiteSource interface {
 
 // BatchSiteRefresher 刷新单个站点，返回是否产生了新数据（V2 `refresh_userdata`）。
 type BatchSiteRefresher interface {
-	RefreshSiteUserData(ctx context.Context, site BatchSite) (indexer.SiteUserData, bool, error)
+	RefreshSiteUserData(ctx context.Context, site BatchSite) (site.UserDataResult, bool, error)
 }
 
 // AllSitesRefreshedPublisher 发布 V2 批量 `SiteRefreshed {site_id: "*"}`。
@@ -45,7 +45,7 @@ type BatchRefreshResult struct {
 	Refreshed  int
 	Failed     int
 	AnyUpdated bool
-	Data       map[string]indexer.SiteUserData
+	Data       map[string]site.UserDataResult
 }
 
 // Message 复刻 V2 批量完成后生成的文本。
@@ -92,7 +92,7 @@ func (b *BatchRefresher) RefreshAll(
 			active = append(active, site)
 		}
 	}
-	result := BatchRefreshResult{Total: len(active), Data: make(map[string]indexer.SiteUserData, len(active))}
+	result := BatchRefreshResult{Total: len(active), Data: make(map[string]site.UserDataResult, len(active))}
 	if progress != nil {
 		progress(BatchProgress{Total: result.Total})
 	}

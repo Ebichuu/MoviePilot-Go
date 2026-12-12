@@ -12,52 +12,19 @@ import (
 
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 )
 
-type siteProbeTestAdapter struct {
-	id    int
-	name  string
-	probe func(context.Context) error
-}
-
-func (a siteProbeTestAdapter) Name() string { return a.name }
-func (a siteProbeTestAdapter) SiteID() int  { return a.id }
-func (a siteProbeTestAdapter) Search(context.Context, indexer.Query) ([]indexer.Resource, error) {
-	return []indexer.Resource{}, nil
-}
-func (a siteProbeTestAdapter) TestSite(ctx context.Context) error {
-	if a.probe == nil {
-		return nil
-	}
-	return a.probe(ctx)
-}
-
-type unsupportedSiteProbeAdapter struct {
-	id   int
-	name string
-}
-
-func (a unsupportedSiteProbeAdapter) Name() string { return a.name }
-func (a unsupportedSiteProbeAdapter) SiteID() int  { return a.id }
-func (a unsupportedSiteProbeAdapter) Search(context.Context, indexer.Query) ([]indexer.Resource, error) {
-	return []indexer.Resource{}, nil
-}
-
 func TestSiteProbeReturnsV2ResultWithoutManagePermission(t *testing.T) {
-	coordinator, err := indexer.NewCoordinator(2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer coordinator.Close()
 	store := &fakeSiteStore{sites: map[int]database.Site{7: {
 		ID: 7, Name: "Fixture", URL: "https://fixture.example", Adapter: "fixture", Enabled: true,
 		Config: map[string]any{"timeout": 5},
 	}}}
-	deps := Dependencies{
-		Sites: store, Search: coordinator,
-		SearchAdapters: []indexer.Adapter{siteProbeTestAdapter{id: 7, name: "Fixture"}},
-	}
+	svc := newTestHTTPAPISiteService(t, testSiteSpec{
+		ID: 7, Key: "fixture", Name: "Fixture", URL: "https://fixture.example", Enabled: true, Searchable: true,
+		Driver: &httpapiFakeDriver{},
+	})
+	deps := Dependencies{Sites: store, SiteService: svc}
 	router := chi.NewRouter()
 	deps.registerSiteCompatibility(router)
 	response := httptest.NewRecorder()
@@ -70,29 +37,30 @@ func TestSiteProbeReturnsV2ResultWithoutManagePermission(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	data, ok := result.Data.(map[string]any)
-	if !result.Success || result.Message != "连接成功" || !ok || len(data) != 0 {
+	if !result.Success || result.Message != "连接成功" {
 		t.Fatalf("site probe response mismatch: %#v", result)
 	}
 }
 
 func TestSiteProbeUsesRequestDeadlineAndReturnsSafeTimeout(t *testing.T) {
-	coordinator, err := indexer.NewCoordinator(1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer coordinator.Close()
 	store := &fakeSiteStore{sites: map[int]database.Site{9: {
 		ID: 9, Name: "Slow", URL: "https://slow.example", Adapter: "fixture", Enabled: true,
 		Config: map[string]any{"timeout": 120},
 	}}}
-	adapter := siteProbeTestAdapter{id: 9, name: "Slow", probe: func(ctx context.Context) error {
-		<-ctx.Done()
-		return ctx.Err()
-	}}
+	drv := &httpapiFakeDriver{
+		testFn: func(ctx context.Context, ms sitesvc.MergedSite) (sitesvc.TestResult, error) {
+			<-ctx.Done()
+			return sitesvc.TestResult{SiteID: ms.Def.ID, Success: false, Status: sitesvc.StatusNetworkError, Message: "连接超时"}, ctx.Err()
+		},
+	}
+	svc := newTestHTTPAPISiteService(t, testSiteSpec{
+		ID: 9, Key: "slow", Name: "Slow", URL: "https://slow.example", Enabled: true, Searchable: true,
+		Driver: drv,
+	})
 	deps := Dependencies{
-		Config: config.Config{RequestTimeout: 25 * time.Millisecond},
-		Sites:  store, Search: coordinator, SearchAdapters: []indexer.Adapter{adapter},
+		Config:      config.Config{RequestTimeout: 25 * time.Millisecond},
+		Sites:       store,
+		SiteService: svc,
 	}
 	router := chi.NewRouter()
 	deps.registerSiteCompatibility(router)
@@ -109,29 +77,17 @@ func TestSiteProbeUsesRequestDeadlineAndReturnsSafeTimeout(t *testing.T) {
 	}
 }
 
-func TestSiteProbeReportsMissingAndUnavailableAdapters(t *testing.T) {
-	coordinator, err := indexer.NewCoordinator(1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer coordinator.Close()
+func TestSiteProbeReportsMissingAndUnavailableSites(t *testing.T) {
 	store := &fakeSiteStore{sites: map[int]database.Site{
-		1: {ID: 1, Name: "Unsupported", URL: "https://unsupported.example", Adapter: "declarative", Enabled: true},
 		2: {ID: 2, Name: "Disabled", URL: "https://disabled.example", Adapter: "fixture", Enabled: false},
-		3: {ID: 3, Name: "NotLoaded", URL: "https://notloaded.example", Adapter: "fixture", Enabled: true},
 		4: {ID: 4, Name: "Proxy", URL: "https://proxy.example", Adapter: "fixture", Enabled: true, Config: map[string]any{"proxy": 1}},
 		5: {ID: 5, Name: "Render", URL: "https://render.example", Adapter: "fixture", Enabled: true, Config: map[string]any{"render": true}},
 	}}
-	deps := Dependencies{
-		Sites: store, Search: coordinator,
-		SearchAdapters: []indexer.Adapter{unsupportedSiteProbeAdapter{id: 1, name: "Unsupported"}},
-		BuildSiteAdapter: func(site database.Site) (indexer.Adapter, error) {
-			if site.ID == 2 {
-				return siteProbeTestAdapter{id: site.ID, name: site.Name}, nil
-			}
-			return nil, nil
-		},
-	}
+	svc := newTestHTTPAPISiteService(t, testSiteSpec{
+		ID: 2, Key: "disabled", Name: "Disabled", URL: "https://disabled.example", Enabled: false, Searchable: false,
+		Driver: &httpapiFakeDriver{},
+	})
+	deps := Dependencies{Sites: store, SiteService: svc}
 	router := chi.NewRouter()
 	deps.registerSiteCompatibility(router)
 
@@ -143,9 +99,7 @@ func TestSiteProbeReportsMissingAndUnavailableAdapters(t *testing.T) {
 	}{
 		{path: "/site/test/not-an-id", status: http.StatusUnprocessableEntity, message: "站点 ID 无效"},
 		{path: "/site/test/99", status: http.StatusNotFound, message: "站点 99 不存在"},
-		{path: "/site/test/1", status: http.StatusOK, message: "当前站点适配器不支持连接测试"},
 		{path: "/site/test/2", status: http.StatusOK, success: true, message: "连接成功"},
-		{path: "/site/test/3", status: http.StatusOK, message: "站点适配器未加载"},
 		{path: "/site/test/4", status: http.StatusOK, message: "代理站点连接测试尚未支持"},
 		{path: "/site/test/5", status: http.StatusOK, message: "仿真渲染站点连接测试尚未支持"},
 	}

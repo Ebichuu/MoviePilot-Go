@@ -14,7 +14,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
 
@@ -138,7 +138,7 @@ func TestHandlerExecuteV2MovieCandidatesMatchesV2FailureFlow(t *testing.T) {
 				tt.configure(fixture)
 			}
 			got, err := fixture.handler.executeV2MovieCandidates(
-				t.Context(), fixture.target, fixture.candidates, []indexer.Adapter{fixture.adapter}, false,
+				t.Context(), fixture.target, fixture.candidates, []SiteAdapter{fixture.adapter}, false,
 			)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("executeV2MovieCandidates() error = %v, want %v", err, tt.wantErr)
@@ -174,7 +174,7 @@ func TestHandlerExecuteV2MovieCandidatesSkipsDuplicateFingerprintInSameRun(t *te
 	fixture.candidates = []subscription.Candidate{fixture.candidates[0], duplicate, fixture.candidates[1]}
 
 	got, err := fixture.handler.executeV2MovieCandidates(
-		t.Context(), fixture.target, fixture.candidates, []indexer.Adapter{fixture.adapter}, false,
+		t.Context(), fixture.target, fixture.candidates, []SiteAdapter{fixture.adapter}, false,
 	)
 	if err != nil || !got.Accepted {
 		t.Fatalf("executeV2MovieCandidates() = (%#v, %v)", got, err)
@@ -191,7 +191,7 @@ func TestHandlerExecuteV2MovieCandidatesUsesSameFlowForBestVersion(t *testing.T)
 			fixture.target.Config["best_version"] = bestVersion
 			fixture.failureState.active[fixture.fingerprint(0)] = struct{}{}
 			got, err := fixture.handler.executeV2MovieCandidates(
-				t.Context(), fixture.target, fixture.candidates, []indexer.Adapter{fixture.adapter}, false,
+				t.Context(), fixture.target, fixture.candidates, []SiteAdapter{fixture.adapter}, false,
 			)
 			if err != nil || !got.Accepted || !reflect.DeepEqual(fixture.adapter.calls, []string{"102"}) {
 				t.Fatalf("best-version flow = result:%#v error:%v calls:%v", got, err, fixture.adapter.calls)
@@ -218,7 +218,7 @@ func TestHandlerExecuteV2MovieCandidatesPreservesRSSStateSemantics(t *testing.T)
 				{Outcome: downloadflow.IntentExecutionAccepted},
 			}
 			got, err := fixture.handler.executeV2MovieCandidates(
-				t.Context(), fixture.target, fixture.candidates, []indexer.Adapter{fixture.adapter}, true,
+				t.Context(), fixture.target, fixture.candidates, []SiteAdapter{fixture.adapter}, true,
 			)
 			if err != nil || !got.Accepted {
 				t.Fatalf("RSS movie execution = (%#v, %v)", got, err)
@@ -242,7 +242,7 @@ func TestHandlerExecuteV2MovieCandidatesDoesNotPersistPrivateLocator(t *testing.
 	}
 
 	got, err := fixture.handler.executeV2MovieCandidates(
-		t.Context(), fixture.target, fixture.candidates, []indexer.Adapter{fixture.adapter}, false,
+		t.Context(), fixture.target, fixture.candidates, []SiteAdapter{fixture.adapter}, false,
 	)
 	if err != nil || !got.Accepted || len(fixture.failureState.records) != 1 {
 		t.Fatalf("private locator flow = result:%#v error:%v failures:%#v", got, err, fixture.failureState.records)
@@ -262,17 +262,17 @@ func TestHandlerPreciseSearchUsesV2MovieCooldownFallback(t *testing.T) {
 	fixture.failureState.active[fixture.fingerprint(0)] = struct{}{}
 	fixture.handler.searcher = &subscriptionFlowSearcher{search: func(
 		_ context.Context,
-		_ []indexer.Adapter,
-		_ indexer.Query,
-		onEvent func(indexer.Event),
-	) ([]indexer.Resource, error) {
+		_ []SiteAdapter,
+		_ SearchQuery,
+		onEvent func(SearchEvent),
+	) ([]sitesvc.Resource, error) {
 		first := fixture.candidates[0].Resource
 		first.Seeders = 20
 		second := fixture.candidates[1].Resource
 		second.Title = "Example.Movie.2026.1080p.WEB-DL"
 		second.Seeders = 10
-		resources := []indexer.Resource{first, second}
-		onEvent(indexer.Event{Site: "fixture", Resources: resources})
+		resources := []sitesvc.Resource{first, second}
+		onEvent(SearchEvent{Site: "fixture", Resources: resources})
 		return resources, nil
 	}}
 
@@ -296,11 +296,11 @@ func TestRSSHandlerMatchUsesV2MovieCooldownFallback(t *testing.T) {
 	target.InternalState = subscription.Active
 	target.MediaSource = "themoviedb"
 	target.MediaID = "42"
-	first := subscription.Candidate{Resource: indexer.Resource{
+	first := subscription.Candidate{Resource: sitesvc.Resource{
 		SiteID: 7, Site: "rss", Title: "Example.Movie.2026.1080p.WEB-DL",
 		TorrentID: "101", DownloadID: "101", Seeders: 20,
 	}}
-	second := subscription.Candidate{Resource: indexer.Resource{
+	second := subscription.Candidate{Resource: sitesvc.Resource{
 		SiteID: 7, Site: "rss", Title: "Example.Movie.2026.1080p.WEB-DL",
 		TorrentID: "102", DownloadID: "102", Seeders: 10,
 	}}
@@ -330,7 +330,7 @@ func TestRSSHandlerMatchUsesV2MovieCooldownFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	matched, err := handler.matchRSSTarget(
-		t.Context(), rssSources(adapters), map[int][]indexer.Resource{7: {first.Resource, second.Resource}}, target,
+		t.Context(), rssSources(adapters), map[int][]sitesvc.Resource{7: {first.Resource, second.Resource}}, target,
 	)
 	if err != nil || !matched {
 		t.Fatalf("matchRSSTarget() = (%t, %v)", matched, err)
@@ -365,8 +365,8 @@ func newV2MovieExecutionFixture(t *testing.T, state subscription.State) *v2Movie
 	target.MediaSource = "themoviedb"
 	target.MediaID = "42"
 	candidates := []subscription.Candidate{
-		{Resource: indexer.Resource{SiteID: 7, Site: "fixture", Title: "Example.Movie.2026.1080p.WEB-DL", TorrentID: "101", DownloadID: "101"}},
-		{Resource: indexer.Resource{SiteID: 7, Site: "fixture", Title: "Example.Movie.2026.720p.WEB-DL", TorrentID: "102", DownloadID: "102"}},
+		{Resource: sitesvc.Resource{SiteID: 7, Site: "fixture", Title: "Example.Movie.2026.1080p.WEB-DL", TorrentID: "101", DownloadID: "101"}},
+		{Resource: sitesvc.Resource{SiteID: 7, Site: "fixture", Title: "Example.Movie.2026.720p.WEB-DL", TorrentID: "102", DownloadID: "102"}},
 	}
 	failureState := &v2MovieFailureState{active: make(map[string]struct{})}
 	store := &v2MovieTestStore{
@@ -491,23 +491,23 @@ func (a *v2MovieRSSAdapter) RSSCursorKey() string { return "sha256:v2-movie-rss"
 
 func (a *v2MovieRSSAdapter) FetchRSS(
 	context.Context,
-	indexer.RSSRequest,
-) (indexer.RSSResponse, error) {
-	return indexer.RSSResponse{}, nil
+	sitesvc.RSSRequest,
+) (sitesvc.RSSResult, error) {
+	return sitesvc.RSSResult{}, nil
 }
 
 func (a *v2MovieTestAdapter) ResolveDownload(
 	_ context.Context,
 	resourceID string,
-) (indexer.ResolvedDownload, error) {
+) (sitesvc.TorrentFile, error) {
 	a.calls = append(a.calls, resourceID)
 	if a.onResolve != nil {
 		a.onResolve(resourceID)
 	}
 	if err := a.errs[resourceID]; err != nil {
-		return indexer.ResolvedDownload{}, err
+		return sitesvc.TorrentFile{}, err
 	}
-	return indexer.ResolvedDownload{Body: append([]byte(nil), a.bodies[resourceID]...)}, nil
+	return sitesvc.TorrentFile{Body: append([]byte(nil), a.bodies[resourceID]...)}, nil
 }
 
 type v2MovieTestExecution struct {
@@ -559,7 +559,7 @@ func (e *v2MovieTestExecution) execute(
 	return result, err
 }
 
-var _ indexer.VersionedDownloadResolver = (*v2MovieTestAdapter)(nil)
+var _ sitesvc.VersionedDownloadResolver = (*v2MovieTestAdapter)(nil)
 var _ DownloadIntentExecution = (*v2MovieTestExecution)(nil)
 
 type v2MovieCompletableStore struct {
@@ -581,7 +581,7 @@ func TestHandlerExecuteV2MovieCandidatesCompletesWhenIntentAlreadyCompleted(t *t
 	fixture.submission.err = downloadflow.ErrDownloadIntentAlreadyCompleted
 
 	got, err := fixture.handler.executeV2MovieCandidates(
-		t.Context(), fixture.target, fixture.candidates, []indexer.Adapter{fixture.adapter}, false,
+		t.Context(), fixture.target, fixture.candidates, []SiteAdapter{fixture.adapter}, false,
 	)
 	if err != nil {
 		t.Fatalf("executeV2MovieCandidates() error = %v, want nil", err)

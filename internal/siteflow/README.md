@@ -12,7 +12,7 @@
 
 ## 依赖关系
 
-- 输入模型来自 `internal/indexer`。
+- 输入模型来自 `internal/site`。
 - 通知历史契约来自 `internal/notificationhistory`。
 - 外部投递使用 `internal/notification.Sender`。
 - `internal/app` 负责装配，`internal/httpapi` 只依赖消费方接口。

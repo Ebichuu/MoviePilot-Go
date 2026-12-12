@@ -15,7 +15,8 @@ import (
 
 	"github.com/moviepilot-go/moviepilot-go/internal/auth"
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
+	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
 )
 
 type fakeSiteUserDataPostStore struct {
@@ -49,7 +50,7 @@ type fakeSiteUserDataEffects struct {
 	siteID     int
 	siteName   string
 	siteURL    string
-	data       indexer.SiteUserData
+	data       sitesvc.UserDataResult
 	err        error
 	operations *[]string
 }
@@ -59,7 +60,7 @@ func (f *fakeSiteUserDataEffects) AfterSiteUserDataRefresh(
 	siteID int,
 	siteName string,
 	siteURL string,
-	data indexer.SiteUserData,
+	data sitesvc.UserDataResult,
 ) error {
 	if f.operations != nil {
 		*f.operations = append(*f.operations, "effects")
@@ -69,66 +70,25 @@ func (f *fakeSiteUserDataEffects) AfterSiteUserDataRefresh(
 	return f.err
 }
 
-type fakeSiteUserDataParserAdapter struct {
-	siteID     int
-	data       indexer.SiteUserData
-	err        error
-	parseCalls int
-}
-
-func (a *fakeSiteUserDataParserAdapter) Name() string { return "site-userdata-parser" }
-
-func (a *fakeSiteUserDataParserAdapter) SiteID() int { return a.siteID }
-
-func (a *fakeSiteUserDataParserAdapter) Search(context.Context, indexer.Query) ([]indexer.Resource, error) {
-	return nil, nil
-}
-
-func (a *fakeSiteUserDataParserAdapter) FetchSiteUserData(context.Context) (indexer.SiteUserData, error) {
-	a.parseCalls++
-	return a.data, a.err
-}
-
-type fakeSiteUserDataNoParserAdapter struct {
-	siteID int
-}
-
-func (a fakeSiteUserDataNoParserAdapter) Name() string { return "site-userdata-no-parser" }
-
-func (a fakeSiteUserDataNoParserAdapter) SiteID() int { return a.siteID }
-
-func (a fakeSiteUserDataNoParserAdapter) Search(context.Context, indexer.Query) ([]indexer.Resource, error) {
-	return nil, nil
-}
-
 func TestRefreshSiteUserDataMatchesV2156PostContract(t *testing.T) {
 	site := database.Site{
 		ID: 7, Domain: "tracker.example", Name: "Tracker", URL: "https://tracker.example", Enabled: true,
 	}
 	completeData := completeSiteUserDataPostFixture()
 	completePersistedData := databaseSiteUserData(completeData)
-	successParser := &fakeSiteUserDataParserAdapter{siteID: site.ID, data: completeData}
-	errorParser := &fakeSiteUserDataParserAdapter{
-		siteID: site.ID,
-		err:    errors.New("parser credentials expired"),
-	}
-	saveFailureParser := &fakeSiteUserDataParserAdapter{siteID: site.ID, data: completeData}
 
 	tests := []struct {
 		name           string
 		path           string
 		sites          map[int]database.Site
-		hasBuilder     bool
-		adapter        indexer.Adapter
-		buildErr       error
+		userData       sitesvc.UserDataResult
+		userDataErr    error
 		saveErr        error
 		wantStatus     int
 		wantSuccess    bool
 		wantMessage    string
 		wantEmptyData  bool
-		wantData       *indexer.SiteUserData
-		wantBuildCalls int
-		parser         *fakeSiteUserDataParserAdapter
+		wantData       *sitesvc.UserDataResult
 		wantParseCalls int
 		wantSaveCalls  int
 	}{
@@ -153,42 +113,22 @@ func TestRefreshSiteUserDataMatchesV2156PostContract(t *testing.T) {
 			wantMessage: "站点 99 不存在",
 		},
 		{
-			name: "v1 missing runtime indexer is compatible failure", path: "/api/v1/site/userdata/7",
-			sites: map[int]database.Site{site.ID: site}, wantStatus: http.StatusOK,
-			wantMessage: "站点不支持索引或未通过用户认证！", wantEmptyData: true,
-		},
-		{
-			name: "v2 adapter build failure is compatible failure", path: "/api/v2/site/userdata/7",
-			sites: map[int]database.Site{site.ID: site}, hasBuilder: true,
-			buildErr: errors.New("legacy parser is unsupported"), wantStatus: http.StatusOK,
-			wantMessage: "站点不支持索引或未通过用户认证！", wantEmptyData: true,
-			wantBuildCalls: 1,
-		},
-		{
-			name: "v1 adapter without parser returns empty success", path: "/api/v1/site/userdata/7",
-			sites: map[int]database.Site{site.ID: site}, hasBuilder: true,
-			adapter: fakeSiteUserDataNoParserAdapter{siteID: site.ID}, wantStatus: http.StatusOK,
-			wantSuccess: true, wantEmptyData: true, wantBuildCalls: 1,
-		},
-		{
 			name: "v2 parser success persists once and returns all data", path: "/api/v2/site/userdata/7",
-			sites: map[int]database.Site{site.ID: site}, hasBuilder: true,
-			adapter: successParser, wantStatus: http.StatusOK, wantSuccess: true,
-			wantData: &completeData, wantBuildCalls: 1, parser: successParser,
-			wantParseCalls: 1, wantSaveCalls: 1,
+			sites: map[int]database.Site{site.ID: site},
+			userData: completeData, wantStatus: http.StatusOK, wantSuccess: true,
+			wantData: &completeData, wantParseCalls: 1, wantSaveCalls: 1,
 		},
 		{
 			name: "v1 parser error returns empty success without persistence", path: "/api/v1/site/userdata/7",
-			sites: map[int]database.Site{site.ID: site}, hasBuilder: true,
-			adapter: errorParser, wantStatus: http.StatusOK, wantSuccess: true,
-			wantEmptyData: true, wantBuildCalls: 1, parser: errorParser, wantParseCalls: 1,
+			sites: map[int]database.Site{site.ID: site},
+			userDataErr: errors.New("parser credentials expired"), wantStatus: http.StatusOK, wantSuccess: true,
+			wantEmptyData: true, wantParseCalls: 1,
 		},
 		{
 			name: "v2 persistence failure remains 500", path: "/api/v2/site/userdata/7",
-			sites: map[int]database.Site{site.ID: site}, hasBuilder: true,
-			adapter: saveFailureParser, saveErr: errors.New("postgres unavailable"),
-			wantStatus: http.StatusInternalServerError, wantBuildCalls: 1,
-			parser: saveFailureParser, wantParseCalls: 1, wantSaveCalls: 1,
+			sites: map[int]database.Site{site.ID: site},
+			userData: completeData, saveErr: errors.New("postgres unavailable"),
+			wantStatus: http.StatusInternalServerError, wantParseCalls: 1, wantSaveCalls: 1,
 		},
 	}
 
@@ -200,28 +140,24 @@ func TestRefreshSiteUserDataMatchesV2156PostContract(t *testing.T) {
 				},
 				saveErr: tt.saveErr,
 			}
-			buildCalls := 0
-			var builder func(database.Site) (indexer.Adapter, error)
-			if tt.hasBuilder {
-				builder = func(got database.Site) (indexer.Adapter, error) {
-					buildCalls++
-					if !reflect.DeepEqual(got, site) {
-						t.Errorf("BuildSiteAdapter site = %#v, want %#v", got, site)
-					}
-					return tt.adapter, tt.buildErr
-				}
-			}
-			router := siteUserDataPostRouter(t, store, builder)
+			parseCalls := 0
+			siteSvc := newTestHTTPAPISiteService(t, testSiteSpec{
+				ID: site.ID, Key: "tracker", Name: site.Name, URL: site.URL,
+				Driver: &httpapiFakeDriver{
+					userDataFn: func(context.Context, sitesvc.MergedSite) (sitesvc.UserDataResult, error) {
+						parseCalls++
+						return tt.userData, tt.userDataErr
+					},
+				},
+			})
+			router := siteUserDataPostRouter(t, store, siteSvc)
 			response := performSiteUserDataPostRequest(router, tt.path)
 
 			if response.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d; body=%s", response.Code, tt.wantStatus, response.Body.String())
 			}
-			if buildCalls != tt.wantBuildCalls {
-				t.Errorf("BuildSiteAdapter calls = %d, want %d", buildCalls, tt.wantBuildCalls)
-			}
-			if tt.parser != nil && tt.parser.parseCalls != tt.wantParseCalls {
-				t.Errorf("ParseUserData calls = %d, want %d", tt.parser.parseCalls, tt.wantParseCalls)
+			if parseCalls != tt.wantParseCalls {
+				t.Errorf("UserData calls = %d, want %d", parseCalls, tt.wantParseCalls)
 			}
 			if store.saveCalls != tt.wantSaveCalls {
 				t.Errorf("SaveSiteUserData calls = %d, want %d", store.saveCalls, tt.wantSaveCalls)
@@ -287,7 +223,6 @@ func TestRefreshSiteUserDataRunsV2EffectsOnlyAfterSuccessfulSave(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			operations := make([]string, 0, 2)
 			data := completeSiteUserDataPostFixture()
-			parser := &fakeSiteUserDataParserAdapter{siteID: site.ID, data: data, err: tt.parserErr}
 			store := &fakeSiteUserDataPostStore{
 				fakeSiteUserDataAPIStore: &fakeSiteUserDataAPIStore{
 					fakeSiteStore: &fakeSiteStore{sites: map[int]database.Site{site.ID: site}},
@@ -295,9 +230,15 @@ func TestRefreshSiteUserDataRunsV2EffectsOnlyAfterSuccessfulSave(t *testing.T) {
 				saveErr: tt.saveErr, operations: &operations,
 			}
 			effects := &fakeSiteUserDataEffects{err: tt.effectsErr, operations: &operations}
-			router := siteUserDataPostRouter(t, store, func(database.Site) (indexer.Adapter, error) {
-				return parser, nil
-			}, effects)
+			siteSvc := newTestHTTPAPISiteService(t, testSiteSpec{
+				ID: site.ID, Key: "tracker", Name: site.Name, URL: site.URL,
+				Driver: &httpapiFakeDriver{
+					userDataFn: func(context.Context, sitesvc.MergedSite) (sitesvc.UserDataResult, error) {
+						return data, tt.parserErr
+					},
+				},
+			})
+			router := siteUserDataPostRouter(t, store, siteSvc, effects)
 
 			response := performSiteUserDataPostRequest(router, "/api/v1/site/userdata/7")
 			if response.Code != tt.wantStatus || !reflect.DeepEqual(operations, tt.wantOperations) ||
@@ -319,24 +260,18 @@ func TestRefreshSiteUserDataRunsV2EffectsOnlyAfterSuccessfulSave(t *testing.T) {
 func siteUserDataPostRouter(
 	t *testing.T,
 	store *fakeSiteUserDataPostStore,
-	builder func(database.Site) (indexer.Adapter, error),
+	siteSvc *siteservice.DefaultService,
 	effects ...SiteUserDataEffects,
 ) http.Handler {
 	t.Helper()
 	deps := Dependencies{
-		Sites:            store,
-		Users:            fakeUserLookup{user: auth.User{ID: 1, SuperUser: true}},
-		BuildSiteAdapter: builder,
+		Sites:       store,
+		Users:       fakeUserLookup{user: auth.User{ID: 1, SuperUser: true}},
+		SiteService: siteSvc,
 	}
 	if len(effects) > 0 {
 		deps.SiteUserDataEffects = effects[0]
 	}
-	coordinator, err := indexer.NewCoordinator(2)
-	if err != nil {
-		t.Fatalf("NewCoordinator() error = %v", err)
-	}
-	t.Cleanup(coordinator.Close)
-	deps.Search = coordinator
 	router := chi.NewRouter()
 	router.Route("/api/v1", deps.registerSiteCompatibility)
 	router.Route("/api/v2", deps.registerSiteCompatibility)
@@ -354,9 +289,9 @@ func performSiteUserDataPostRequest(handler http.Handler, path string) *httptest
 	return response
 }
 
-func assertCompleteSiteUserDataPostResponse(t *testing.T, raw json.RawMessage, want indexer.SiteUserData) {
+func assertCompleteSiteUserDataPostResponse(t *testing.T, raw json.RawMessage, want sitesvc.UserDataResult) {
 	t.Helper()
-	var got indexer.SiteUserData
+	var got sitesvc.UserDataResult
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatalf("decode user data: %v; data=%s", err, raw)
 	}
@@ -375,14 +310,14 @@ func assertCompleteSiteUserDataPostResponse(t *testing.T, raw json.RawMessage, w
 	}
 }
 
-func completeSiteUserDataPostFixture() indexer.SiteUserData {
+func completeSiteUserDataPostFixture() sitesvc.UserDataResult {
 	username := "alice"
 	userID := "42"
 	userLevel := "VIP"
 	joinAt := "2020-01-02"
 	errMessage := ""
 	updatedTime := "12:34:56"
-	return indexer.SiteUserData{
+	return sitesvc.UserDataResult{
 		Domain: "parser.example", Username: &username, UserID: userID, UserLevel: &userLevel, JoinAt: &joinAt,
 		Bonus: 12.5, Upload: 4096, Download: 1024, Ratio: 4,
 		Seeding: 12, Leeching: 3, SeedingSize: 8192, LeechingSize: 256,
@@ -394,8 +329,3 @@ func completeSiteUserDataPostFixture() indexer.SiteUserData {
 
 var _ SiteUserDataStore = (*fakeSiteUserDataPostStore)(nil)
 var _ SiteUserDataEffects = (*fakeSiteUserDataEffects)(nil)
-var _ indexer.SiteUserDataFetcher = (*fakeSiteUserDataParserAdapter)(nil)
-var _ indexer.Adapter = (*fakeSiteUserDataParserAdapter)(nil)
-var _ indexer.SiteIDAdapter = (*fakeSiteUserDataParserAdapter)(nil)
-var _ indexer.Adapter = fakeSiteUserDataNoParserAdapter{}
-var _ indexer.SiteIDAdapter = fakeSiteUserDataNoParserAdapter{}

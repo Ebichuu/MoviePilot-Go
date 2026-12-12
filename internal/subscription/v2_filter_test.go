@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 )
 
@@ -301,7 +301,7 @@ func TestFilterV2CandidatesRejectsReachedInvalidRules(t *testing.T) {
 func v2FilterCandidate(key, title, description string) Candidate {
 	return Candidate{
 		Key: key,
-		Resource: indexer.Resource{
+		Resource: site.Resource{
 			SiteID: 1, Site: "Fixture", Title: title, Description: description,
 			DownloadID: key, SizeBytes: 1024,
 		},

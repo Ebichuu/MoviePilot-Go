@@ -7,7 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
@@ -168,7 +168,7 @@ func subscriptionTitleYear(title, year string) string {
 	return title + " (" + year + ")"
 }
 
-func subscriptionResourceTerm(resource indexer.Resource, customWords []string) string {
+func subscriptionResourceTerm(resource sitesvc.Resource, customWords []string) string {
 	parsed := media.Parse(
 		strings.TrimSpace(resource.Title+" "+resource.Description),
 		media.Options{CustomWords: customWords},

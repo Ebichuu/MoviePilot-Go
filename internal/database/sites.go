@@ -92,12 +92,21 @@ func (s *Store) UpsertSite(ctx context.Context, site Site) (int, error) {
 		return 0, fmt.Errorf("加密站点敏感配置: %w", err)
 	}
 	var id int
-	err = s.db.Pool.QueryRow(ctx, `
-		INSERT INTO sites (name, domain, url, adapter, enabled, config, secrets, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, now())
-		ON CONFLICT DO NOTHING
-		RETURNING id`, strings.TrimSpace(site.Name), strings.TrimSpace(site.Domain), strings.TrimSpace(site.URL),
-		strings.TrimSpace(site.Adapter), site.Enabled, publicJSON, encrypted).Scan(&id)
+	if site.ID > 0 {
+		err = s.db.Pool.QueryRow(ctx, `
+			INSERT INTO sites (id, name, domain, url, adapter, enabled, config, secrets, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, now())
+			ON CONFLICT DO NOTHING
+			RETURNING id`, site.ID, strings.TrimSpace(site.Name), strings.TrimSpace(site.Domain), strings.TrimSpace(site.URL),
+			strings.TrimSpace(site.Adapter), site.Enabled, publicJSON, encrypted).Scan(&id)
+	} else {
+		err = s.db.Pool.QueryRow(ctx, `
+			INSERT INTO sites (name, domain, url, adapter, enabled, config, secrets, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, now())
+			ON CONFLICT DO NOTHING
+			RETURNING id`, strings.TrimSpace(site.Name), strings.TrimSpace(site.Domain), strings.TrimSpace(site.URL),
+			strings.TrimSpace(site.Adapter), site.Enabled, publicJSON, encrypted).Scan(&id)
+	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, ErrSiteConflict

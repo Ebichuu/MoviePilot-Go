@@ -3,12 +3,11 @@ package httpapi
 import (
 	"net/http"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
 )
 
-// lastSearchSource 返回最近一次成功搜索的结果与参数（可能为 nil）。
-func (d Dependencies) lastSearchSource() *indexer.Coordinator {
-	return d.Search
+func (d Dependencies) lastSearchSource() *siteservice.DefaultService {
+	return d.SiteService
 }
 
 // lastSearch 复刻 V2 `/search/last`（app/api/endpoints/search.py:352–358）。
@@ -30,9 +29,13 @@ func (d Dependencies) lastSearchContext(w http.ResponseWriter, r *http.Request) 
 		}})
 		return
 	}
-	query := source.LastSearchQuery()
+	req := source.LastSearchRequest()
 	rawResults := source.LastSearchResults()
-	if query.Keyword == "" && len(rawResults) == 0 {
+	keyword := req.Keyword
+	if keyword == "" && len(req.Keywords) > 0 {
+		keyword = req.Keywords[0]
+	}
+	if keyword == "" && len(rawResults) == 0 {
 		writeJSON(w, http.StatusOK, Response{Success: true, Data: map[string]any{
 			"params": map[string]any{}, "results": []any{},
 		}})
@@ -40,7 +43,7 @@ func (d Dependencies) lastSearchContext(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, Response{Success: true, Data: map[string]any{
 		"params": map[string]any{
-			"keyword":     query.Keyword,
+			"keyword":     keyword,
 			"type":        "",
 			"area":        "title",
 			"title":       "",
@@ -49,8 +52,8 @@ func (d Dependencies) lastSearchContext(w http.ResponseWriter, r *http.Request) 
 			"episode":     "",
 			"sites":       "",
 			"result_type": "torrent",
-			"page":        query.Page,
-			"limit":       query.Limit,
+			"page":        req.Page,
+			"limit":       req.Limit,
 		},
 		"results": searchContexts(rawResults, d.Config.Location),
 	}})

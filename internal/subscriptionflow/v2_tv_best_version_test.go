@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
@@ -22,7 +21,7 @@ func TestExecuteV2TVBestVersionUsesQualityPendingAndActualSelection(t *testing.T
 	fixture.adapter.body = v2TVTestMetainfo(t, "Show.S01E01.mkv", "Show.S01E02.mkv")
 
 	got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
-		[]subscription.Candidate{candidate}, []indexer.Adapter{fixture.adapter}, true)
+		[]subscription.Candidate{candidate}, []SiteAdapter{fixture.adapter}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +57,7 @@ func TestExecuteV2TVBestVersionPrefersOnlyFullPackStrictlyAboveEveryTarget(t *te
 	}
 
 	got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
-		[]subscription.Candidate{oneEpisode, pack}, []indexer.Adapter{fixture.adapter}, false)
+		[]subscription.Candidate{oneEpisode, pack}, []SiteAdapter{fixture.adapter}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +79,7 @@ func TestExecuteV2TVBestVersionReturnsAfterPackBeforeHigherEpisodeQuality(t *tes
 	pack := v2TVBestVersionCandidate("pack", 40, 1)
 	fixture.adapter.body = v2TVTestMetainfo(t, "Show.S01E01.mkv", "Show.S01E02.mkv")
 	got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
-		[]subscription.Candidate{episode, pack}, []indexer.Adapter{fixture.adapter}, true)
+		[]subscription.Candidate{episode, pack}, []SiteAdapter{fixture.adapter}, true)
 	if err != nil || !reflect.DeepEqual(got.AcceptedCandidateKeys, []string{pack.Key}) ||
 		len(fixture.submission.calls) != 1 || len(got.RemainingEpisodes) != 2 {
 		t.Fatalf("full-pack batch return = %#v / %v / %#v", got, err, fixture.submission.calls)
@@ -94,7 +93,7 @@ func TestExecuteV2TVBestVersionDoesNotUpgradeSameEpisodeTwiceInOneBatch(t *testi
 	later := v2TVBestVersionCandidate("later-higher", 100, 1, 1)
 	fixture.adapter.body = v2TVTestMetainfo(t, "Show.S01E01.mkv")
 	got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
-		[]subscription.Candidate{first, later}, []indexer.Adapter{fixture.adapter}, true)
+		[]subscription.Candidate{first, later}, []SiteAdapter{fixture.adapter}, true)
 	if err != nil || !reflect.DeepEqual(got.AcceptedCandidateKeys, []string{first.Key}) ||
 		len(fixture.submission.calls) != 1 || len(got.RemainingEpisodes) != 2 ||
 		fixture.submission.calls[0].plan.Paused || fixture.submission.calls[0].plan.TVFullCoverage {
@@ -109,7 +108,7 @@ func TestExecuteV2TVBestVersionKeepsTitlePassAheadOfUnpack(t *testing.T) {
 	episode := v2TVBestVersionCandidate("title-lower", 30, 1, 1)
 	fixture.adapter.body = v2TVTestMetainfo(t, "Show.S01E01.mkv", "Show.S01E02.mkv")
 	got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
-		[]subscription.Candidate{pack, episode}, []indexer.Adapter{fixture.adapter}, true)
+		[]subscription.Candidate{pack, episode}, []SiteAdapter{fixture.adapter}, true)
 	if err != nil || !reflect.DeepEqual(got.AcceptedCandidateKeys, []string{episode.Key}) ||
 		len(fixture.submission.calls) != 1 || fixture.submission.calls[0].plan.Paused {
 		t.Fatalf("title before unpack = %#v / %v / %#v", got, err, fixture.submission.calls)
@@ -122,7 +121,7 @@ func TestExecuteV2TVBestVersionTitleContainingWorseQualityUsesUnpack(t *testing.
 	candidate := v2TVBestVersionCandidate("mixed-quality", 40, 1, 1, 2)
 	fixture.adapter.body = v2TVTestMetainfo(t, "Show.S01E01.mkv", "Show.S01E02.mkv")
 	got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
-		[]subscription.Candidate{candidate}, []indexer.Adapter{fixture.adapter}, true)
+		[]subscription.Candidate{candidate}, []SiteAdapter{fixture.adapter}, true)
 	if err != nil || len(fixture.submission.calls) != 1 ||
 		!fixture.submission.calls[0].plan.Paused || fixture.submission.calls[0].plan.TVFullCoverage ||
 		!reflect.DeepEqual(fixture.submission.calls[0].episodes, v2TVTestEpisodes(1, 2)) ||
@@ -137,7 +136,7 @@ func TestExecuteV2TVBestVersionAcceptsMissingNegativeEpisodeQuality(t *testing.T
 	candidate := v2TVBestVersionCandidate("negative-first", -10, 1, 1)
 	fixture.adapter.body = v2TVTestMetainfo(t, "Show.S01E99.mkv")
 	got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
-		[]subscription.Candidate{candidate}, []indexer.Adapter{fixture.adapter}, true)
+		[]subscription.Candidate{candidate}, []SiteAdapter{fixture.adapter}, true)
 	if err != nil || len(fixture.submission.calls) != 1 ||
 		!reflect.DeepEqual(got.AcceptedCandidateKeys, []string{candidate.Key}) ||
 		fixture.submission.calls[0].plan.Paused || fixture.submission.calls[0].plan.TVFullCoverage ||
@@ -156,7 +155,7 @@ func TestExecuteV2TVBestVersionProjectsFileEpisodeNumbersIntoTitleSeason(t *test
 	fixture.store.activeTarget.Config["current_priority"] = 20
 	fixture.adapter.body = v2TVTestMetainfo(t, "Show.E01.mkv")
 	got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
-		[]subscription.Candidate{v2TVBestVersionCandidate("season-two-pack", 100, 2)}, []indexer.Adapter{fixture.adapter}, true)
+		[]subscription.Candidate{v2TVBestVersionCandidate("season-two-pack", 100, 2)}, []SiteAdapter{fixture.adapter}, true)
 	if err != nil || len(fixture.submission.calls) != 1 ||
 		got.SubscriptionState != subscription.V2TVSubscriptionStateCompleted ||
 		!reflect.DeepEqual(fixture.submission.calls[0].plan.TVCoverage, v2TVTestEpisodes(2, 1)) {
@@ -177,7 +176,7 @@ func TestExecuteV2TVBestVersionContinuesAfterOwnQualityChangesAndKeepsP(t *testi
 				second.Resource.DownloadID: v2TVTestMetainfo(t, "Show.S01E02.mkv"),
 			}
 			got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
-				[]subscription.Candidate{first, second}, []indexer.Adapter{fixture.adapter}, state == subscription.PendingIdentification)
+				[]subscription.Candidate{first, second}, []SiteAdapter{fixture.adapter}, state == subscription.PendingIdentification)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -203,7 +202,7 @@ func TestExecuteV2TVBestVersionTrustsCompleteTitleStageAsV2Does(t *testing.T) {
 	candidate := v2TVBestVersionCandidate("title-overstates", 100, 1, 1, 2)
 	fixture.adapter.body = v2TVTestMetainfo(t, "Show.S01E01.mkv")
 	got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
-		[]subscription.Candidate{candidate}, []indexer.Adapter{fixture.adapter}, true)
+		[]subscription.Candidate{candidate}, []SiteAdapter{fixture.adapter}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +219,7 @@ func TestExecuteV2TVBestVersionPreservesCompleteTitleSupersetFacts(t *testing.T)
 	candidate := v2TVBestVersionCandidate("superset-title", 100, 1, 1, 2, 3)
 	fixture.adapter.body = v2TVTestMetainfo(t, "Show.S01E01.mkv")
 	got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
-		[]subscription.Candidate{candidate}, []indexer.Adapter{fixture.adapter}, true)
+		[]subscription.Candidate{candidate}, []SiteAdapter{fixture.adapter}, true)
 	if err != nil || got.SubscriptionState != subscription.V2TVSubscriptionStateCompleted || len(fixture.submission.calls) != 1 {
 		t.Fatalf("complete title superset = %#v / %v / %#v", got, err, fixture.submission.calls)
 	}
@@ -245,7 +244,7 @@ func TestExecuteV2TVBestVersionFullModeRequiresRealCompleteCoverage(t *testing.T
 		complete.Resource.DownloadID:   v2TVTestMetainfo(t, "Show.S01E01.mkv", "Show.S01E02.mkv"),
 	}
 	got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
-		[]subscription.Candidate{incomplete, complete}, []indexer.Adapter{fixture.adapter}, true)
+		[]subscription.Candidate{incomplete, complete}, []SiteAdapter{fixture.adapter}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +274,7 @@ func TestExecuteV2TVBestVersionContinuesOnlyDefinitiveFailures(t *testing.T) {
 			fixture.execution.results = []downloadflow.IntentExecutionResult{{Outcome: tt.outcome}}
 			got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
 				[]subscription.Candidate{v2TVBestVersionCandidate("failed", 100, 1, 1),
-					v2TVBestVersionCandidate("fallback", 100, 1, 1)}, []indexer.Adapter{fixture.adapter}, true)
+					v2TVBestVersionCandidate("fallback", 100, 1, 1)}, []SiteAdapter{fixture.adapter}, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -297,7 +296,7 @@ func TestExecuteV2TVBestVersionSkipsImmutablePlanConflict(t *testing.T) {
 	fixture.submission.stageErrors = map[string]error{protected: downloadflow.ErrDownloadPlanConflict}
 	got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
 		[]subscription.Candidate{first, v2TVBestVersionCandidate("fallback", 100, 1, 1)},
-		[]indexer.Adapter{fixture.adapter}, true)
+		[]SiteAdapter{fixture.adapter}, true)
 	if err != nil || !reflect.DeepEqual(got.AcceptedCandidateKeys, []string{"fallback"}) || fixture.execution.calls != 1 {
 		t.Fatalf("immutable conflict fallback = %#v / %v / executions:%d", got, err, fixture.execution.calls)
 	}
@@ -310,7 +309,7 @@ func TestExecuteV2TVBestVersionStopsExternalRuleChangeBeforeStage(t *testing.T) 
 	fixture.store.activeTarget.UpdatedAt = fixture.target.UpdatedAt.Add(time.Second)
 	got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
 		[]subscription.Candidate{v2TVBestVersionCandidate("stale", 100, 1, 1)},
-		[]indexer.Adapter{fixture.adapter}, true)
+		[]SiteAdapter{fixture.adapter}, true)
 	if err != nil || !got.Stopped || len(fixture.submission.calls) != 0 {
 		t.Fatalf("external rule update = %#v / %v / stages:%#v", got, err, fixture.submission.calls)
 	}
@@ -322,7 +321,7 @@ func TestExecuteV2TVBestVersionRequiresAcceptedQualityPersistence(t *testing.T) 
 	fixture.execution.afterExecution = nil
 	_, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
 		[]subscription.Candidate{v2TVBestVersionCandidate("accepted-no-quality", 100, 1, 1)},
-		[]indexer.Adapter{fixture.adapter}, true)
+		[]SiteAdapter{fixture.adapter}, true)
 	if !errors.Is(err, ErrSubscriptionSubmission) {
 		t.Fatalf("acceptance without durable quality = %v", err)
 	}
@@ -364,7 +363,7 @@ func TestExecuteV2TVBestVersionConfirmsOwnerCompletionAndStopsDeletion(t *testin
 			}
 			got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
 				[]subscription.Candidate{v2TVBestVersionCandidate("accepted", 100, 1, 1)},
-				[]indexer.Adapter{fixture.adapter}, true)
+				[]SiteAdapter{fixture.adapter}, true)
 			if err != nil || got.Stopped != tt.wantStopped {
 				t.Fatalf("owner completion verification = %#v / %v", got, err)
 			}

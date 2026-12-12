@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
 
@@ -15,7 +15,7 @@ func TestRSSSources(t *testing.T) {
 
 	tests := []struct {
 		name        string
-		adapters    []indexer.Adapter
+		adapters    []SiteAdapter
 		wantIDs     []int
 		wantKeys    map[int]string
 		wantNames   map[int]string
@@ -23,7 +23,7 @@ func TestRSSSources(t *testing.T) {
 	}{
 		{
 			name: "missing capabilities are ignored",
-			adapters: []indexer.Adapter{
+			adapters: []SiteAdapter{
 				rssSourceTestAdapter{name: "plain"},
 				rssSourceTestNoFetcherAdapter{
 					rssSourceTestSiteAdapter: rssSourceTestSiteAdapter{
@@ -45,7 +45,7 @@ func TestRSSSources(t *testing.T) {
 		},
 		{
 			name: "invalid source metadata is ignored",
-			adapters: []indexer.Adapter{
+			adapters: []SiteAdapter{
 				newRSSSourceTestAdapter("zero-site", 0, "cursor-1", "test", 1),
 				newRSSSourceTestAdapter("blank-cursor", 1, " \t", "test", 1),
 				newRSSSourceTestAdapter("blank-kind", 2, "cursor-2", " \t", 1),
@@ -55,7 +55,7 @@ func TestRSSSources(t *testing.T) {
 		},
 		{
 			name: "valid sources are retained and the first duplicate wins",
-			adapters: []indexer.Adapter{
+			adapters: []SiteAdapter{
 				newRSSSourceTestAdapter("site-two-first", 2, "cursor-2-first", "test", 1),
 				newRSSSourceTestAdapter("site-one", 1, "cursor-1", "test", 1),
 				newRSSSourceTestAdapter("site-two-second", 2, "cursor-2-second", "test", 1),
@@ -66,7 +66,7 @@ func TestRSSSources(t *testing.T) {
 		},
 		{
 			name: "optional no-cache policy is captured",
-			adapters: []indexer.Adapter{func() rssSourceTestFullAdapter {
+			adapters: []SiteAdapter{func() rssSourceTestFullAdapter {
 				adapter := newRSSSourceTestAdapter("m-team", 9, "cursor-9", "test", 1)
 				adapter.noCache = true
 				return adapter
@@ -380,7 +380,7 @@ type rssSourceTestAdapter struct {
 }
 
 func (a rssSourceTestAdapter) Name() string { return a.name }
-func (rssSourceTestAdapter) Search(context.Context, indexer.Query) ([]indexer.Resource, error) {
+func (rssSourceTestAdapter) Search(context.Context, SearchQuery) ([]sitesvc.Resource, error) {
 	return nil, nil
 }
 
@@ -397,8 +397,8 @@ type rssSourceTestNoFetcherAdapter struct {
 	version int16
 }
 
-func (rssSourceTestNoFetcherAdapter) ResolveDownload(context.Context, string) (indexer.ResolvedDownload, error) {
-	return indexer.ResolvedDownload{}, nil
+func (rssSourceTestNoFetcherAdapter) ResolveDownload(context.Context, string) (sitesvc.TorrentFile, error) {
+	return sitesvc.TorrentFile{}, nil
 }
 func (a rssSourceTestNoFetcherAdapter) ResolverKind() string   { return a.kind }
 func (a rssSourceTestNoFetcherAdapter) ResolverVersion() int16 { return a.version }
@@ -408,8 +408,8 @@ type rssSourceTestNoResolverAdapter struct {
 	key string
 }
 
-func (rssSourceTestNoResolverAdapter) FetchRSS(context.Context, indexer.RSSRequest) (indexer.RSSResponse, error) {
-	return indexer.RSSResponse{}, nil
+func (rssSourceTestNoResolverAdapter) FetchRSS(context.Context, sitesvc.RSSRequest) (sitesvc.RSSResult, error) {
+	return sitesvc.RSSResult{}, nil
 }
 func (a rssSourceTestNoResolverAdapter) RSSCursorKey() string { return a.key }
 
@@ -420,8 +420,8 @@ type rssSourceTestFullAdapter struct {
 	noCache bool
 }
 
-func (rssSourceTestFullAdapter) ResolveDownload(context.Context, string) (indexer.ResolvedDownload, error) {
-	return indexer.ResolvedDownload{}, nil
+func (rssSourceTestFullAdapter) ResolveDownload(context.Context, string) (sitesvc.TorrentFile, error) {
+	return sitesvc.TorrentFile{}, nil
 }
 func (a rssSourceTestFullAdapter) ResolverKind() string   { return a.kind }
 func (a rssSourceTestFullAdapter) ResolverVersion() int16 { return a.version }

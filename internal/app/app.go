@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,7 +21,6 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
 	"github.com/moviepilot-go/moviepilot-go/internal/events"
 	"github.com/moviepilot-go/moviepilot-go/internal/httpapi"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/jobs"
 	"github.com/moviepilot-go/moviepilot-go/internal/logbuf"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
@@ -32,6 +32,11 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/organizationflow"
 	"github.com/moviepilot-go/moviepilot-go/internal/scrapeflow"
 	"github.com/moviepilot-go/moviepilot-go/internal/scraper"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
+	sitecustom "github.com/moviepilot-go/moviepilot-go/internal/site/custom"
+	"github.com/moviepilot-go/moviepilot-go/internal/site/defs"
+	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
+	"github.com/moviepilot-go/moviepilot-go/internal/site/transport"
 	"github.com/moviepilot-go/moviepilot-go/internal/siteflow"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscriptionflow"
 )
@@ -78,9 +83,6 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	}
 	store := database.NewStore(db, secretBox)
 	store.SetLocation(cfg.Location)
-	if err := store.UpgradeLegacySiteSecrets(ctx); err != nil {
-		return fmt.Errorf("升级历史站点凭据: %w", err)
-	}
 	if err := store.EnsureBootstrapUser(ctx, cfg.BootstrapUsername, cfg.BootstrapPassword); err != nil {
 		return err
 	}
@@ -103,40 +105,49 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	}
 
 	authService := auth.NewService(store, cfg.JWTSecret, cfg.ResourceSecret, cfg.AccessTokenLifetime)
-	searchCoordinator, err := indexer.NewCoordinator(cfg.SearchWorkers)
+	siteTransport, err := transport.New(cfg.SearchWorkers, cfg.RequestTimeout, cfg.MaxResponseBody, transport.WithLogger(logger))
 	if err != nil {
-		return fmt.Errorf("初始化搜索协调器: %w", err)
+		return fmt.Errorf("初始化站点访问出口: %w", err)
 	}
-	defer searchCoordinator.Close()
-	searchHTTP, err := indexer.NewHTTPClient(cfg.SearchWorkers, cfg.RequestTimeout, cfg.MaxResponseBody)
-	if err != nil {
-		return fmt.Errorf("初始化站点 HTTP 客户端: %w", err)
-	}
-	defer searchHTTP.CloseIdleConnections()
-	// 内网自建站点需要放开私网地址限制；公网部署默认关闭。
-	searchHTTP.SetAllowPrivateHosts(cfg.AllowPrivateSiteHosts)
-	if err := searchHTTP.SetProxy(cfg.ProxyHost); err != nil {
+	defer siteTransport.CloseIdleConnections()
+	siteTransport.SetAllowPrivateHosts(cfg.AllowPrivateSiteHosts)
+	if err := siteTransport.SetProxy(cfg.ProxyHost); err != nil {
 		return fmt.Errorf("初始化站点代理: %w", err)
 	}
-	siteAdapters, err := loadSiteAdapters(ctx, store, searchHTTP, logger)
+	siteOverrideDir := filepath.Join(cfg.ConfigDir, "sites")
+	siteCatalog, err := defs.Load(siteOverrideDir, logger)
 	if err != nil {
-		return err
+		return fmt.Errorf("加载站点定义目录: %w", err)
 	}
-	siteRegistry := indexer.NewRegistry(siteAdapters)
-	siteReloader := newSiteReloader(siteRegistry, func(reloadCtx context.Context) ([]indexer.Adapter, error) {
-		adapters, loadErr := loadSiteAdapters(reloadCtx, store, searchHTTP, logger)
-		if loadErr != nil {
-			return nil, loadErr
-		}
-		return adapters, nil
+	siteDrivers := sitecustom.NewDefaultRegistry()
+	siteService, err := siteservice.New(siteservice.Config{
+		Transport: siteTransport,
+		Catalog:   siteCatalog,
+		CatalogLoader: func(context.Context) (sitesvc.Catalog, error) {
+			return defs.Load(siteOverrideDir, logger)
+		},
+		SettingsLoader: func(loadCtx context.Context) ([]sitesvc.UserSetting, error) {
+			return loadUserSiteSettings(loadCtx, store)
+		},
+		Drivers:        siteDrivers,
+		MaxConcurrency: cfg.SearchWorkers,
+		DefaultTimeout: cfg.RequestTimeout,
+		Logger:         logger,
 	})
-	buildSiteAdapter := func(site database.Site) (indexer.Adapter, error) {
-		return indexer.NewAdapterFromConfig(searchHTTP, site.ID, site.Name, site.URL, site.Adapter, site.Config)
+	if err != nil {
+		return fmt.Errorf("初始化站点服务: %w", err)
 	}
-	validateSite := func(site database.Site) error {
-		_, buildErr := buildSiteAdapter(site)
-		return buildErr
+	if err := siteService.Reload(ctx); err != nil {
+		return fmt.Errorf("加载用户站点配置: %w", err)
 	}
+	siteReloader := newSiteReloader(siteService)
+	validateSite := func(record database.Site) error {
+		if _, err := transport.ValidateBaseURL(record.URL, cfg.AllowPrivateSiteHosts); err != nil {
+			return err
+		}
+		return nil
+	}
+	subSiteBridge := subscriptionflow.NewSiteServiceBridge(siteService)
 	metadataHTTP, err := metadata.NewHTTPClient(cfg.MetadataWorkers, cfg.MetadataTimeout, cfg.MaxResponseBody)
 	if err != nil {
 		return fmt.Errorf("初始化元数据 HTTP 客户端: %w", err)
@@ -222,10 +233,6 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	if err := wallpaperCache.SetProxy(cfg.ProxyHost); err != nil {
 		logger.Warn("初始化登录壁纸代理失败，沿用直连配置", "error", err)
 	}
-	siteAuthVerifier := httpapi.NewSiteAuthVerifier()
-	if err := siteAuthVerifier.SetProxy(cfg.ProxyHost); err != nil {
-		logger.Warn("初始化站点用户认证代理失败，沿用直连配置", "error", err)
-	}
 
 	eventBus := events.New(logger, 256)
 	defer eventBus.Close()
@@ -265,8 +272,7 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	siteUserDataRefreshBinder := &siteUserDataRefreshBinder{}
 	siteRefresher := &siteUserDataRefresher{
 		store:         store,
-		search:        searchCoordinator,
-		buildAdapter:  buildSiteAdapter,
+		siteSvc:       siteService,
 		effects:       siteUserDataEffects,
 		fetchMessages: cfg.SiteMessage,
 		logger:        logger,
@@ -336,7 +342,7 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	}
 	downloadHandler, err := downloadflow.NewHandler(
 		store,
-		siteRegistry,
+		siteService,
 		downloadRuntime.submitters,
 		downloadCompletionBinder,
 	)
@@ -361,8 +367,9 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	logBrushSwitch(logger)
 	// 站点签到：依赖站点清单 + 登录能力；任一缺失时保持 nil，jobs 层就不会注册周期任务。
 	var siteSigninHandler jobs.SiteSigninHandler
-	if sweep := newSiteSigninSweep(store, siteflow.NewCookieUpdater(store, buildSiteAdapter), logger); sweep != nil {
-		sweep.SetHTTPClient(searchHTTP)
+	siteCookieUpdater := siteflow.NewCookieUpdater(store, siteService)
+	if sweep := NewSiteSigninRunner(store, siteCookieUpdater, siteService, logger); sweep != nil {
+		sweep.SetReloader(siteReloader.Reload)
 		siteSigninHandler = sweep
 	}
 	jobManager, err := jobs.NewManagerWithConfig(db.Pool, logger, jobs.ManagerConfig{
@@ -533,8 +540,8 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	}
 	subscriptionSearchHandler, err := subscriptionflow.NewHandler(
 		store,
-		searchCoordinator,
-		siteRegistry,
+		subSiteBridge,
+		subSiteBridge,
 		submissionService,
 		downloadHandler,
 	)
@@ -563,7 +570,7 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	rssHandler, err := subscriptionflow.NewRSSHandler(
 		store,
 		subscriptionSearchHandler,
-		siteRegistry,
+		subSiteBridge,
 		jobManager,
 		cfg.SubscribeRSSInterval,
 	)
@@ -635,7 +642,7 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	}
 	var cookieCloud httpapi.CookieCloudSyncer
 	if syncer := newCookieCloudSyncer(
-		cfg, store, nil, searchCoordinator, searchHTTP, buildSiteAdapter, siteReloader.Reload,
+		cfg, store, nil, siteService, siteReloader.Reload,
 	); syncer != nil {
 		cookieCloud = syncer
 	}
@@ -649,6 +656,7 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	}
 	pluginRegistry, err := newPluginRegistryWithDeps(ctx, pluginState, jobManager, pluginExtraDeps{
 		Store:           store,
+		SiteService:     siteService,
 		Discover:        mediaDiscover,
 		Metadata:        metadataCoordinator,
 		MediaServers:    mediaServerRuntime,
@@ -679,9 +687,9 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		dirMonitor.SetStorage(storageProvider)
 		dirMonitor.Start(ctx)
 	}
-	syncAllRuntimeEnvSettings(ctx, environmentSettings, dirMonitor, cookieCloud, logger)
+	syncAllRuntimeEnvSettings(ctx, environmentSettings, dirMonitor, cookieCloud, siteService, logger)
 	environmentSettings.SetOnChange(func(changeCtx context.Context, snap map[string]any) {
-		syncAllRuntimeEnvSettings(changeCtx, environmentSettings, dirMonitor, cookieCloud, logger)
+		syncAllRuntimeEnvSettings(changeCtx, environmentSettings, dirMonitor, cookieCloud, siteService, logger)
 		nextFP := schedulerConfigWatchFingerprint(snap)
 		schedulerWatchMu.Lock()
 		watchChanged := nextFP != lastSchedulerWatchFP
@@ -696,7 +704,7 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 			_ = notificationRuntime.SetProxy(proxyHost)
 		}
 	})
-	workflowRT := newWorkflowRuntime(store, eventBus, searchCoordinator, siteRegistry, logger)
+	workflowRT := newWorkflowRuntime(store, eventBus, siteService, logger)
 	workflowRT.SetPluginRegistry(pluginRegistry)
 	workflowRT.SetActionServices(workflowActionServices{
 		Downloads:       downloadRuntime,
@@ -737,7 +745,7 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 			})
 		},
 		Doctor: doctorRunner,
-		Search: searchCoordinator, SearchRegistry: siteRegistry, Metadata: metadataCoordinator,
+		SiteService: siteService, Metadata: metadataCoordinator,
 		Discover:          mediaDiscover,
 		Categories:        categoryService,
 		ReloadMediaParser: reloadMediaParser,
@@ -749,11 +757,10 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 			if err := metadataHTTP.SetProxy(refreshed.ProxyHost); err != nil {
 				return err
 			}
-			if err := searchHTTP.SetProxy(refreshed.ProxyHost); err != nil {
+			if err := siteTransport.SetProxy(refreshed.ProxyHost); err != nil {
 				return err
 			}
 			_ = wallpaperCache.SetProxy(refreshed.ProxyHost)
-			_ = siteAuthVerifier.SetProxy(refreshed.ProxyHost)
 			if notificationRuntime != nil {
 				_ = notificationRuntime.SetProxy(refreshed.ProxyHost)
 			}
@@ -772,10 +779,11 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		Scheduler: schedulerRT,
 		Plugins:   pluginRegistry,
 		Workflows: workflowRT,
-		Sites:     store, SiteStatistics: store, SiteValidator: validateSite, BuildSiteAdapter: buildSiteAdapter, ReloadSites: siteReloader.Reload,
-		SiteCookieUpdater: siteflow.NewCookieUpdater(store, buildSiteAdapter),
-		SiteCatalog:       newCookieCloudSiteDirectory(store), SiteIcons: newSiteIconService(store, searchHTTP),
-		SiteProxyAvailable: searchHTTP.HasProxy,
+		Sites:     store, SiteStatistics: store, SiteValidator: validateSite, ReloadSites: siteReloader.Reload,
+		SiteCookieUpdater:  siteCookieUpdater,
+		SiteCatalog:        &cookieCloudSiteDirectory{store: store, siteSvc: siteService},
+		SiteIcons:          newSiteIconService(store, siteService),
+		SiteProxyAvailable: siteTransport.HasProxy,
 		ReloadDownloaders: func(ctx context.Context) error {
 			return downloadRuntime.Reload(ctx, store, cfg.DownloaderTimeout, logger)
 		},
@@ -818,7 +826,6 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		TransferTracker:            httpapi.NewTransferTracker(),
 		Wallpapers:                 wallpaperCache,
 		SystemMessages:             systemMessages,
-		SiteAuth:                   siteAuthVerifier,
 	})
 	routerHandler.Store(&handler)
 	if schedulerRT != nil {
@@ -862,14 +869,13 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 	telegramMedia := newTelegramMediaServices(
 		metadataCoordinator,
 		mediaServerRuntime,
-		searchCoordinator,
-		siteRegistry,
+		siteService,
 		store,
 		submissionService,
 		telegramOwnerUsername(ctx, store),
 	)
 	telegramBots := startTelegramBotsWithMedia(
-		ctx, logger, notificationRuntime, searchCoordinator, siteRegistry, store, telegramMedia,
+		ctx, logger, notificationRuntime, siteService, store, telegramMedia,
 	)
 	if telegramBots != nil {
 		defer telegramBots.Stop()
@@ -909,37 +915,6 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		}
 		return fmt.Errorf("运行 HTTP 服务: %w", err)
 	}
-}
-
-func loadSiteAdapters(
-	ctx context.Context,
-	store *database.Store,
-	client *indexer.HTTPClient,
-	logger *slog.Logger,
-) ([]indexer.Adapter, error) {
-	sites, err := store.ListEnabledSites(ctx)
-	if err != nil {
-		return nil, err
-	}
-	adapters := make([]indexer.Adapter, 0, len(sites))
-	for _, site := range sites {
-		// Cookie/passkey 等敏感字段在库中单独加密存放，运行时必须取解密后的配置，
-		// 否则适配器拿不到 Cookie，搜索会静默变成「未搜索到任何资源」。
-		runtimeSite, runtimeErr := store.RuntimeSiteByID(ctx, site.ID)
-		if runtimeErr != nil {
-			logger.Warn("读取站点解密配置失败，改用公开配置", "site_id", site.ID, "error", runtimeErr)
-			runtimeSite = site
-		}
-		adapter, buildErr := indexer.NewAdapterFromConfig(
-			client, runtimeSite.ID, runtimeSite.Name, runtimeSite.URL, runtimeSite.Adapter, runtimeSite.Config,
-		)
-		if buildErr != nil {
-			logger.Warn("跳过不支持的站点适配器", "site_id", runtimeSite.ID, "site", runtimeSite.Name, "adapter", runtimeSite.Adapter, "error", buildErr)
-			continue
-		}
-		adapters = append(adapters, adapter)
-	}
-	return adapters, nil
 }
 
 // newTMDBClient 按当前配置构造 TMDB 客户端；没配置密钥时返回 nil。

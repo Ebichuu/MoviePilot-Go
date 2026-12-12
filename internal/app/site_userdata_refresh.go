@@ -11,14 +11,13 @@ import (
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/events"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/jobs"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/siteflow"
 )
 
-// siteUserDataFetcher 是批量刷新消费的最小抓取契约（与 Search 协调器一致）。
-type siteUserDataFetcher interface {
-	FetchSiteUserData(context.Context, indexer.Adapter, ...indexer.SiteUserDataOptions) (indexer.SiteUserData, error)
+type siteUserDataService interface {
+	UserData(ctx context.Context, siteID int) (sitesvc.UserDataResult, error)
 }
 
 // SiteUserDataRefreshStore 是站点用户数据批量刷新依赖的持久化契约。
@@ -34,8 +33,7 @@ type SiteUserDataRefresher = siteUserDataRefresher
 // NewSiteUserDataRefresher 构造后台站点用户数据刷新器。
 func NewSiteUserDataRefresher(
 	store SiteUserDataRefreshStore,
-	search *indexer.Coordinator,
-	buildAdapter func(database.Site) (indexer.Adapter, error),
+	siteSvc siteUserDataService,
 	effects *siteflow.Service,
 	bus *events.Bus,
 	fetchMessages bool,
@@ -43,8 +41,7 @@ func NewSiteUserDataRefresher(
 ) *SiteUserDataRefresher {
 	return &siteUserDataRefresher{
 		store:         store,
-		search:        search,
-		buildAdapter:  buildAdapter,
+		siteSvc:       siteSvc,
 		effects:       effects,
 		bus:           bus,
 		fetchMessages: fetchMessages,
@@ -52,12 +49,9 @@ func NewSiteUserDataRefresher(
 	}
 }
 
-// siteUserDataRefresher 复刻 V2 `SiteChain.refresh_userdatas` 的单站步骤：
-// 解析适配器 → 抓取用户数据 → 保存日快照 → 执行 V2 副作用。
 type siteUserDataRefresher struct {
 	store         SiteUserDataRefreshStore
-	search        siteUserDataFetcher
-	buildAdapter  func(database.Site) (indexer.Adapter, error)
+	siteSvc       siteUserDataService
 	effects       *siteflow.Service
 	bus           *events.Bus
 	fetchMessages bool
@@ -73,11 +67,11 @@ func (r *siteUserDataRefresher) ListSitesForRefresh(ctx context.Context) ([]site
 	}
 	result := make([]siteflow.BatchSite, 0, len(sites))
 	var activeCount int64
-	for _, site := range sites {
-		if site.Enabled {
+	for _, record := range sites {
+		if record.Enabled {
 			activeCount++
 		}
-		result = append(result, siteflow.BatchSite{ID: site.ID, Name: site.Name, Active: site.Enabled})
+		result = append(result, siteflow.BatchSite{ID: record.ID, Name: record.Name, Active: record.Enabled})
 	}
 	r.refreshTotal.Store(activeCount)
 	r.refreshDone.Store(0)
@@ -86,49 +80,34 @@ func (r *siteUserDataRefresher) ListSitesForRefresh(ctx context.Context) ([]site
 
 func (r *siteUserDataRefresher) RefreshSiteUserData(
 	ctx context.Context,
-	site siteflow.BatchSite,
-) (indexer.SiteUserData, bool, error) {
+	target siteflow.BatchSite,
+) (sitesvc.UserDataResult, bool, error) {
 	if r == nil || r.store == nil {
-		return indexer.SiteUserData{}, false, fmt.Errorf("站点用户数据刷新未配置")
+		return sitesvc.UserDataResult{}, false, fmt.Errorf("站点用户数据刷新未配置")
 	}
 	done := r.refreshDone.Add(1)
 	if total := r.refreshTotal.Load(); total > 0 {
 		pct := 10.0 + 85.0*float64(done-1)/float64(total)
-		jobs.ReportProgress(ctx, pct, fmt.Sprintf("正在刷新站点数据 (%d/%d): %s", done, total, site.Name))
+		jobs.ReportProgress(ctx, pct, fmt.Sprintf("正在刷新站点数据 (%d/%d): %s", done, total, target.Name))
 	}
-	runtimeSite, err := r.store.RuntimeSiteByID(ctx, site.ID)
+	runtimeSite, err := r.store.RuntimeSiteByID(ctx, target.ID)
 	if err != nil {
-		return indexer.SiteUserData{}, false, err
+		return sitesvc.UserDataResult{}, false, err
 	}
-	if r.buildAdapter == nil || r.search == nil {
-		return indexer.SiteUserData{}, false, nil
+	if r.siteSvc == nil {
+		return sitesvc.UserDataResult{}, false, nil
 	}
-	adapter, err := r.buildAdapter(runtimeSite)
-	if err != nil || adapter == nil {
-		if r.logger != nil && err != nil {
-			r.logger.Warn("构造站点适配器失败，跳过用户数据刷新", "site_id", runtimeSite.ID, "domain", runtimeSite.Domain, "error", err)
-		}
-		return indexer.SiteUserData{}, false, nil
-	}
-	if _, ok := adapter.(indexer.SiteUserDataFetcher); !ok {
-		return indexer.SiteUserData{}, false, nil
-	}
-	fetchCtx := ctx
-	if siteConfigEnabled(runtimeSite.Config, "proxy") {
-		fetchCtx = indexer.WithSiteProxy(fetchCtx, true)
-	}
-	userData, err := r.search.FetchSiteUserData(fetchCtx, adapter, indexer.SiteUserDataOptions{
-		FetchMessages: r.fetchMessages,
-	})
+	fetchCtx := sitesvc.WithFetchMessages(ctx, r.fetchMessages)
+	userData, err := r.siteSvc.UserData(fetchCtx, runtimeSite.ID)
 	if err != nil {
 		if r.logger != nil {
 			r.logger.Warn("刷新站点用户数据失败", "site_id", runtimeSite.ID, "domain", runtimeSite.Domain, "error", err)
 		}
-		if ctx.Err() == nil && isSiteCookieExpiredError(err) {
+		if ctx.Err() == nil && (userData.Status == sitesvc.StatusNeedLogin || isSiteCookieExpiredError(err)) {
 			errMsg := "未检测到已登陆，请检查cookies是否过期"
 			now := time.Now()
 			updatedTime := now.Format("15:04:05")
-			failedData := indexer.SiteUserData{
+			failedData := sitesvc.UserDataResult{
 				Domain:                runtimeSite.Domain,
 				SeedingInfo:           [][]int64{},
 				MessageUnreadContents: [][]any{},
@@ -140,16 +119,16 @@ func (r *siteUserDataRefresher) RefreshSiteUserData(
 				r.logger.Warn("保存站点用户数据错误记录失败", "site_id", runtimeSite.ID, "domain", runtimeSite.Domain, "error", saveErr)
 			}
 		}
-		return indexer.SiteUserData{}, false, err
+		return sitesvc.UserDataResult{}, false, err
 	}
 	if err := r.store.SaveSiteUserData(ctx, runtimeSite.Domain, runtimeSite.Name, databaseSiteUserData(userData)); err != nil {
-		return indexer.SiteUserData{}, false, err
+		return sitesvc.UserDataResult{}, false, err
 	}
 	if r.effects != nil {
 		if err := r.effects.AfterSiteUserDataRefresh(
 			ctx, runtimeSite.ID, runtimeSite.Name, runtimeSite.URL, userData,
 		); err != nil {
-			return indexer.SiteUserData{}, false, err
+			return sitesvc.UserDataResult{}, false, err
 		}
 	}
 	if r.bus != nil {
@@ -207,13 +186,11 @@ func isSiteCookieExpiredError(err error) bool {
 	if err == nil {
 		return false
 	}
-	msg := strings.ToLower(strings.TrimSpace(err.Error()))
-	return strings.Contains(msg, "cookie") ||
-		strings.Contains(msg, "未登录") ||
-		strings.Contains(msg, "未检测到已登陆")
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "cookie") || strings.Contains(lower, "登录") || strings.Contains(lower, "401") || strings.Contains(lower, "403")
 }
 
-func databaseSiteUserData(data indexer.SiteUserData) database.SiteUserData {
+func databaseSiteUserData(data sitesvc.UserDataResult) database.SiteUserData {
 	bonus, upload, download, ratio := data.Bonus, float64(data.Upload), float64(data.Download), data.Ratio
 	var ratioPtr *float64
 	if !data.RatioNull {
@@ -221,23 +198,45 @@ func databaseSiteUserData(data indexer.SiteUserData) database.SiteUserData {
 	}
 	seeding, leeching := float64(data.Seeding), float64(data.Leeching)
 	seedingSize, leechingSize := float64(data.SeedingSize), float64(data.LeechingSize)
-	messageUnread := data.MessageUnread
-	seedingInfo, _ := json.Marshal(data.SeedingInfo)
-	messageContents, _ := json.Marshal(data.MessageUnreadContents)
-	var userID *string
+	msgUnread := data.MessageUnread
+	var uidPtr *string
 	if data.UserID != nil {
-		value := fmt.Sprint(data.UserID)
-		userID = &value
+		s := strings.TrimSpace(fmt.Sprint(data.UserID))
+		if s != "" {
+			uidPtr = &s
+		}
+	}
+	seedingInfo, _ := json.Marshal(data.SeedingInfo)
+	if len(seedingInfo) == 0 {
+		seedingInfo = []byte("[]")
+	}
+	msgContents, _ := json.Marshal(data.MessageUnreadContents)
+	if len(msgContents) == 0 {
+		msgContents = []byte("[]")
 	}
 	updatedTime := ""
 	if data.UpdatedTime != nil {
 		updatedTime = *data.UpdatedTime
 	}
 	return database.SiteUserData{
-		Domain: data.Domain, Username: data.Username, UserID: userID, UserLevel: data.UserLevel, JoinAt: data.JoinAt,
-		Bonus: &bonus, Upload: &upload, Download: &download, Ratio: ratioPtr,
-		Seeding: &seeding, Leeching: &leeching, SeedingSize: &seedingSize, LeechingSize: &leechingSize,
-		SeedingInfo: seedingInfo, MessageUnread: &messageUnread, MessageUnreadContents: messageContents,
-		ErrMsg: data.ErrMsg, UpdatedDay: data.UpdatedDay, UpdatedTime: updatedTime,
+		Domain:                data.Domain,
+		Username:              data.Username,
+		UserID:                uidPtr,
+		UserLevel:             data.UserLevel,
+		JoinAt:                data.JoinAt,
+		Bonus:                 &bonus,
+		Upload:                &upload,
+		Download:              &download,
+		Ratio:                 ratioPtr,
+		Seeding:               &seeding,
+		Leeching:              &leeching,
+		SeedingSize:           &seedingSize,
+		LeechingSize:          &leechingSize,
+		SeedingInfo:           seedingInfo,
+		MessageUnread:         &msgUnread,
+		MessageUnreadContents: msgContents,
+		ErrMsg:                data.ErrMsg,
+		UpdatedDay:            data.UpdatedDay,
+		UpdatedTime:           updatedTime,
 	}
 }

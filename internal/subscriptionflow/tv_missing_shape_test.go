@@ -10,7 +10,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
 
@@ -170,7 +169,7 @@ func TestOrdinaryTVMissingShapeSelectsOriginalStage(t *testing.T) {
 				// A season-only title takes the unpack path when the missing list
 				// is explicit, even when the explicit list covers the full range.
 				got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, query,
-					[]subscription.Candidate{v2TVExecutionCandidate("shape-stage", 1)}, []indexer.Adapter{fixture.adapter}, rss)
+					[]subscription.Candidate{v2TVExecutionCandidate("shape-stage", 1)}, []SiteAdapter{fixture.adapter}, rss)
 				if err != nil || len(fixture.submission.calls) != 1 || len(got.AcceptedCandidateKeys) != 1 {
 					t.Fatalf("result=%+v stages=%+v err=%v", got, fixture.submission.calls, err)
 				}

@@ -18,7 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 )
 
 const siteStatisticWriteTimeout = 2 * time.Second
@@ -164,49 +164,41 @@ func (d Dependencies) siteCategories(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	domain := siteStatisticDomain(site)
-	catalog := d.SiteCatalog
-	if catalog == nil || domain == "" {
+	var categories []map[string]any
+	supported := false
+	if d.SiteCatalog != nil && domain != "" {
+		cats, ok, catErr := d.SiteCatalog.SiteCategories(r.Context(), domain)
+		if catErr != nil {
+			writeError(w, http.StatusInternalServerError, "查询站点分类失败")
+			return
+		}
+		categories, supported = cats, ok
+	} else if d.SiteService != nil && d.SiteService.Catalog() != nil {
+		cat := d.SiteService.Catalog()
+		def, ok := cat.ByID(siteID)
+		if !ok && domain != "" {
+			def, ok = cat.ByDomain(domain)
+		}
+		if ok {
+			supported = true
+			for _, opt := range def.FlatCategories() {
+				categories = append(categories, map[string]any{
+					"id": opt.ID, "cat": opt.Name, "desc": opt.Name,
+				})
+			}
+		}
+	} else {
 		writeJSON(w, http.StatusOK, []any{})
-		return
-	}
-	categories, supported, err := catalog.SiteCategories(r.Context(), domain)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "查询站点分类失败")
 		return
 	}
 	if !supported {
 		writeError(w, http.StatusNotFound, fmt.Sprintf("站点 %s 不支持", domain))
 		return
 	}
-	if len(categories) == 0 {
-		categories = defaultSiteCategoriesForAdapter(site.Adapter)
-	}
 	if categories == nil {
 		categories = []map[string]any{}
 	}
 	writeJSON(w, http.StatusOK, categories)
-}
-
-func defaultSiteCategoriesForAdapter(adapter string) []map[string]any {
-	switch strings.ToLower(strings.TrimSpace(adapter)) {
-	case "nexusphp", "nexusphpspider", "nexus", "mtorrent", "mtorrentspider", "mteam",
-		"hddolby", "hddolbyspider", "rousi", "rousispider", "rousipro",
-		"sunnypt", "sunnyptspider", "tnode", "tnodespider",
-		"yema", "yemaspider", "haidan", "haidanspider",
-		"torrentleech", "torrentleechspider", "torznab", "jackett", "prowlarr":
-		return []map[string]any{
-			{"id": "movie", "cat": "电影", "desc": "电影 / Movies"},
-			{"id": "tv", "cat": "电视剧", "desc": "电视剧 / TV Series"},
-			{"id": "anime", "cat": "动漫", "desc": "动漫 / Anime"},
-			{"id": "variety", "cat": "综艺", "desc": "综艺 / TV Shows"},
-			{"id": "doc", "cat": "纪录片", "desc": "纪录片 / Documentary"},
-			{"id": "music", "cat": "音乐", "desc": "音乐 / Music"},
-			{"id": "sport", "cat": "体育", "desc": "体育 / Sports"},
-			{"id": "other", "cat": "其他", "desc": "其他 / Other"},
-		}
-	default:
-		return nil
-	}
 }
 
 type siteIconDiscoverer interface {
@@ -468,29 +460,7 @@ func (d Dependencies) testSite(w http.ResponseWriter, r *http.Request) {
 		writeUnsupportedSite(w, "代理站点连接测试尚未支持")
 		return
 	}
-	var adapter indexer.Adapter
-	if d.BuildSiteAdapter != nil {
-		adapter, err = d.BuildSiteAdapter(site)
-		if err != nil {
-			writeUnsupportedSite(w, "站点适配器不支持连接测试")
-			return
-		}
-	}
-	if adapter == nil {
-		adapters, selectErr := selectSearchAdapters(d.adapters(), strconv.Itoa(siteID))
-		if selectErr != nil {
-			writeError(w, http.StatusBadRequest, "站点 ID 无效")
-			return
-		}
-		if len(adapters) > 0 {
-			adapter = adapters[0]
-		}
-	}
-	if adapter == nil {
-		writeUnsupportedSite(w, "站点适配器未加载")
-		return
-	}
-	if d.Search == nil {
+	if d.SiteService == nil {
 		writeError(w, http.StatusServiceUnavailable, "站点测试服务未初始化")
 		return
 	}
@@ -511,15 +481,12 @@ func (d Dependencies) testSite(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	if configInt(site.Config, "proxy", 0) != 0 {
-		ctx = indexer.WithSiteProxy(ctx, true)
-	}
 	startedAt := time.Now()
-	result := d.Search.TestSite(ctx, adapter)
+	result, _ := d.SiteService.Test(ctx, siteID)
 	if result.Recordable {
 		d.recordSiteTestStatistic(r, site, result.Success, time.Since(startedAt))
 	}
-	writeJSON(w, http.StatusOK, Response{Success: result.Success, Message: result.Message, Data: map[string]any{}})
+	writeJSON(w, http.StatusOK, Response{Success: result.Success, Message: result.Message, Data: map[string]any{"status": string(result.Status)}})
 }
 
 func (d Dependencies) recordSiteTestStatistic(r *http.Request, site database.Site, success bool, elapsed time.Duration) {
@@ -619,20 +586,10 @@ func (d Dependencies) siteResources(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "站点 ID 无效")
 		return
 	}
-	adapters, err := selectSearchAdapters(d.adapters(), strconv.Itoa(siteID))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	var (
-		siteDomain  string
-		siteAdapter string
-		siteProxy   bool
-	)
+	var siteDomain string
 	if store := d.siteStore(); store != nil {
-		site, siteErr := store.RuntimeSiteByID(r.Context(), siteID)
+		record, siteErr := store.RuntimeSiteByID(r.Context(), siteID)
 		if errors.Is(siteErr, pgx.ErrNoRows) {
-			// 对齐 V2 app/api/endpoints/site.py:406-410：站点不存在时返回 404。
 			writeError(w, http.StatusNotFound, fmt.Sprintf("站点 %d 不存在", siteID))
 			return
 		}
@@ -640,53 +597,34 @@ func (d Dependencies) siteResources(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "查询站点失败")
 			return
 		}
-		siteDomain = siteStatisticDomain(site)
-		siteAdapter = site.Adapter
-		siteProxy = configInt(site.Config, "proxy", 0) != 0
-		if len(adapters) == 0 && d.BuildSiteAdapter != nil {
-			built, buildErr := d.BuildSiteAdapter(site)
-			if buildErr != nil {
-				if d.Logger != nil {
-					d.Logger.Warn("构建站点适配器失败", "site_id", siteID, "site", site.Name, "adapter", site.Adapter, "error", buildErr)
-				}
-				writeError(w, http.StatusBadGateway, "站点适配器初始化失败: "+buildErr.Error())
-				return
-			}
-			if built != nil {
-				adapters = []indexer.Adapter{built}
-			}
-		}
+		siteDomain = siteStatisticDomain(record)
 	}
-	if d.Search == nil || len(adapters) == 0 {
+	if d.SiteService == nil {
 		writeJSON(w, http.StatusOK, []any{})
 		return
 	}
 	rawCat := strings.TrimSpace(r.URL.Query().Get("cat"))
 	keyword := strings.TrimSpace(r.URL.Query().Get("keyword"))
-	searchCtx := r.Context()
-	if siteProxy {
-		searchCtx = indexer.WithSiteProxy(searchCtx, true)
-	}
-	resources, err := d.Search.Search(searchCtx, adapters, indexer.Query{
+	res, browseErr := d.SiteService.Browse(r.Context(), siteID, sitesvc.BrowseRequest{
 		Keyword:    keyword,
 		Categories: parseSearchCategories(rawCat),
 		Page:       parseSearchPage(r.URL.Query().Get("page")),
 		Limit:      100,
-	}, func(event indexer.Event) {
-		if event.Error != "" && d.Logger != nil {
-			d.Logger.Warn("浏览站点资源失败", "site_id", siteID, "site", event.Site, "keyword", keyword, "cat", rawCat, "error", event.Error)
-		}
 	})
-	if err != nil {
-		if errors.Is(err, indexer.ErrAllSitesFailed) {
-			writeError(w, http.StatusBadGateway, "浏览站点资源失败: "+err.Error())
-			return
+	if browseErr != nil || res.Status.IsFailure() {
+		msg := res.Message
+		if msg == "" && browseErr != nil {
+			msg = browseErr.Error()
 		}
-		writeError(w, http.StatusInternalServerError, "浏览站点资源失败")
+		if d.Logger != nil {
+			d.Logger.Warn("浏览站点资源失败", "site_id", siteID, "site", res.Site, "status", res.Status, "keyword", keyword, "cat", rawCat, "error", msg)
+		}
+		writeError(w, http.StatusBadGateway, "浏览站点资源失败: "+msg)
 		return
 	}
+	resources := res.Resources
 	if rawCat != "" {
-		resources = d.filterSiteResourcesByCategory(r.Context(), siteDomain, siteAdapter, rawCat, resources)
+		resources = d.filterSiteResourcesByCategory(r.Context(), siteID, siteDomain, rawCat, resources)
 	}
 	contexts := searchContexts(resources, d.Config.Location)
 	origin := siteResourceRequestOrigin(r)
@@ -798,7 +736,7 @@ func expandCategoryAliases(label string, allowed map[string]struct{}) {
 	}
 }
 
-func (d Dependencies) filterSiteResourcesByCategory(ctx context.Context, domain, adapter, rawCat string, resources []indexer.Resource) []indexer.Resource {
+func (d Dependencies) filterSiteResourcesByCategory(ctx context.Context, siteID int, domain, rawCat string, resources []sitesvc.Resource) []sitesvc.Resource {
 	allowed := map[string]struct{}{}
 	selectedIDs := map[string]struct{}{}
 	for _, part := range strings.Split(rawCat, ",") {
@@ -816,9 +754,17 @@ func (d Dependencies) filterSiteResourcesByCategory(ctx context.Context, domain,
 		if cats, supported, err := d.SiteCatalog.SiteCategories(ctx, domain); err == nil && supported {
 			catalogCats = cats
 		}
-	}
-	if len(catalogCats) == 0 {
-		catalogCats = defaultSiteCategoriesForAdapter(adapter)
+	} else if d.SiteService != nil && d.SiteService.Catalog() != nil {
+		cat := d.SiteService.Catalog()
+		def, ok := cat.ByID(siteID)
+		if !ok && domain != "" {
+			def, ok = cat.ByDomain(domain)
+		}
+		if ok {
+			for _, opt := range def.FlatCategories() {
+				catalogCats = append(catalogCats, map[string]any{"id": opt.ID, "cat": opt.Name, "desc": opt.Name})
+			}
+		}
 	}
 	for _, cat := range catalogCats {
 		idStr := strings.ToLower(anyToTrimmedString(cat["id"]))
@@ -841,7 +787,7 @@ func (d Dependencies) filterSiteResourcesByCategory(ctx context.Context, domain,
 	if !hasCategorizedResource {
 		return resources
 	}
-	filtered := make([]indexer.Resource, 0, len(resources))
+	filtered := make([]sitesvc.Resource, 0, len(resources))
 	for _, res := range resources {
 		catID := strings.ToLower(strings.TrimSpace(res.CategoryID))
 		if catID != "" {

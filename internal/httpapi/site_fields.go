@@ -7,39 +7,6 @@ import (
 	"strings"
 )
 
-func inferSiteAdapter(rawURL, name string) string {
-	host := strings.ToLower(inferSiteName(rawURL))
-	label := strings.ToLower(strings.TrimSpace(name))
-	for _, value := range []string{host, label} {
-		switch {
-		case strings.Contains(value, "tnode"):
-			return "TNodeSpider"
-		case strings.Contains(value, "torrentleech"):
-			return "TorrentLeech"
-		case strings.Contains(value, "colapt"):
-			return "Cola"
-		case strings.Contains(value, "mtorrent"), strings.Contains(value, "m-team"), strings.Contains(value, "mteam"), strings.Contains(value, "馒头"):
-			return "mTorrent"
-		case strings.Contains(value, "sunnypt"):
-			return "SunnyPT"
-		case strings.Contains(value, "yema"), strings.Contains(value, "叶子"):
-			return "Yema"
-		case strings.Contains(value, "haidan"), strings.Contains(value, "海胆"):
-			return "Haidan"
-		case strings.Contains(value, "hddolby"), strings.Contains(value, "uhddolby"):
-			return "HDDolby"
-		case strings.Contains(value, "rousi"):
-			return "RousiPro"
-		case strings.Contains(value, "torznab"), strings.Contains(value, "jackett"), strings.Contains(value, "prowlarr"):
-			return "torznab"
-		}
-	}
-	if normalizedSiteDomain(rawURL) != "" {
-		return "nexusphp"
-	}
-	return ""
-}
-
 func inferSiteName(rawURL string) string {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {

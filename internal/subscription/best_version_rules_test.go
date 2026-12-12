@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 )
 
 func TestV2BuiltinFilterRulesStrictParity(t *testing.T) {
@@ -19,7 +19,7 @@ func TestV2BuiltinFilterRulesStrictParity(t *testing.T) {
 	}
 	cFree4K := Candidate{
 		Key: "free4k",
-		Resource: indexer.Resource{
+		Resource: site.Resource{
 			Title:                "Dune.2021.2160p.HEVC.BluRay",
 			DownloadVolumeFactor: &zero,
 			UploadVolumeFactor:   &two,
@@ -27,7 +27,7 @@ func TestV2BuiltinFilterRulesStrictParity(t *testing.T) {
 	}
 	cWebDVHDR := Candidate{
 		Key: "webdvhdr",
-		Resource: indexer.Resource{
+		Resource: site.Resource{
 			Title: "Dune.2021.2160p.WEB-DL.DV.HDR10+",
 		},
 	}
@@ -46,7 +46,7 @@ func TestV2BuiltinFilterRulesStrictParity(t *testing.T) {
 	}
 	cAllTokens := Candidate{
 		Key: "all",
-		Resource: indexer.Resource{
+		Resource: site.Resource{
 			Title:                "Dune.2021.2160p.AV1.IMAX.WEB-DL.DV.HDR10+",
 			DownloadVolumeFactor: &half,
 			UploadVolumeFactor:   &two,
@@ -62,7 +62,7 @@ func TestV2BuiltinFilterRulesStrictParity(t *testing.T) {
 	}
 
 	// DefaultBestVersionRuleString must not reference non-V2 builtin AV1.
-	av1Only := Candidate{Key: "av1", Resource: indexer.Resource{Title: "Dune.2021.AV1.mkv"}}
+	av1Only := Candidate{Key: "av1", Resource: site.Resource{Title: "Dune.2021.AV1.mkv"}}
 	evalAV1, err := EvaluateBestVersionUpgrade(av1Only, nil, nil, nil, nil, V2FilterMedia{}, now)
 	if err != nil {
 		t.Fatalf("EvaluateBestVersionUpgrade(av1): %v", err)
@@ -75,9 +75,9 @@ func TestV2BuiltinFilterRulesStrictParity(t *testing.T) {
 func TestDefaultBestVersionRuleProgressionAndCompletion(t *testing.T) {
 	now := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
 
-	webdl1080 := Candidate{Key: "web1080", Resource: indexer.Resource{Title: "Dune.2021.1080p.WEB-DL.H265.中字"}}
-	remux4k := Candidate{Key: "remux4k", Resource: indexer.Resource{Title: "Dune.2021.2160p.UHD.BluRay.REMUX.HEVC.简繁中字"}}
-	bdmv4k := Candidate{Key: "bdmv4k", Resource: indexer.Resource{Title: "Dune.2021.2160p.UHD.Blu-Ray.HEVC.BD100.中字"}}
+	webdl1080 := Candidate{Key: "web1080", Resource: site.Resource{Title: "Dune.2021.1080p.WEB-DL.H265.中字"}}
+	remux4k := Candidate{Key: "remux4k", Resource: site.Resource{Title: "Dune.2021.2160p.UHD.BluRay.REMUX.HEVC.简繁中字"}}
+	bdmv4k := Candidate{Key: "bdmv4k", Resource: site.Resource{Title: "Dune.2021.2160p.UHD.Blu-Ray.HEVC.BD100.中字"}}
 
 	scored := ScoreDefaultBestVersionCandidates([]Candidate{webdl1080, remux4k, bdmv4k}, V2FilterMedia{}, now)
 	if len(scored) != 3 {

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
@@ -21,7 +21,7 @@ func TestRSSMediaRecognizerStoresCanonicalTitleAndBuildsV2Query(t *testing.T) {
 		found: true,
 	}
 	handler := &RSSHandler{mediaRecognizer: recognizer}
-	items := []indexer.RSSItem{{Resource: indexer.Resource{
+	items := []sitesvc.RSSItem{{Resource: sitesvc.Resource{
 		Title:    "Release.Name.S01E01.2026",
 		Category: "电视剧",
 	}}}
@@ -52,10 +52,10 @@ func TestRSSMediaRecognizerMutatesRSSItemsAndPreservesExistingTitle(t *testing.T
 		found: true,
 	}
 	handler := &RSSHandler{mediaRecognizer: recognizer}
-	items := []indexer.RSSItem{{Resource: indexer.Resource{
+	items := []sitesvc.RSSItem{{Resource: sitesvc.Resource{
 		Title:                "Release.S01E01",
 		RecognizedMediaTitle: "Already Canonical",
-	}}, {Resource: indexer.Resource{Title: "Fresh.S01E01"}}}
+	}}, {Resource: sitesvc.Resource{Title: "Fresh.S01E01"}}}
 	if err := handler.recognizeRSSResources(t.Context(), items); err != nil {
 		t.Fatalf("recognizeRSSResources() error = %v", err)
 	}
@@ -75,7 +75,7 @@ func TestRSSMediaRecognizerIgnoresProviderFailureButPropagatesCancellation(t *te
 	t.Parallel()
 	providerErr := errors.New("provider unavailable")
 	handler := &RSSHandler{mediaRecognizer: &rssMediaRecognizerFake{err: providerErr}}
-	items := []indexer.RSSItem{{Resource: indexer.Resource{Title: "Release"}}}
+	items := []sitesvc.RSSItem{{Resource: sitesvc.Resource{Title: "Release"}}}
 	if err := handler.recognizeRSSResources(t.Context(), items); err != nil {
 		t.Fatalf("provider failure should be fail-open, got %v", err)
 	}
@@ -96,7 +96,7 @@ func TestRefreshRSSCandidateMediaTitlesUsesCustomWordRecognition(t *testing.T) {
 	parsed := media.Parse("Custom.Show.S01E01", media.Options{CustomWords: []string{"Custom"}})
 	parsed.AppliedWords = []string{"Custom"}
 	candidates := []subscription.Candidate{{
-		Resource: indexer.Resource{Title: "Custom.Show.S01E01"},
+		Resource: sitesvc.Resource{Title: "Custom.Show.S01E01"},
 		Parsed:   parsed,
 	}}
 	if err := handler.refreshRSSCandidateMediaTitles(t.Context(), candidates); err != nil {
@@ -118,7 +118,7 @@ func TestRSSMediaRecognitionRetryPersistsBoundedCountAndTitle(t *testing.T) {
 		store:           failedStore,
 		mediaRecognizer: &rssMediaRecognizerFake{err: errors.New("provider unavailable")},
 	}
-	resource := indexer.Resource{SiteID: 7, Title: "Release.S01E01", DownloadID: "download-71"}
+	resource := sitesvc.Resource{SiteID: 7, Title: "Release.S01E01", DownloadID: "download-71"}
 	attempted := make(map[int64]struct{})
 	if err := failingHandler.retryRSSMediaRecognition(t.Context(), failedStore.items[0], &resource, attempted); err != nil {
 		t.Fatalf("first retry error = %v", err)
@@ -153,7 +153,7 @@ func TestRSSMediaRecognitionRetryPersistsBoundedCountAndTitle(t *testing.T) {
 			match: metadata.Match{Media: metadata.Media{Title: "Canonical Show"}}, found: true,
 		},
 	}
-	successResource := indexer.Resource{SiteID: 7, Title: "Release.S01E01", DownloadID: "download-72"}
+	successResource := sitesvc.Resource{SiteID: 7, Title: "Release.S01E01", DownloadID: "download-72"}
 	if err := successHandler.retryRSSMediaRecognition(t.Context(), successStore.items[0], &successResource, make(map[int64]struct{})); err != nil {
 		t.Fatalf("successful retry error = %v", err)
 	}
@@ -179,7 +179,7 @@ func TestRSSMatchRetriesCacheWithoutActiveTargets(t *testing.T) {
 		store:           store,
 		mediaRecognizer: &rssMediaRecognizerFake{err: errors.New("provider unavailable")},
 	}
-	if err := handler.matchRSSSubscriptions(t.Context(), time.Now().UTC(), rssSources([]indexer.Adapter{adapter})); err != nil {
+	if err := handler.matchRSSSubscriptions(t.Context(), time.Now().UTC(), rssSources([]SiteAdapter{adapter})); err != nil {
 		t.Fatal(err)
 	}
 	if store.items[0].MediaRecognizeFailCount != 2 {

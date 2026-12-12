@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
+	"github.com/moviepilot-go/moviepilot-go/internal/site/transport"
 )
 
 // asaFieldSpec 对齐 Aqr-K AutomaticSubscriptionAssistant v0.2.14 core/models.py FieldSpec。
@@ -873,31 +874,48 @@ func asaFetchMikan(ctx context.Context, deps pluginExtraDeps, options map[string
 	}
 	resolveBgm := asaAsBool(options["resolve_bangumi_id"], true)
 	useProxy := asaAsBool(options["proxy"], false)
-	client := asaHTTPClient(deps.ProxyHost, useProxy, 25*time.Second)
+	var siteTr *transport.Transport
+	if deps.SiteService != nil {
+		siteTr = deps.SiteService.Transport()
+	}
+	if siteTr == nil {
+		var trErr error
+		siteTr, trErr = transport.New(4, 25*time.Second, 4<<20)
+		if trErr != nil {
+			return nil, trErr
+		}
+		if useProxy && strings.TrimSpace(deps.ProxyHost) != "" {
+			_ = siteTr.SetProxy(deps.ProxyHost)
+		}
+	}
 
 	bases := []string{"https://mikanani.me", "https://mikanime.tv"}
 	path := fmt.Sprintf("/Home/BangumiCoverFlowByDayOfWeek?year=%d&seasonStr=%s", year, url.QueryEscape(seasonStr))
 	var htmlBody, hitBase string
 	var lastErr error
 	for _, base := range bases {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
-		if err != nil {
-			continue
-		}
-		req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/113.0.0.0 Safari/537.36 MikanProject/1.0.0")
-		resp, err := client.Do(req)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		b, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-		resp.Body.Close()
-		if resp.StatusCode == http.StatusOK && readErr == nil && len(b) > 0 {
-			htmlBody = string(b)
+		resp := siteTr.Do(ctx, transport.Request{
+			SiteName:        "Mikan",
+			BaseURL:         base,
+			PathOrURL:       path,
+			Method:          http.MethodGet,
+			UserAgent:       "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/113.0.0.0 Safari/537.36 MikanProject/1.0.0",
+			Proxy:           useProxy,
+			Timeout:         25 * time.Second,
+			MaxBodyBytes:    4 << 20,
+			SkipPauseCheck:  true,
+			BypassAuthCheck: true,
+		})
+		if !resp.Status.IsFailure() && len(resp.Body) > 0 {
+			htmlBody = string(resp.Body)
 			hitBase = base
 			break
 		}
-		lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
+		if resp.Err != nil {
+			lastErr = resp.Err
+		} else {
+			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
+		}
 	}
 	if htmlBody == "" {
 		if lastErr != nil {
@@ -925,17 +943,22 @@ func asaFetchMikan(ctx context.Context, deps pluginExtraDeps, options map[string
 		}
 		itemYear := strconv.Itoa(year)
 		bgmID := 0
-		if resolveBgm && limit == 0 { // 连通性测试(limit>0)跳过逐条详情加快响应
-			detailReq, err := http.NewRequestWithContext(ctx, http.MethodGet, hitBase+"/Home/Bangumi/"+mikanID, nil)
-			if err == nil {
-				detailReq.Header.Set("User-Agent", "Mozilla/5.0 MikanProject/1.0.0")
-				if dResp, dErr := client.Do(detailReq); dErr == nil {
-					if db, _ := io.ReadAll(io.LimitReader(dResp.Body, 1<<20)); len(db) > 0 {
-						if bm := asaBgmIDRe.FindStringSubmatch(string(db)); len(bm) > 1 {
-							bgmID, _ = strconv.Atoi(bm[1])
-						}
-					}
-					dResp.Body.Close()
+		if resolveBgm && limit == 0 {
+			dResp := siteTr.Do(ctx, transport.Request{
+				SiteName:        "Mikan",
+				BaseURL:         hitBase,
+				PathOrURL:       "/Home/Bangumi/" + mikanID,
+				Method:          http.MethodGet,
+				UserAgent:       "Mozilla/5.0 MikanProject/1.0.0",
+				Proxy:           useProxy,
+				Timeout:         20 * time.Second,
+				MaxBodyBytes:    1 << 20,
+				SkipPauseCheck:  true,
+				BypassAuthCheck: true,
+			})
+			if !dResp.Status.IsFailure() && len(dResp.Body) > 0 {
+				if bm := asaBgmIDRe.FindStringSubmatch(string(dResp.Body)); len(bm) > 1 {
+					bgmID, _ = strconv.Atoi(bm[1])
 				}
 			}
 		}

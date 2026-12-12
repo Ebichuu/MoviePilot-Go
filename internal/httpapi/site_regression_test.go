@@ -25,7 +25,7 @@ func TestSiteRequestAcceptsBooleanProxyAndRender(t *testing.T) {
 	if err != nil {
 		t.Fatalf("boolean proxy/render should be accepted: %v", err)
 	}
-	site, err := input.toSite(true, database.Site{})
+	site, err := input.toSite(true, database.Site{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestSiteCreatePayloadGeneratesDomain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	site, err := input.toSite(true, database.Site{})
+	site, err := input.toSite(true, database.Site{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

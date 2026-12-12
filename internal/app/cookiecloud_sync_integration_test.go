@@ -69,7 +69,7 @@ func TestSyncCookieCloudIntegration(t *testing.T) {
 		},
 	})
 	reloads := 0
-	syncer := newCookieCloudSyncer(cookieCloudTestConfig(dir), store, nil, nil, nil, nil,
+	syncer := newCookieCloudSyncer(cookieCloudTestConfig(dir), store, nil, nil,
 		func(context.Context) error {
 			reloads++
 			return nil
@@ -130,7 +130,7 @@ func TestSyncCookieCloudIntegration(t *testing.T) {
 			{"domain": ".a.example", "name": "token", "value": "abc2"},
 		},
 	})
-	failingReload := newCookieCloudSyncer(cookieCloudTestConfig(dir), store, nil, nil, nil, nil,
+	failingReload := newCookieCloudSyncer(cookieCloudTestConfig(dir), store, nil, nil,
 		func(context.Context) error {
 			return errors.New("重载失败")
 		})
@@ -140,7 +140,7 @@ func TestSyncCookieCloudIntegration(t *testing.T) {
 	assertCookieCloudSiteCookieIntegration(t, store, "a.example", "token=abc2")
 
 	// 本地文件缺失时返回 CookieCloud 请求错误。
-	missing := newCookieCloudSyncer(cookieCloudTestConfig(t.TempDir()), store, nil, nil, nil, nil, nil)
+	missing := newCookieCloudSyncer(cookieCloudTestConfig(t.TempDir()), store, nil, nil, nil)
 	if _, err := missing.SyncCookieCloud(ctx); err == nil {
 		t.Fatal("缺少本地载荷时 SyncCookieCloud 应报错")
 	}

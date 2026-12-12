@@ -229,7 +229,7 @@ func TestWorkflowRunsMultipleTimesOnTimerEventAndEmitsNoticeMessage(t *testing.T
 		},
 	}
 
-	rt := newWorkflowRuntime(store, bus, nil, nil, nil)
+	rt := newWorkflowRuntime(store, bus, nil, nil)
 	rt.SetActionServices(workflowActionServices{
 		Notifications: notificationChannelDispatcher{
 			registry: notification.NewRegistry(nil),

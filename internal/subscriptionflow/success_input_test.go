@@ -7,7 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
@@ -36,7 +36,7 @@ func TestSubscriptionSuccessInput(t *testing.T) {
 				Config:      map[string]any{"media_category": "欧美", "custom_words": "REMOVE=>"},
 			},
 			candidate: subscription.Candidate{
-				Resource: indexer.Resource{
+				Resource: sitesvc.Resource{
 					Title: "Release.Show.S02E03.WEB-DL", Description: "HDR10+ 2160p {[doubanid=999]} ",
 					Category: "站点分类",
 				},
@@ -55,7 +55,7 @@ func TestSubscriptionSuccessInput(t *testing.T) {
 			target: subscriptionSuccessTarget{
 				Username: "bob", Name: "Target Movie", MediaType: string(media.TypeMovie), Config: map[string]any{},
 			},
-			candidate: subscription.Candidate{Resource: indexer.Resource{
+			candidate: subscription.Candidate{Resource: sitesvc.Resource{
 				Title: "Target.Movie.BluRay", Description: "1080p",
 			}},
 			wantMedia: organization.MediaContext{TitleYear: "Target Movie", MediaType: string(media.TypeMovie)},

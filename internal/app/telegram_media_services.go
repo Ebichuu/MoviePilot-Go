@@ -13,10 +13,11 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
+	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscriptionflow"
 	"github.com/moviepilot-go/moviepilot-go/internal/telegrambot"
@@ -29,7 +30,7 @@ type cachedTelegramResource struct {
 	siteName        string
 	resolverKind    string
 	resolverVersion int16
-	resource        indexer.Resource
+	resource        sitesvc.Resource
 }
 
 // telegramMediaServices 实现 `telegrambot.MediaServices`，把 Telegram 入站交互闭环
@@ -37,8 +38,7 @@ type cachedTelegramResource struct {
 type telegramMediaServices struct {
 	metadata     *metadata.Coordinator
 	mediaServers *mediaServerRuntime
-	search       *indexer.Coordinator
-	registry     *indexer.Registry
+	siteSvc      *siteservice.DefaultService
 	store        *database.Store
 	submissions  *downloadflow.SubmissionService
 	username     string
@@ -58,8 +58,7 @@ var _ telegrambot.MediaServices = (*telegramMediaServices)(nil)
 func newTelegramMediaServices(
 	metadataCoordinator *metadata.Coordinator,
 	mediaServers *mediaServerRuntime,
-	search *indexer.Coordinator,
-	registry *indexer.Registry,
+	siteSvc *siteservice.DefaultService,
 	store *database.Store,
 	submissions *downloadflow.SubmissionService,
 	username string,
@@ -67,8 +66,7 @@ func newTelegramMediaServices(
 	return &telegramMediaServices{
 		metadata:     metadataCoordinator,
 		mediaServers: mediaServers,
-		search:       search,
-		registry:     registry,
+		siteSvc:      siteSvc,
 		store:        store,
 		submissions:  submissions,
 		username:     strings.TrimSpace(username),
@@ -185,33 +183,25 @@ func (s *telegramMediaServices) SearchTorrents(
 	ctx context.Context,
 	candidate telegrambot.MediaCandidate,
 ) ([]telegrambot.TorrentCandidate, error) {
-	if s == nil || s.search == nil || s.registry == nil {
+	if s == nil || s.siteSvc == nil {
 		return nil, errors.New("搜索服务未就绪")
 	}
-	adapters := s.registry.Snapshot()
-	if len(adapters) == 0 {
+	if len(s.siteSvc.EnabledSiteSettings()) == 0 {
 		return nil, errors.New("没有启用的站点")
 	}
-	adapterMeta := make(map[string]cachedTelegramResource, len(adapters))
-	for _, adapter := range adapters {
-		var entry cachedTelegramResource
-		entry.siteName = strings.TrimSpace(adapter.Name())
-		if sid, ok := adapter.(indexer.SiteIDAdapter); ok {
-			entry.siteID = sid.SiteID()
-		}
-		if res, ok := adapter.(indexer.VersionedDownloadResolver); ok {
-			entry.resolverKind = res.ResolverKind()
-			entry.resolverVersion = res.ResolverVersion()
-		}
-		adapterMeta[entry.siteName] = entry
-	}
-	resources, err := s.search.Search(ctx, adapters, indexer.Query{
+	siteResults, err := s.siteSvc.Search(ctx, sitesvc.SearchRequest{
 		Keyword: strings.TrimSpace(candidate.Title),
-		Page:    1,
+		Page:    0,
 		Limit:   telegramSearchLimit,
 	}, nil)
 	if err != nil {
 		return nil, err
+	}
+	var resources []sitesvc.Resource
+	for _, sr := range siteResults {
+		if !sr.Status.IsFailure() {
+			resources = append(resources, sr.Resources...)
+		}
 	}
 	out := make([]telegrambot.TorrentCandidate, 0, len(resources))
 	s.mu.Lock()
@@ -224,8 +214,14 @@ func (s *telegramMediaServices) SearchTorrents(
 			continue
 		}
 		key := telegramResourceCacheKey(res.Site, res.Title, enclosure)
-		meta := adapterMeta[strings.TrimSpace(res.Site)]
-		meta.resource = res
+		kind, ver := s.siteSvc.ResolverMeta(res.SiteID)
+		meta := cachedTelegramResource{
+			siteID:          res.SiteID,
+			siteName:        strings.TrimSpace(res.Site),
+			resolverKind:    kind,
+			resolverVersion: ver,
+			resource:        res,
+		}
 		s.resources[key] = meta
 		out = append(out, telegrambot.TorrentCandidate{
 			Title:     strings.TrimSpace(res.Title),

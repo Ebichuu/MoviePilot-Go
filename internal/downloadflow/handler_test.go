@@ -16,7 +16,7 @@ import (
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/jobs"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
@@ -868,7 +868,7 @@ func newHandlerFixture(t *testing.T, state downloader.IntentState, locator strin
 func newHandlerTestHandler(
 	t *testing.T,
 	store IntentStore,
-	resolver indexer.VersionedDownloadResolver,
+	resolver site.VersionedDownloadResolver,
 	submitter TorrentSubmitter,
 	completionHooks ...DownloadCompletionHook,
 ) *Handler {
@@ -1185,11 +1185,11 @@ func (s *handlerTestStore) parentSubscriptionState() subscription.State {
 }
 
 type handlerResolverProvider struct {
-	resolver indexer.VersionedDownloadResolver
+	resolver site.VersionedDownloadResolver
 	err      error
 }
 
-func (p handlerResolverProvider) ResolveDownloadResolver(int, string, int16) (indexer.VersionedDownloadResolver, error) {
+func (p handlerResolverProvider) ResolveDownloadResolver(int, string, int16) (site.VersionedDownloadResolver, error) {
 	return p.resolver, p.err
 }
 
@@ -1201,21 +1201,18 @@ type handlerTestResolver struct {
 	countInResolve bool
 }
 
-func (*handlerTestResolver) Name() string { return "fixture" }
-func (*handlerTestResolver) Search(context.Context, indexer.Query) ([]indexer.Resource, error) {
-	return nil, nil
-}
+func (*handlerTestResolver) Name() string           { return "fixture" }
 func (*handlerTestResolver) SiteID() int            { return 7 }
 func (*handlerTestResolver) ResolverKind() string   { return "fixture" }
 func (*handlerTestResolver) ResolverVersion() int16 { return 1 }
-func (r *handlerTestResolver) ResolveDownload(context.Context, string) (indexer.ResolvedDownload, error) {
+func (r *handlerTestResolver) ResolveDownload(context.Context, string) (site.TorrentFile, error) {
 	if r.countInResolve {
 		r.calls.Add(1)
 	}
 	if r.beforeReturn != nil {
 		r.beforeReturn()
 	}
-	return indexer.ResolvedDownload{Body: r.body}, r.err
+	return site.TorrentFile{Body: r.body}, r.err
 }
 
 type handlerTestSubmitter struct {

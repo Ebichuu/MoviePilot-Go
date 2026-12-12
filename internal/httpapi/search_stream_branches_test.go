@@ -10,36 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 )
-
-// searchStreamAdapter 是流式搜索用的最小适配器，资源与错误都可注入。
-type searchStreamAdapter struct {
-	name      string
-	siteID    int
-	resources []indexer.Resource
-	err       error
-}
-
-func (a searchStreamAdapter) Name() string { return a.name }
-
-func (a searchStreamAdapter) Search(context.Context, indexer.Query) ([]indexer.Resource, error) {
-	return a.resources, a.err
-}
-
-func (a searchStreamAdapter) SiteID() int { return a.siteID }
-
-// searchPlainAdapter 故意不实现 SiteIDAdapter，用来覆盖「按站点筛选时被跳过」。
-type searchPlainAdapter struct {
-	name      string
-	resources []indexer.Resource
-}
-
-func (a searchPlainAdapter) Name() string { return a.name }
-
-func (a searchPlainAdapter) Search(context.Context, indexer.Query) ([]indexer.Resource, error) {
-	return a.resources, nil
-}
 
 // plainResponseWriter 不实现 http.Flusher。
 type plainResponseWriter struct {
@@ -54,9 +26,17 @@ func (w *plainResponseWriter) Write(payload []byte) (int, error) { return w.body
 
 func (w *plainResponseWriter) WriteHeader(status int) { w.status = status }
 
-func searchDeps(adapters ...indexer.Adapter) Dependencies {
-	coordinator, _ := indexer.NewCoordinator(1)
-	return Dependencies{SearchRegistry: indexer.NewRegistry(adapters), Search: coordinator}
+func searchStreamErrorDriver(err error) *httpapiFakeDriver {
+	return &httpapiFakeDriver{
+		searchFn: func(_ context.Context, ms sitesvc.MergedSite, _ string, _ string, _ []string, _ int) (sitesvc.SiteResult, error) {
+			return sitesvc.SiteResult{
+				SiteID:  ms.Def.ID,
+				Site:    ms.EffectiveName(),
+				Status:  sitesvc.StatusNetworkError,
+				Message: err.Error(),
+			}, err
+		},
+	}
 }
 
 // TestStreamSearchBranches 覆盖流式搜索的三条出口与 SSE 事件序列。
@@ -75,10 +55,9 @@ func TestStreamSearchBranches(t *testing.T) {
 		t.Fatalf("不支持流式 = %d", plain.status)
 	}
 
-	// 没有搜索引擎：先发一帧 progress，再直接 done。
+	// 没有站点服务：先发一帧 progress，再直接 done。
 	recorder = httptest.NewRecorder()
-	Dependencies{SearchRegistry: indexer.NewRegistry([]indexer.Adapter{searchStreamAdapter{name: "站A"}})}.
-		streamSearch(recorder, httptest.NewRequest(http.MethodGet, "/search/title/stream", nil), "kw")
+	Dependencies{}.streamSearch(recorder, httptest.NewRequest(http.MethodGet, "/search/title/stream", nil), "kw")
 	body := recorder.Body.String()
 	if !strings.Contains(body, `"stage":"searching"`) || !strings.Contains(body, `"type":"done"`) {
 		t.Fatalf("无搜索引擎 = %s", body)
@@ -90,10 +69,15 @@ func TestStreamSearchBranches(t *testing.T) {
 	// 有资源：append 事件里带资源条目，done 里带总数。
 	published := time.Now().Add(-90 * time.Minute)
 	recorder = httptest.NewRecorder()
-	searchDeps(searchStreamAdapter{name: "站A", siteID: 7, resources: []indexer.Resource{
-		{Site: "站A", SiteID: 7, Title: "某剧.S01E01.1080p", DownloadID: "abc", PublishedAt: published},
-		{Site: "站A", SiteID: 7, Title: "另一部.2020", DownloadID: "def"},
-	}}).streamSearch(recorder, httptest.NewRequest(http.MethodGet, "/search/title/stream?page=1", nil), "某剧")
+	Dependencies{
+		SiteService: newTestHTTPAPISiteService(t, testSiteSpec{
+			ID: 7, Key: "site-a", Name: "站A",
+			Driver: staticSearchDriver(
+				sitesvc.Resource{Site: "站A", SiteID: 7, Title: "某剧.S01E01.1080p", DownloadID: "abc", PublishedAt: published},
+				sitesvc.Resource{Site: "站A", SiteID: 7, Title: "另一部.2020", DownloadID: "def"},
+			),
+		}),
+	}.streamSearch(recorder, httptest.NewRequest(http.MethodGet, "/search/title/stream?page=1", nil), "某剧")
 	body = recorder.Body.String()
 	if !strings.Contains(body, `"type":"append"`) || !strings.Contains(body, "某剧.S01E01.1080p") {
 		t.Fatalf("资源事件 = %s", body)
@@ -102,10 +86,14 @@ func TestStreamSearchBranches(t *testing.T) {
 		t.Fatalf("完成事件 = %s", body)
 	}
 
-	// 适配器失败不中断流：该站点发一帧 success=false 的 append，随后照常 done。
+	// 站点失败不中断流：该站点发一帧 success=false 的 append，随后照常 done。
 	recorder = httptest.NewRecorder()
-	searchDeps(searchStreamAdapter{name: "站B", err: errors.New("上游 502")}).
-		streamSearch(recorder, httptest.NewRequest(http.MethodGet, "/search/title/stream", nil), "kw")
+	Dependencies{
+		SiteService: newTestHTTPAPISiteService(t, testSiteSpec{
+			ID: 8, Key: "site-b", Name: "站B",
+			Driver: searchStreamErrorDriver(errors.New("上游 502")),
+		}),
+	}.streamSearch(recorder, httptest.NewRequest(http.MethodGet, "/search/title/stream", nil), "kw")
 	body = recorder.Body.String()
 	if !strings.Contains(body, `"success":false`) || !strings.Contains(body, "上游 502") ||
 		!strings.Contains(body, `"type":"done"`) {
@@ -131,58 +119,42 @@ func TestSearchJSONBranches(t *testing.T) {
 
 	// 全部站点失败时应返回 502 与具体失败原因，不能静默吞错。
 	recorder = httptest.NewRecorder()
-	searchDeps(searchStreamAdapter{name: "站B", err: errors.New("上游 502")}).
-		searchJSON(recorder, httptest.NewRequest(http.MethodGet, "/search", nil), "kw")
+	Dependencies{
+		SiteService: newTestHTTPAPISiteService(t, testSiteSpec{
+			ID: 8, Key: "site-b", Name: "站B",
+			Driver: searchStreamErrorDriver(errors.New("上游 502")),
+		}),
+	}.searchJSON(recorder, httptest.NewRequest(http.MethodGet, "/search", nil), "kw")
 	if recorder.Code != http.StatusBadGateway || !strings.Contains(recorder.Body.String(), "上游 502") {
 		t.Fatalf("站点失败 = %d %s", recorder.Code, recorder.Body.String())
 	}
 
 	// 没有结果：200 + 业务提示。
 	recorder = httptest.NewRecorder()
-	searchDeps(searchStreamAdapter{name: "站C"}).
-		searchJSON(recorder, httptest.NewRequest(http.MethodGet, "/search", nil), "kw")
+	Dependencies{
+		SiteService: newTestHTTPAPISiteService(t, testSiteSpec{
+			ID: 9, Key: "site-c", Name: "站C",
+			Driver: staticSearchDriver(),
+		}),
+	}.searchJSON(recorder, httptest.NewRequest(http.MethodGet, "/search", nil), "kw")
 	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "未搜索到任何资源") {
 		t.Fatalf("空结果 = %d %s", recorder.Code, recorder.Body.String())
 	}
 
 	// 正常结果：data 里是 V2 Context 投影。
 	recorder = httptest.NewRecorder()
-	searchDeps(searchStreamAdapter{name: "站D", siteID: 3, resources: []indexer.Resource{
-		{Site: "站D", SiteID: 3, Title: "某剧.S02E03.2160p", DownloadID: "xyz", Seeders: 12},
-	}}).searchJSON(recorder, httptest.NewRequest(http.MethodGet, "/search?page=2", nil), "某剧")
+	Dependencies{
+		SiteService: newTestHTTPAPISiteService(t, testSiteSpec{
+			ID: 3, Key: "site-d", Name: "站D",
+			Driver: staticSearchDriver(sitesvc.Resource{
+				Site: "站D", SiteID: 3, Title: "某剧.S02E03.2160p", DownloadID: "xyz", Seeders: 12,
+			}),
+		}),
+	}.searchJSON(recorder, httptest.NewRequest(http.MethodGet, "/search?page=2", nil), "某剧")
 	body := recorder.Body.String()
 	if recorder.Code != http.StatusOK || !strings.Contains(body, "某剧.S02E03.2160p") ||
 		!strings.Contains(body, "/api/v1/resource/download/3/xyz") {
 		t.Fatalf("正常结果 = %d %s", recorder.Code, body)
-	}
-}
-
-// TestSelectSearchAdaptersBySite 覆盖按站点 ID 筛选：没有站点 ID 的适配器被跳过，
-// 未知站点 ID 报错。
-func TestSelectSearchAdaptersBySite(t *testing.T) {
-	adapters := []indexer.Adapter{
-		searchPlainAdapter{name: "无站点ID"},
-		searchStreamAdapter{name: "站E", siteID: 5},
-	}
-	selected, err := selectSearchAdapters(adapters, "5")
-	if err != nil || len(selected) != 1 || selected[0].Name() != "站E" {
-		t.Fatalf("筛选 = %v, %v", selected, err)
-	}
-	if _, err := selectSearchAdapters(adapters, "5,5"); err != nil {
-		t.Fatalf("重复站点 ID = %v", err)
-	}
-	if selected, err := selectSearchAdapters(adapters, " "); err != nil || len(selected) != len(adapters) {
-		t.Fatalf("空筛选 = %d, %v", len(selected), err)
-	}
-	// 未知站点 ID 不报错，只是选不到适配器。
-	if selected, err := selectSearchAdapters(adapters, "5,9"); err != nil || len(selected) != 1 {
-		t.Fatalf("部分未知站点 = %d, %v", len(selected), err)
-	}
-	if selected, err := selectSearchAdapters(adapters, "9"); err != nil || len(selected) != 0 {
-		t.Fatalf("未知站点 = %d, %v", len(selected), err)
-	}
-	if _, err := selectSearchAdapters(adapters, "abc"); err == nil {
-		t.Fatal("非数字站点 ID 应报错")
 	}
 }
 
@@ -229,13 +201,13 @@ func TestSearchProjectionHelpers(t *testing.T) {
 		t.Fatalf("天间隔 = %q", value)
 	}
 
-	if value := localResourceEnclosure(indexer.Resource{SiteID: 0, DownloadID: "abc"}); value != "" {
+	if value := localResourceEnclosure(sitesvc.Resource{SiteID: 0, DownloadID: "abc"}); value != "" {
 		t.Fatalf("无站点 ID = %q", value)
 	}
-	if value := localResourceEnclosure(indexer.Resource{SiteID: 7}); value != "" {
+	if value := localResourceEnclosure(sitesvc.Resource{SiteID: 7}); value != "" {
 		t.Fatalf("无下载 ID = %q", value)
 	}
-	if value := localResourceEnclosure(indexer.Resource{SiteID: 7, DownloadID: "a/b"}); value != "/api/v1/resource/download/7/a%2Fb" {
+	if value := localResourceEnclosure(sitesvc.Resource{SiteID: 7, DownloadID: "a/b"}); value != "/api/v1/resource/download/7/a%2Fb" {
 		t.Fatalf("落地地址 = %q", value)
 	}
 

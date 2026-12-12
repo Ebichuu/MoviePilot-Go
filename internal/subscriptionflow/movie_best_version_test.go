@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
 
@@ -19,13 +19,13 @@ func TestPreciseHandlerMovieUpgradeGate(t *testing.T) {
 	baseStore.list = func(context.Context, time.Time, time.Time, int64, int) ([]database.Subscription, error) {
 		return []database.Subscription{fixture.target}, nil
 	}
-	fixture.handler.searcher = &subscriptionFlowSearcher{search: func(_ context.Context, _ []indexer.Adapter, _ indexer.Query, onEvent func(indexer.Event)) ([]indexer.Resource, error) {
+	fixture.handler.searcher = &subscriptionFlowSearcher{search: func(_ context.Context, _ []SiteAdapter, _ SearchQuery, onEvent func(SearchEvent)) ([]sitesvc.Resource, error) {
 		first, second := fixture.candidates[0].Resource, fixture.candidates[1].Resource
 		first.PriOrder, first.Seeders = 90, 100
 		second.PriOrder, second.Seeders = 100, 1
 		second.Title = "Example.Movie.2026.1080p.WEB-DL"
-		resources := []indexer.Resource{first, second}
-		onEvent(indexer.Event{Site: "fixture", Resources: resources})
+		resources := []sitesvc.Resource{first, second}
+		onEvent(SearchEvent{Site: "fixture", Resources: resources})
 		return resources, nil
 	}}
 	if err := fixture.handler.HandleSubscriptionSearch(t.Context(), time.Now().UTC()); err != nil {
@@ -45,7 +45,7 @@ func TestPreciseHandlerCompletesAcceptedBestMovieBeforeSearching(t *testing.T) {
 	baseStore.list = func(context.Context, time.Time, time.Time, int64, int) ([]database.Subscription, error) {
 		return []database.Subscription{fixture.target}, nil
 	}
-	fixture.handler.searcher = &subscriptionFlowSearcher{search: func(context.Context, []indexer.Adapter, indexer.Query, func(indexer.Event)) ([]indexer.Resource, error) {
+	fixture.handler.searcher = &subscriptionFlowSearcher{search: func(context.Context, []SiteAdapter, SearchQuery, func(SearchEvent)) ([]sitesvc.Resource, error) {
 		t.Fatal("already accepted 100 should complete before search")
 		return nil, nil
 	}}
@@ -81,11 +81,11 @@ func TestRSSHandlerMovieUpgradeGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resources := []indexer.Resource{
+	resources := []sitesvc.Resource{
 		{SiteID: 7, Site: "rss", Title: "Example.Movie.2026.1080p.WEB-DL", TorrentID: "101", DownloadID: "101", PriOrder: 90, Seeders: 100},
 		{SiteID: 7, Site: "rss", Title: "Example.Movie.2026.1080p.WEB-DL", TorrentID: "102", DownloadID: "102", PriOrder: 100, Seeders: 1},
 	}
-	matched, err := handler.matchRSSTarget(t.Context(), rssSources(adapters), map[int][]indexer.Resource{7: resources}, target)
+	matched, err := handler.matchRSSTarget(t.Context(), rssSources(adapters), map[int][]sitesvc.Resource{7: resources}, target)
 	if err != nil || !matched || !reflect.DeepEqual(adapter.calls, []string{"102"}) || submission.plan.MoviePriority == nil || *submission.plan.MoviePriority != 100 {
 		t.Fatalf("RSS gate matched=%v err=%v calls=%v plan=%+v", matched, err, adapter.calls, submission.plan)
 	}
@@ -136,7 +136,7 @@ func TestMovieExecutorGuardsQualityAndFreezesSnapshot(t *testing.T) {
 			fixture.candidates[1].Resource.PriOrder = 100
 			// Resource priority must be used, even if a generic quality score disagrees.
 			fixture.candidates[0].QualityScore = 1000
-			got, err := fixture.handler.executeV2MovieCandidates(t.Context(), fixture.target, fixture.candidates, []indexer.Adapter{fixture.adapter}, rss)
+			got, err := fixture.handler.executeV2MovieCandidates(t.Context(), fixture.target, fixture.candidates, []SiteAdapter{fixture.adapter}, rss)
 			if err != nil || !got.Accepted || !reflect.DeepEqual(fixture.adapter.calls, []string{"102"}) {
 				t.Fatalf("gate result=%+v err=%v calls=%v", got, err, fixture.adapter.calls)
 			}
@@ -150,7 +150,7 @@ func TestMovieExecutorGuardsQualityAndFreezesSnapshot(t *testing.T) {
 
 func TestMovieGateLeavesTVAndNormalMoviesUnchanged(t *testing.T) {
 	t.Parallel()
-	candidates := []subscription.Candidate{{Resource: indexer.Resource{PriOrder: 80}}, {Resource: indexer.Resource{PriOrder: 90}}}
+	candidates := []subscription.Candidate{{Resource: sitesvc.Resource{PriOrder: 80}}, {Resource: sitesvc.Resource{PriOrder: 90}}}
 	for _, target := range []persistedSubscription{
 		{MediaType: "电视剧", Config: map[string]any{"best_version": true, "current_priority": 100}},
 		{MediaType: "电影", Config: map[string]any{"best_version": false, "current_priority": 100}},

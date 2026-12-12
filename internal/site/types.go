@@ -2,9 +2,13 @@ package site
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 )
+
+// ErrNotSupported 表示站点不支持该操作（如自动登录换取 Cookie）。
+var ErrNotSupported = errors.New("该站点不支持此操作")
 
 // Status 表示一次站点操作或请求的结果状态。
 type Status string
@@ -582,3 +586,16 @@ func FetchMessagesEnabled(ctx context.Context) bool {
 	v, ok := ctx.Value(fetchMessagesContextKey{}).(bool)
 	return !ok || v
 }
+
+// DownloadResolver 为下载流程和订阅执行提供二阶段种子解析能力，底层统一经 Service.Download 走唯一出口。
+type DownloadResolver interface {
+	ResolveDownload(ctx context.Context, resourceID string) (TorrentFile, error)
+}
+
+// VersionedDownloadResolver 为持久化下载计划提供按架构命名的 resolver_kind 与版本号（从 1 开始）。
+type VersionedDownloadResolver interface {
+	DownloadResolver
+	ResolverKind() string
+	ResolverVersion() int16
+}
+

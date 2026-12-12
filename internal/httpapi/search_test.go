@@ -12,52 +12,51 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 )
-
-type searchTestAdapter struct {
-	id        int
-	name      string
-	resources []indexer.Resource
-}
-
-type downloadTestAdapter struct {
-	searchTestAdapter
-	download indexer.ResolvedDownload
-	err      error
-}
 
 const validTorrentMetainfo = "d4:infod6:lengthi7e4:name7:fixture12:piece lengthi16384e6:pieces20:01234567890123456789ee"
 
-func (a downloadTestAdapter) ResolveDownload(context.Context, string) (indexer.ResolvedDownload, error) {
-	return a.download, a.err
-}
-
-func (a searchTestAdapter) SiteID() int  { return a.id }
-func (a searchTestAdapter) Name() string { return a.name }
-
-func (a searchTestAdapter) Search(context.Context, indexer.Query) ([]indexer.Resource, error) {
-	return a.resources, nil
-}
-
-func TestSearchTitleStreamUsesCoordinatorAndV2Events(t *testing.T) {
-	coordinator, err := indexer.NewCoordinator(2)
-	if err != nil {
-		t.Fatal(err)
+func staticSearchDriver(resources ...sitesvc.Resource) *httpapiFakeDriver {
+	return &httpapiFakeDriver{
+		searchFn: func(_ context.Context, ms sitesvc.MergedSite, _ string, _ string, _ []string, _ int) (sitesvc.SiteResult, error) {
+			out := make([]sitesvc.Resource, len(resources))
+			copy(out, resources)
+			for i := range out {
+				if out[i].SiteID == 0 {
+					out[i].SiteID = ms.Def.ID
+				}
+				if out[i].Site == "" {
+					out[i].Site = ms.EffectiveName()
+				}
+			}
+			status := sitesvc.StatusOK
+			if len(out) == 0 {
+				status = sitesvc.StatusEmpty
+			}
+			return sitesvc.SiteResult{SiteID: ms.Def.ID, Site: ms.EffectiveName(), Status: status, Resources: out}, nil
+		},
 	}
-	deps := Dependencies{
-		Search: coordinator,
-		SearchAdapters: []indexer.Adapter{
-			searchTestAdapter{id: 1, name: "alpha", resources: []indexer.Resource{{
+}
+
+func TestSearchTitleStreamUsesSiteServiceAndV2Events(t *testing.T) {
+	siteSvc := newTestHTTPAPISiteService(t,
+		testSiteSpec{
+			ID: 1, Key: "alpha", Name: "alpha",
+			Driver: staticSearchDriver(sitesvc.Resource{
 				Title: "Show S01E01 1080p WEB-DL", DetailURL: "https://example.test/1",
 				Description: "fixture-description", DownloadURL: "https://example.test/1.torrent", SizeBytes: 1024, Seeders: 7,
 				Peers: 3, Grabs: 5, IMDBID: "tt1234567", Labels: []string{"免费"}, Category: "电视剧",
 				PublishedAt:          time.Date(2026, 8, 10, 12, 0, 0, 0, time.UTC),
 				DownloadVolumeFactor: testFloat64(0), UploadVolumeFactor: testFloat64(2),
-			}}},
-			searchTestAdapter{id: 2, name: "beta", resources: []indexer.Resource{{Title: "Show S01E02"}}},
+			}),
 		},
-	}
+		testSiteSpec{
+			ID: 2, Key: "beta", Name: "beta",
+			Driver: staticSearchDriver(sitesvc.Resource{Title: "Show S01E02"}),
+		},
+	)
+	deps := Dependencies{SiteService: siteSvc}
 	request := httptest.NewRequest(http.MethodGet, "/search/title/stream?keyword=Show", nil)
 	response := httptest.NewRecorder()
 
@@ -110,14 +109,11 @@ func testFloat64(value float64) *float64 {
 }
 
 func TestSearchTitleStreamFiltersSiteIDs(t *testing.T) {
-	coordinator, _ := indexer.NewCoordinator(2)
-	deps := Dependencies{
-		Search: coordinator,
-		SearchAdapters: []indexer.Adapter{
-			searchTestAdapter{id: 1, name: "alpha", resources: []indexer.Resource{{Title: "alpha"}}},
-			searchTestAdapter{id: 2, name: "beta", resources: []indexer.Resource{{Title: "beta"}}},
-		},
-	}
+	siteSvc := newTestHTTPAPISiteService(t,
+		testSiteSpec{ID: 1, Key: "alpha", Name: "alpha", Driver: staticSearchDriver(sitesvc.Resource{Title: "alpha"})},
+		testSiteSpec{ID: 2, Key: "beta", Name: "beta", Driver: staticSearchDriver(sitesvc.Resource{Title: "beta"})},
+	)
+	deps := Dependencies{SiteService: siteSvc}
 	request := httptest.NewRequest(http.MethodGet, "/search/title/stream?keyword=test&sites=2", nil)
 	response := httptest.NewRecorder()
 
@@ -131,7 +127,7 @@ func TestSearchTitleStreamFiltersSiteIDs(t *testing.T) {
 
 func TestSearchContextsUsesOnlyLocalResourceEnclosure(t *testing.T) {
 	t.Parallel()
-	items := searchContexts([]indexer.Resource{
+	items := searchContexts([]sitesvc.Resource{
 		{SiteID: 7, DownloadID: "123/opaque", DownloadURL: "https://evil.invalid/secret.torrent"},
 		{SiteID: 7, DownloadURL: "https://evil.invalid/other.torrent"},
 	}, time.UTC)
@@ -155,12 +151,21 @@ func TestSearchTitleRejectsInvalidSites(t *testing.T) {
 }
 
 func TestResolveResourceDownloadStreamsBoundedTorrent(t *testing.T) {
+	siteSvc := newTestHTTPAPISiteService(t, testSiteSpec{
+		ID: 7, Key: "fixture", Name: "fixture",
+		Driver: &httpapiFakeDriver{
+			downloadFn: func(context.Context, sitesvc.MergedSite, sitesvc.DownloadRef) (sitesvc.TorrentFile, error) {
+				return sitesvc.TorrentFile{
+					Body:        []byte(validTorrentMetainfo),
+					ContentType: "application/x-bittorrent",
+					Filename:    "42.torrent",
+				}, nil
+			},
+		},
+	})
 	deps := Dependencies{
-		Config: config.Config{RequestTimeout: time.Second, MaxResponseBody: 1 << 20},
-		SearchAdapters: []indexer.Adapter{downloadTestAdapter{
-			searchTestAdapter: searchTestAdapter{id: 7, name: "fixture"},
-			download:          indexer.ResolvedDownload{Body: []byte(validTorrentMetainfo), ContentType: "application/x-bittorrent", Filename: "42.torrent"},
-		}},
+		Config:      config.Config{RequestTimeout: time.Second, MaxResponseBody: 1 << 20},
+		SiteService: siteSvc,
 	}
 	request := httptest.NewRequest(http.MethodGet, "/resource/download/7/42", nil)
 	routeContext := chi.NewRouteContext()
@@ -180,12 +185,20 @@ func TestResolveResourceDownloadStreamsBoundedTorrent(t *testing.T) {
 }
 
 func TestResolveResourceDownloadRejectsInvalidMetainfo(t *testing.T) {
+	siteSvc := newTestHTTPAPISiteService(t, testSiteSpec{
+		ID: 7, Key: "fixture", Name: "fixture",
+		Driver: &httpapiFakeDriver{
+			downloadFn: func(context.Context, sitesvc.MergedSite, sitesvc.DownloadRef) (sitesvc.TorrentFile, error) {
+				return sitesvc.TorrentFile{
+					Body:     []byte("<html>login required</html>"),
+					Filename: "42.torrent",
+				}, nil
+			},
+		},
+	})
 	deps := Dependencies{
-		Config: config.Config{RequestTimeout: time.Second, MaxResponseBody: 1 << 20},
-		SearchAdapters: []indexer.Adapter{downloadTestAdapter{
-			searchTestAdapter: searchTestAdapter{id: 7, name: "fixture"},
-			download:          indexer.ResolvedDownload{Body: []byte("<html>login required</html>"), Filename: "42.torrent"},
-		}},
+		Config:      config.Config{RequestTimeout: time.Second, MaxResponseBody: 1 << 20},
+		SiteService: siteSvc,
 	}
 	request := httptest.NewRequest(http.MethodGet, "/resource/download/7/42", nil)
 	routeContext := chi.NewRouteContext()
@@ -225,7 +238,7 @@ func decodeSSEEvents(t *testing.T, body string) []map[string]any {
 }
 
 func TestSearchContextsProjectV2MetaInfoAndDefaultVolumeFactors(t *testing.T) {
-	resources := []indexer.Resource{{
+	resources := []sitesvc.Resource{{
 		SiteID:      3,
 		Site:        "FixturePT",
 		Title:       "Dune.Part.Two.2024.2160p.WEB-DL.H265-Group",
@@ -251,7 +264,7 @@ func TestSearchContextsProjectV2MetaInfoAndDefaultVolumeFactors(t *testing.T) {
 	if !ok {
 		t.Fatalf("torrent_info is not map: %#v", contexts[0]["torrent_info"])
 	}
-	if torrentInfo["downloadvolumefactor"] != 1.0 || torrentInfo["uploadvolumefactor"] != 1.0 {
-		t.Fatalf("default volume factors should be 1.0 (not nil): %#v", torrentInfo)
+	if torrentInfo["downloadvolumefactor"] != float64(1) || torrentInfo["uploadvolumefactor"] != float64(1) {
+		t.Fatalf("default volume factors mismatch: %#v", torrentInfo)
 	}
 }

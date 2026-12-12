@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 )
 
@@ -196,7 +196,7 @@ func TestSortV2CandidatesIgnoresNonV2RuleTokensExactly(t *testing.T) {
 
 func v2SortCandidate(
 	key string,
-	site string,
+	siteName string,
 	title string,
 	priority int,
 	seeders int,
@@ -204,8 +204,8 @@ func v2SortCandidate(
 ) Candidate {
 	return Candidate{
 		Key: key,
-		Resource: indexer.Resource{
-			Site: site, Title: title, PriOrder: priority, Seeders: seeders, SiteOrder: siteOrder,
+		Resource: site.Resource{
+			Site: siteName, Title: title, PriOrder: priority, Seeders: seeders, SiteOrder: siteOrder,
 		},
 		Parsed: media.Parse(title, media.Options{}),
 	}

@@ -18,7 +18,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
@@ -39,7 +39,7 @@ func TestExecuteV2TVCandidatesSubmitsComplementaryTitleCandidatesSerially(t *tes
 	}
 
 	got, err := fixture.handler.executeV2TVCandidates(
-		t.Context(), fixture.target, fixture.query, candidates, []indexer.Adapter{fixture.adapter}, false,
+		t.Context(), fixture.target, fixture.query, candidates, []SiteAdapter{fixture.adapter}, false,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +66,7 @@ func TestExecuteV2TVCandidatesFreezesV2TitleCoverage(t *testing.T) {
 	candidate.Resource.PriOrder = 70
 	fixture.adapter.body = v2TVTestMetainfo(t, "Show.S01E01.mkv")
 	got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
-		[]subscription.Candidate{candidate}, []indexer.Adapter{fixture.adapter}, false)
+		[]subscription.Candidate{candidate}, []SiteAdapter{fixture.adapter}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestExecuteV2TVCandidatesDoesNotGateTitleOnFileEpisodeNames(t *testing.T) {
 	fixture.adapter.body = v2TVTestMetainfo(t, "Show.S01E02.mkv")
 	got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
 		[]subscription.Candidate{v2TVExecutionCandidate("false-title", 1, 1)},
-		[]indexer.Adapter{fixture.adapter}, false)
+		[]SiteAdapter{fixture.adapter}, false)
 	if err != nil || len(fixture.submission.calls) != 1 || fixture.execution.calls != 1 ||
 		len(got.RemainingEpisodes) != 0 || fixture.submission.calls[0].plan.TVFullCoverage {
 		t.Fatalf("false title staging = %#v / %v / stages:%#v", got, err, fixture.submission.calls)
@@ -120,7 +120,7 @@ func TestExecuteV2TVCandidatesRefreshesVersionAfterAcceptedProgress(t *testing.T
 			v2TVExecutionCandidate("first", 1, 1, 2),
 			v2TVExecutionCandidate("second", 1, 3, 4),
 		},
-		[]indexer.Adapter{fixture.adapter}, false,
+		[]SiteAdapter{fixture.adapter}, false,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -181,7 +181,7 @@ func TestExecuteV2TVCandidatesPartialDownloadUsesRefreshedVersionOnFinishTarget(
 	got, err := fixture.handler.executeV2TVCandidates(
 		t.Context(), fixture.target, fixture.query,
 		[]subscription.Candidate{v2TVExecutionCandidate("first", 1, 1, 2)},
-		[]indexer.Adapter{fixture.adapter}, true,
+		[]SiteAdapter{fixture.adapter}, true,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -229,7 +229,7 @@ func TestExecuteV2TVCandidatesStopsWhenSameEpisodeTargetConfigurationChanges(t *
 					v2TVExecutionCandidate("first", 1, 1, 2),
 					v2TVExecutionCandidate("second", 1, 3, 4),
 				},
-				[]indexer.Adapter{fixture.adapter}, false,
+				[]SiteAdapter{fixture.adapter}, false,
 			)
 			if err != nil {
 				t.Fatal(err)
@@ -265,7 +265,7 @@ func TestExecuteV2TVCandidatesRunsThreeStagesInOrder(t *testing.T) {
 			v2TVExecutionCandidate("title", 2, 1),
 			v2TVExecutionCandidate("unpack", 3, 1, 2),
 		},
-		[]indexer.Adapter{fixture.adapter}, false,
+		[]SiteAdapter{fixture.adapter}, false,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -335,7 +335,7 @@ func TestExecuteV2TVCandidatesContinuesOnlyAfterDefinitiveFailure(t *testing.T) 
 					v2TVExecutionCandidate("first", 1, 1),
 					v2TVExecutionCandidate("fallback", 1, 1),
 				},
-				[]indexer.Adapter{fixture.adapter}, false,
+				[]SiteAdapter{fixture.adapter}, false,
 			)
 			if err != nil {
 				t.Fatal(err)
@@ -386,7 +386,7 @@ func TestExecuteV2TVCandidatesStopsAfterRecoveredFailureTargetChange(t *testing.
 					v2TVExecutionCandidate("first", 1, 1),
 					v2TVExecutionCandidate("fallback", 1, 1),
 				},
-				[]indexer.Adapter{fixture.adapter}, false,
+				[]SiteAdapter{fixture.adapter}, false,
 			)
 			if err != nil {
 				t.Fatal(err)
@@ -410,7 +410,7 @@ func TestExecuteV2TVCandidatesPropagatesRecoveredFailureRefreshError(t *testing.
 	_, err := fixture.handler.executeV2TVCandidates(
 		t.Context(), fixture.target, fixture.query,
 		[]subscription.Candidate{v2TVExecutionCandidate("first", 1, 1)},
-		[]indexer.Adapter{fixture.adapter}, false,
+		[]SiteAdapter{fixture.adapter}, false,
 	)
 	if !errors.Is(err, ErrSubscriptionSearchStorage) {
 		t.Fatalf("refresh error = %v, want %v", err, ErrSubscriptionSearchStorage)
@@ -430,7 +430,7 @@ func TestExecuteV2TVCandidatesAcceptsOnlyAfterStoredCoverageChanges(t *testing.T
 	got, err := fixture.handler.executeV2TVCandidates(
 		t.Context(), fixture.target, fixture.query,
 		[]subscription.Candidate{v2TVExecutionCandidate("accepted-without-coverage", 1, 1)},
-		[]indexer.Adapter{fixture.adapter}, false,
+		[]SiteAdapter{fixture.adapter}, false,
 	)
 	if !errors.Is(err, ErrSubscriptionSubmission) {
 		t.Fatalf("execute error = %v, want %v", err, ErrSubscriptionSubmission)
@@ -476,7 +476,7 @@ func TestExecuteV2TVCandidatesUsesRSSStageForFirstReadyCandidate(t *testing.T) {
 					v2TVExecutionCandidate("first", 1, 1),
 					v2TVExecutionCandidate("fallback", 1, 1),
 				},
-				[]indexer.Adapter{fixture.adapter}, true,
+				[]SiteAdapter{fixture.adapter}, true,
 			)
 			if err != nil {
 				t.Fatal(err)
@@ -522,7 +522,7 @@ func TestExecuteV2TVCandidatesRestoresRAndPreservesP(t *testing.T) {
 			got, err := fixture.handler.executeV2TVCandidates(
 				t.Context(), fixture.target, fixture.query,
 				[]subscription.Candidate{v2TVExecutionCandidate("partial", 1, 1)},
-				[]indexer.Adapter{fixture.adapter}, true,
+				[]SiteAdapter{fixture.adapter}, true,
 			)
 			if err != nil {
 				t.Fatal(err)
@@ -554,7 +554,7 @@ func TestExecuteV2TVCandidatesReusesFullSeasonMetainfo(t *testing.T) {
 
 	got, err := fixture.handler.executeV2TVCandidates(
 		t.Context(), fixture.target, fixture.query, []subscription.Candidate{candidate},
-		[]indexer.Adapter{fixture.adapter}, false,
+		[]SiteAdapter{fixture.adapter}, false,
 	)
 	if err != nil || len(got.RemainingEpisodes) != 0 {
 		t.Fatalf("selection = %#v, %v", got, err)
@@ -578,7 +578,7 @@ func TestExecuteV2TVCandidatesOrdinaryFullSeasonKeepsCountOnlyProgress(t *testin
 	fixture := newV2TVExecutionFixture(t, subscription.PendingSearch, v2TVTestEpisodes(1, 1, 2))
 	fixture.adapter.body = v2TVTestMetainfo(t, "Show.S01E02.mkv", "Show.S01E03.mkv")
 	got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
-		[]subscription.Candidate{v2TVExecutionCandidate("shifted-full", 1)}, []indexer.Adapter{fixture.adapter}, false)
+		[]subscription.Candidate{v2TVExecutionCandidate("shifted-full", 1)}, []SiteAdapter{fixture.adapter}, false)
 	if err != nil || len(got.RemainingEpisodes) != 0 || len(fixture.submission.calls) != 1 {
 		t.Fatalf("V2 ordinary count progress = %#v / %v / %#v", got, err, fixture.submission.calls)
 	}
@@ -599,7 +599,7 @@ func TestExecuteV2TVCandidatesProjectsFileEpisodesIntoTitleSeason(t *testing.T) 
 			fixture.target.Season = &season
 			fixture.adapter.body = v2TVTestMetainfo(t, fileName)
 			got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
-				[]subscription.Candidate{v2TVExecutionCandidate("season-two", 2)}, []indexer.Adapter{fixture.adapter}, false)
+				[]subscription.Candidate{v2TVExecutionCandidate("season-two", 2)}, []SiteAdapter{fixture.adapter}, false)
 			if err != nil || len(fixture.submission.calls) != 1 || len(got.RemainingEpisodes) != 0 ||
 				!reflect.DeepEqual(fixture.submission.calls[0].plan.TVCoverage, v2TVTestEpisodes(2, 1)) {
 				t.Fatalf("title season projection = %#v / %v / %#v", got, err, fixture.submission.calls)
@@ -614,7 +614,7 @@ func TestExecuteV2TVCandidatesUnpackUsesActualSelectedFiles(t *testing.T) {
 	fixture.target.Config["total_episode"] = 3
 	fixture.adapter.body = v2TVTestMetainfo(t, "Show.S01E01.mkv", "Show.S01E02.mkv", "Show.S01E03.mkv")
 	got, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
-		[]subscription.Candidate{v2TVExecutionCandidate("unpack", 1)}, []indexer.Adapter{fixture.adapter}, false)
+		[]subscription.Candidate{v2TVExecutionCandidate("unpack", 1)}, []SiteAdapter{fixture.adapter}, false)
 	if err != nil || len(got.RemainingEpisodes) != 0 || len(fixture.submission.calls) != 1 ||
 		!fixture.submission.calls[0].plan.Paused || fixture.submission.calls[0].plan.TVFullCoverage ||
 		!reflect.DeepEqual(fixture.submission.calls[0].plan.TVCoverage, v2TVTestEpisodes(1, 2)) {
@@ -634,7 +634,7 @@ func TestExecuteV2TVCandidatesReusesProjectionMetainfoAndUpdatedTitle(t *testing
 
 	got, err := fixture.handler.executeV2TVCandidates(
 		t.Context(), fixture.target, fixture.query, []subscription.Candidate{candidate},
-		[]indexer.Adapter{fixture.adapter}, false,
+		[]SiteAdapter{fixture.adapter}, false,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -691,7 +691,7 @@ func TestExecuteV2TVCandidatesAppliesV2FailureCooldownFailOpen(t *testing.T) {
 
 			got, err := fixture.handler.executeV2TVCandidates(
 				t.Context(), fixture.target, fixture.query,
-				[]subscription.Candidate{first, fallback}, []indexer.Adapter{fixture.adapter}, false,
+				[]subscription.Candidate{first, fallback}, []SiteAdapter{fixture.adapter}, false,
 			)
 			if err != nil {
 				t.Fatal(err)
@@ -719,7 +719,7 @@ func TestExecuteV2TVCandidatesRecordsResourceFailuresAndSkipsSameFingerprint(t *
 	got, err := fixture.handler.executeV2TVCandidates(
 		t.Context(), fixture.target, fixture.query,
 		[]subscription.Candidate{first, duplicate, v2TVExecutionCandidate("fallback", 1, 1)},
-		[]indexer.Adapter{fixture.adapter}, false,
+		[]SiteAdapter{fixture.adapter}, false,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -749,7 +749,7 @@ func TestExecuteV2TVCandidatesRecordsInvalidMetainfoAsResourceFailure(t *testing
 	got, err := fixture.handler.executeV2TVCandidates(
 		t.Context(), fixture.target, fixture.query,
 		[]subscription.Candidate{invalid, v2TVExecutionCandidate("fallback", 1, 1)},
-		[]indexer.Adapter{fixture.adapter}, false,
+		[]SiteAdapter{fixture.adapter}, false,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -771,7 +771,7 @@ func TestExecuteV2TVCandidatesDoesNotCoolInvalidMetainfoDuringProjection(t *test
 
 	got, err := fixture.handler.executeV2TVCandidates(
 		t.Context(), fixture.target, fixture.query,
-		[]subscription.Candidate{fullSeason}, []indexer.Adapter{fixture.adapter}, false,
+		[]subscription.Candidate{fullSeason}, []SiteAdapter{fixture.adapter}, false,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -794,7 +794,7 @@ func TestExecuteV2TVCandidatesDoesNotCoolResolverContextError(t *testing.T) {
 
 	_, err := fixture.handler.executeV2TVCandidates(
 		t.Context(), fixture.target, fixture.query,
-		[]subscription.Candidate{candidate}, []indexer.Adapter{fixture.adapter}, false,
+		[]subscription.Candidate{candidate}, []SiteAdapter{fixture.adapter}, false,
 	)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("resolver context error = %v, want deadline exceeded", err)
@@ -819,7 +819,7 @@ func TestExecuteV2TVCandidatesFullSeasonFailureUsesProjectedEpisodesInFingerprin
 
 	_, err := fixture.handler.executeV2TVCandidates(
 		t.Context(), fixture.target, fixture.query,
-		[]subscription.Candidate{candidate}, []indexer.Adapter{fixture.adapter}, false,
+		[]subscription.Candidate{candidate}, []SiteAdapter{fixture.adapter}, false,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -883,7 +883,7 @@ func TestExecuteV2TVCandidatesCoolsOnlyDefinitiveDownloaderFailure(t *testing.T)
 					v2TVExecutionCandidate("first", 1, 1),
 					v2TVExecutionCandidate("fallback", 1, 1),
 				},
-				[]indexer.Adapter{fixture.adapter}, false,
+				[]SiteAdapter{fixture.adapter}, false,
 			)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("execute error = %v, want error %t", err, tt.wantErr)
@@ -1211,19 +1211,19 @@ type v2TVTestAdapter struct {
 
 func (*v2TVTestAdapter) Name() string  { return "fixture" }
 func (a *v2TVTestAdapter) SiteID() int { return a.id }
-func (*v2TVTestAdapter) Search(context.Context, indexer.Query) ([]indexer.Resource, error) {
+func (*v2TVTestAdapter) Search(context.Context, SearchQuery) ([]sitesvc.Resource, error) {
 	return nil, nil
 }
-func (a *v2TVTestAdapter) ResolveDownload(_ context.Context, downloadID string) (indexer.ResolvedDownload, error) {
+func (a *v2TVTestAdapter) ResolveDownload(_ context.Context, downloadID string) (sitesvc.TorrentFile, error) {
 	a.resolveCalls++
 	if err := a.resolveErrors[downloadID]; err != nil {
-		return indexer.ResolvedDownload{}, err
+		return sitesvc.TorrentFile{}, err
 	}
 	body := a.body
 	if configured, exists := a.bodies[downloadID]; exists {
 		body = configured
 	}
-	return indexer.ResolvedDownload{Body: append([]byte(nil), body...)}, nil
+	return sitesvc.TorrentFile{Body: append([]byte(nil), body...)}, nil
 }
 
 func v2TVTestFailureFingerprint(
@@ -1255,7 +1255,7 @@ func v2TVExecutionCandidate(key string, season int, episodes ...int) subscriptio
 	}
 	return subscription.Candidate{
 		Key: key,
-		Resource: indexer.Resource{
+		Resource: sitesvc.Resource{
 			SiteID: 7, Site: "Fixture", Title: "Show.S01",
 			TorrentID: "torrent-" + key, DownloadID: "resource-" + key,
 		},
@@ -1358,4 +1358,4 @@ func v2TVTestMetainfo(t *testing.T, names ...string) []byte {
 	return buffer.Bytes()
 }
 
-var _ indexer.VersionedDownloadResolver = (*v2TVTestAdapter)(nil)
+var _ sitesvc.VersionedDownloadResolver = (*v2TVTestAdapter)(nil)

@@ -15,7 +15,8 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/auth"
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
+	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
 )
 
 type siteUserDataFake struct {
@@ -46,44 +47,13 @@ func (s *siteUserDataFake) SaveSiteUserData(
 	return s.saveErr
 }
 
-// siteUserDataAdapterFake 同时是搜索适配器与站点用户数据抓取器。
-type siteUserDataAdapterFake struct {
-	siteID int
-	data   indexer.SiteUserData
-	err    error
-	fetch  bool
-}
-
-func (a siteUserDataAdapterFake) Name() string { return "站U" }
-
-func (a siteUserDataAdapterFake) SiteID() int { return a.siteID }
-
-func (a siteUserDataAdapterFake) Search(context.Context, indexer.Query) ([]indexer.Resource, error) {
-	return nil, nil
-}
-
-func (a siteUserDataAdapterFake) FetchSiteUserData(context.Context) (indexer.SiteUserData, error) {
-	return a.data, a.err
-}
-
-// siteUserDataPlainAdapter 不实现 SiteUserDataFetcher。
-type siteUserDataPlainAdapter struct{ siteID int }
-
-func (a siteUserDataPlainAdapter) Name() string { return "站P" }
-
-func (a siteUserDataPlainAdapter) SiteID() int { return a.siteID }
-
-func (a siteUserDataPlainAdapter) Search(context.Context, indexer.Query) ([]indexer.Resource, error) {
-	return nil, nil
-}
-
 type siteUserDataEffectsFake struct {
 	err   error
 	calls int
 }
 
 func (f *siteUserDataEffectsFake) AfterSiteUserDataRefresh(
-	context.Context, int, string, string, indexer.SiteUserData,
+	context.Context, int, string, string, sitesvc.UserDataResult,
 ) error {
 	f.calls++
 	return f.err
@@ -210,9 +180,15 @@ func TestRefreshSiteUserDataBranches(t *testing.T) {
 			1: {ID: 1, Name: "站A", Domain: "a.example.com", URL: "https://a.example.com"},
 		}}}
 	}
-	coordinator, err := indexer.NewCoordinator(1)
-	if err != nil {
-		t.Fatalf("构造协调器: %v", err)
+	newUDService := func(data sitesvc.UserDataResult, udErr error) *siteservice.DefaultService {
+		return newTestHTTPAPISiteService(t, testSiteSpec{
+			ID: 1, Key: "site-a", Name: "站A", URL: "https://a.example.com",
+			Driver: &httpapiFakeDriver{
+				userDataFn: func(context.Context, sitesvc.MergedSite) (sitesvc.UserDataResult, error) {
+					return data, udErr
+				},
+			},
+		})
 	}
 
 	cases := []struct {
@@ -230,54 +206,23 @@ func TestRefreshSiteUserDataBranches(t *testing.T) {
 		{name: "站点查询失败", deps: Dependencies{Sites: &siteUserDataFake{
 			siteStoreBranchFake: siteStoreBranchFake{siteErr: errors.New("boom")},
 		}}, siteID: "2", code: http.StatusInternalServerError},
-		{name: "运行时站点构建失败", deps: Dependencies{Sites: &siteUserDataFake{
-			siteStoreBranchFake: siteStoreBranchFake{
-				sites:      sites().sites,
-				runtimeErr: errors.New("boom"),
-			},
-		}, BuildSiteAdapter: func(database.Site) (indexer.Adapter, error) {
-			return siteUserDataAdapterFake{siteID: 1}, nil
-		}}, siteID: "1", code: http.StatusOK, message: "站点不支持索引或未通过用户认证！"},
-		{name: "站点没有适配器", deps: Dependencies{Sites: sites()}, siteID: "1",
-			code: http.StatusOK, message: "站点不支持索引或未通过用户认证！"},
-		{name: "适配器不抓取用户数据", deps: Dependencies{
-			Sites: sites(), BuildSiteAdapter: func(database.Site) (indexer.Adapter, error) {
-				return siteUserDataPlainAdapter{siteID: 1}, nil
-			},
-		}, siteID: "1", code: http.StatusOK},
-		{name: "刷新服务缺失", deps: Dependencies{
-			Sites: sites(), BuildSiteAdapter: func(database.Site) (indexer.Adapter, error) {
-				return siteUserDataAdapterFake{siteID: 1}, nil
-			},
-		}, siteID: "1", code: http.StatusServiceUnavailable},
+		{name: "刷新服务缺失", deps: Dependencies{Sites: sites()}, siteID: "1", code: http.StatusServiceUnavailable},
 		{name: "抓取失败降级成功", deps: Dependencies{
-			Sites:  sites(),
-			Search: coordinator,
-			BuildSiteAdapter: func(database.Site) (indexer.Adapter, error) {
-				return siteUserDataAdapterFake{siteID: 1, err: errors.New("boom")}, nil
-			},
-			Logger: discardHTTPAPILogger(),
+			Sites:       sites(),
+			SiteService: newUDService(sitesvc.UserDataResult{}, errors.New("boom")),
+			Logger:      discardHTTPAPILogger(),
 		}, siteID: "1", code: http.StatusOK},
 		{name: "写入存储缺失", deps: Dependencies{
-			Sites:  sitesWithoutWriter(),
-			Search: coordinator,
-			BuildSiteAdapter: func(database.Site) (indexer.Adapter, error) {
-				return siteUserDataAdapterFake{siteID: 1}, nil
-			},
+			Sites:       sitesWithoutWriter(),
+			SiteService: newUDService(sitesvc.UserDataResult{Domain: "a.example.com"}, nil),
 		}, siteID: "1", code: http.StatusServiceUnavailable},
 		{name: "保存失败", deps: Dependencies{
-			Sites:  sitesWithSaveError(),
-			Search: coordinator,
-			BuildSiteAdapter: func(database.Site) (indexer.Adapter, error) {
-				return siteUserDataAdapterFake{siteID: 1}, nil
-			},
+			Sites:       sitesWithSaveError(),
+			SiteService: newUDService(sitesvc.UserDataResult{Domain: "a.example.com"}, nil),
 		}, siteID: "1", code: http.StatusInternalServerError},
 		{name: "副作用失败", deps: Dependencies{
-			Sites:  sites(),
-			Search: coordinator,
-			BuildSiteAdapter: func(database.Site) (indexer.Adapter, error) {
-				return siteUserDataAdapterFake{siteID: 1}, nil
-			},
+			Sites:               sites(),
+			SiteService:         newUDService(sitesvc.UserDataResult{Domain: "a.example.com"}, nil),
 			SiteUserDataEffects: &siteUserDataEffectsFake{err: errors.New("boom")},
 		}, siteID: "1", code: http.StatusInternalServerError},
 	}
@@ -294,30 +239,15 @@ func TestRefreshSiteUserDataBranches(t *testing.T) {
 		})
 	}
 
-	// 没有 BuildSiteAdapter 时按站点 ID 从搜索注册表里挑适配器。
-	registryStore := sites()
-	recorder := httptest.NewRecorder()
-	Dependencies{
-		Sites:          registryStore,
-		Search:         coordinator,
-		SearchRegistry: indexer.NewRegistry([]indexer.Adapter{siteUserDataAdapterFake{siteID: 1}}),
-	}.refreshSiteUserData(recorder, siteUserDataRequest("/api/v2/site/userdata/refresh", "1", nil))
-	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"success":true`) {
-		t.Fatalf("注册表刷新 = %d %s", recorder.Code, recorder.Body.String())
-	}
-
 	// 正常刷新：保存到站点域、副作用只调一次、响应带抓取结果。
 	store := sites()
 	effects := &siteUserDataEffectsFake{}
-	recorder = httptest.NewRecorder()
+	recorder := httptest.NewRecorder()
 	Dependencies{
-		Sites:  store,
-		Search: coordinator,
-		BuildSiteAdapter: func(database.Site) (indexer.Adapter, error) {
-			return siteUserDataAdapterFake{siteID: 1, data: indexer.SiteUserData{
-				Domain: "a.example.com", Username: siteUserDataStringPtr("alice"),
-			}}, nil
-		},
+		Sites: store,
+		SiteService: newUDService(sitesvc.UserDataResult{
+			Domain: "a.example.com", Username: siteUserDataStringPtr("alice"),
+		}, nil),
 		SiteUserDataEffects: effects,
 	}.refreshSiteUserData(recorder, siteUserDataRequest("/api/v2/site/userdata/refresh", "1", nil))
 	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"success":true`) {
@@ -390,12 +320,12 @@ func TestRequireSiteUserDataManage(t *testing.T) {
 
 // TestDatabaseSiteUserDataProjection 覆盖快照落库投影的空值与非空值。
 func TestDatabaseSiteUserDataProjection(t *testing.T) {
-	row := databaseSiteUserData(indexer.SiteUserData{Domain: "a.example.com", Username: siteUserDataStringPtr("alice")})
+	row := databaseSiteUserData(sitesvc.UserDataResult{Domain: "a.example.com", Username: siteUserDataStringPtr("alice")})
 	if row.UserID != nil || row.UpdatedTime != "" {
 		t.Fatalf("空值投影 = %+v", row)
 	}
 	userID, updated := "42", "2024-05-06 01:02:03"
-	row = databaseSiteUserData(indexer.SiteUserData{
+	row = databaseSiteUserData(sitesvc.UserDataResult{
 		Domain: "a.example.com", Username: siteUserDataStringPtr("alice"), UserID: &userID, UpdatedTime: &updated,
 	})
 	if row.UserID == nil || *row.UserID == "" || row.UpdatedTime != updated {

@@ -12,7 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 )
 
 // searchMediaRequest 构造带 chi 路由参数的请求。
@@ -27,19 +27,15 @@ func searchMediaRequest(target string, params map[string]string) *http.Request {
 
 func searchMediaDeps(t *testing.T) Dependencies {
 	t.Helper()
-	coordinator, err := indexer.NewCoordinator(2)
-	if err != nil {
-		t.Fatalf("创建协调器失败: %v", err)
-	}
-	t.Cleanup(coordinator.Close)
+	siteSvc := newTestHTTPAPISiteService(t, testSiteSpec{
+		ID: 1, Key: "alpha", Name: "alpha",
+		Driver: staticSearchDriver(sitesvc.Resource{
+			Title: "Show S01E01", DownloadURL: "https://example.test/1.torrent", SizeBytes: 1024,
+		}),
+	})
 	return Dependencies{
-		Search: coordinator,
-		SearchAdapters: []indexer.Adapter{
-			searchTestAdapter{id: 1, name: "alpha", resources: []indexer.Resource{
-				{Title: "Show S01E01", DownloadURL: "https://example.test/1.torrent", SizeBytes: 1024},
-			}},
-		},
-		Config: config.Config{Location: time.UTC},
+		SiteService: siteSvc,
+		Config:      config.Config{Location: time.UTC},
 	}
 }
 

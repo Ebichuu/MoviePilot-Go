@@ -13,43 +13,27 @@ import (
 	"time"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
+	"github.com/moviepilot-go/moviepilot-go/internal/site/custom"
+	"github.com/moviepilot-go/moviepilot-go/internal/site/defs"
+	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
+	"github.com/moviepilot-go/moviepilot-go/internal/site/transport"
 )
 
-type captureQueryAdapter struct {
-	id       int
-	name     string
-	items    []indexer.Resource
-	err      error
-	gotQuery indexer.Query
-}
-
-func (a *captureQueryAdapter) Name() string { return a.name }
-func (a *captureQueryAdapter) SiteID() int  { return a.id }
-func (a *captureQueryAdapter) Search(_ context.Context, q indexer.Query) ([]indexer.Resource, error) {
-	a.gotQuery = q
-	return a.items, a.err
-}
-
 func TestSiteResourcesReturnsErrorAndLogsWhenSiteSearchFails(t *testing.T) {
-	coord, err := indexer.NewCoordinator(1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer coord.Close()
-
 	var logBuf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+	siteSvc := newTestHTTPAPISiteService(t, testSiteSpec{
+		ID: 5, Key: "broken", Name: "BrokenPT", URL: "https://broken.example",
+		Driver: searchStreamErrorDriver(errors.New("站点 Cookie 已失效")),
+	})
 	deps := Dependencies{
-		Logger: logger,
-		Search: coord,
+		Logger:      logger,
+		SiteService: siteSvc,
 		Sites: &siteCompatStoreFake{
 			sites: map[int]database.Site{
 				5: {ID: 5, Name: "BrokenPT", Domain: "broken.example", URL: "https://broken.example", Adapter: "nexusphp", Enabled: true},
 			},
-		},
-		SearchAdapters: []indexer.Adapter{
-			searchStreamAdapter{name: "BrokenPT", siteID: 5, err: errors.New("站点 Cookie 已失效")},
 		},
 	}
 
@@ -67,42 +51,66 @@ func TestSiteResourcesReturnsErrorAndLogsWhenSiteSearchFails(t *testing.T) {
 }
 
 func TestSiteResourcesCategoryFilterMatchesMTeamCatalogAndPassesCategories(t *testing.T) {
-	coord, err := indexer.NewCoordinator(1)
+	cat, err := defs.Load("", nil)
+	if err != nil {
+		t.Fatalf("defs.Load: %v", err)
+	}
+	tr, err := transport.New(2, 5*time.Second, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer coord.Close()
+	t.Cleanup(tr.CloseIdleConnections)
 
-	adapter := &captureQueryAdapter{
-		id:   10,
-		name: "M-Team - TP",
-		items: []indexer.Resource{
-			{SiteID: 10, Site: "M-Team - TP", Title: "Dune.2024.HD", DownloadID: "1", Category: "电影", CategoryID: "419"},
-			{SiteID: 10, Site: "M-Team - TP", Title: "Dune.2024.NoID", DownloadID: "2", Category: "电影"},
-			{SiteID: 10, Site: "M-Team - TP", Title: "Show.S01E01", DownloadID: "3", Category: "电视剧", CategoryID: "402"},
+	drv := &httpapiFakeDriver{
+		searchFn: func(_ context.Context, ms sitesvc.MergedSite, _ string, _ string, _ []string, _ int) (sitesvc.SiteResult, error) {
+			return sitesvc.SiteResult{
+				SiteID: ms.Def.ID,
+				Site:   ms.EffectiveName(),
+				Status: sitesvc.StatusOK,
+				Resources: []sitesvc.Resource{
+					{SiteID: 23, Site: "M-Team - TP", Title: "Dune.2024.HD", DownloadID: "1", Category: "电影", CategoryID: "419"},
+					{SiteID: 23, Site: "M-Team - TP", Title: "Dune.2024.NoID", DownloadID: "2", Category: "电影"},
+					{SiteID: 23, Site: "M-Team - TP", Title: "Show.S01E01", DownloadID: "3", Category: "电视剧", CategoryID: "402"},
+				},
+			}, nil
 		},
 	}
-	dir := indexer.NewSiteDirectory(indexer.BuiltinSiteCatalog())
+	siteSvc, err := siteservice.New(siteservice.Config{
+		Transport: tr,
+		Catalog:   cat,
+		SettingsLoader: func(context.Context) ([]sitesvc.UserSetting, error) {
+			return []sitesvc.UserSetting{{
+				SiteID: 23, Name: "M-Team - TP", Domain: "kp.m-team.cc", URL: "https://kp.m-team.cc",
+				Enabled: true, Searchable: true,
+			}}, nil
+		},
+		Drivers: httpapiDriverMap{"*": drv},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := siteSvc.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
 	deps := Dependencies{
-		Search:      coord,
-		SiteCatalog: dir,
+		SiteService: siteSvc,
 		Sites: &siteCompatStoreFake{
 			sites: map[int]database.Site{
-				10: {ID: 10, Name: "M-Team - TP", Domain: "kp.m-team.cc", URL: "https://kp.m-team.cc", Adapter: "mtorrent", Enabled: true},
+				23: {ID: 23, Name: "M-Team - TP", Domain: "kp.m-team.cc", URL: "https://kp.m-team.cc", Adapter: "mtorrent", Enabled: true},
 			},
 		},
-		SearchAdapters: []indexer.Adapter{adapter},
 	}
 
 	rec := httptest.NewRecorder()
-	req := siteParamRequest(http.MethodGet, "http://localhost:3000/api/v1/site/resource/10?keyword=Dune&cat=419", "site_id", "10", "")
+	req := siteParamRequest(http.MethodGet, "http://localhost:3000/api/v1/site/resource/23?keyword=Dune&cat=419", "site_id", "23", "")
 	req.Host = "localhost:3000"
 	deps.siteResources(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
 	}
-	if len(adapter.gotQuery.Categories) != 1 || adapter.gotQuery.Categories[0] != "419" {
-		t.Fatalf("adapter got categories = %v, want [419]", adapter.gotQuery.Categories)
+	if len(drv.lastCategories) != 1 || drv.lastCategories[0] != "419" {
+		t.Fatalf("driver got categories = %v, want [419]", drv.lastCategories)
 	}
 	var items []map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &items); err != nil {
@@ -119,22 +127,16 @@ func TestSiteResourcesCategoryFilterMatchesMTeamCatalogAndPassesCategories(t *te
 }
 
 func TestSearchJSONLogsPartialSiteFailureAndReturnsResults(t *testing.T) {
-	coord, err := indexer.NewCoordinator(2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer coord.Close()
-
 	var logBuf bytes.Buffer
+	siteSvc := newTestHTTPAPISiteService(t,
+		testSiteSpec{ID: 1, Key: "sitefail", Name: "SiteFail", Driver: searchStreamErrorDriver(errors.New("HTTP 403"))},
+		testSiteSpec{ID: 2, Key: "siteok", Name: "SiteOK", Driver: staticSearchDriver(sitesvc.Resource{
+			SiteID: 2, Site: "SiteOK", Title: "Dune.2024", DownloadID: "d1",
+		})},
+	)
 	deps := Dependencies{
-		Logger: slog.New(slog.NewTextHandler(&logBuf, nil)),
-		Search: coord,
-		SearchAdapters: []indexer.Adapter{
-			searchStreamAdapter{name: "SiteFail", siteID: 1, err: errors.New("HTTP 403")},
-			searchStreamAdapter{name: "SiteOK", siteID: 2, resources: []indexer.Resource{
-				{SiteID: 2, Site: "SiteOK", Title: "Dune.2024", DownloadID: "d1"},
-			}},
-		},
+		Logger:      slog.New(slog.NewTextHandler(&logBuf, nil)),
+		SiteService: siteSvc,
 	}
 
 	rec := httptest.NewRecorder()
@@ -156,21 +158,39 @@ func TestSiteResourcesAppliesSiteProxyConfig(t *testing.T) {
 	}))
 	defer proxySrv.Close()
 
-	httpClient, err := indexer.NewHTTPClient(2, 5*time.Second, 1<<20)
+	tr, err := transport.New(2, 5*time.Second, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := httpClient.SetProxy(proxySrv.URL); err != nil {
+	t.Cleanup(tr.CloseIdleConnections)
+	if err := tr.SetProxy(proxySrv.URL); err != nil {
 		t.Fatal(err)
 	}
-	coord, err := indexer.NewCoordinator(1)
+
+	cat, err := defs.Load("", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer coord.Close()
+	siteSvc, err := siteservice.New(siteservice.Config{
+		Transport: tr,
+		Catalog:   cat,
+		SettingsLoader: func(context.Context) ([]sitesvc.UserSetting, error) {
+			return []sitesvc.UserSetting{{
+				SiteID: 86, Name: "Rousi", Domain: "rousi.invalid", URL: "http://rousi.invalid",
+				APIKey: "k", Proxy: true, Enabled: true, Searchable: true,
+			}}, nil
+		},
+		Drivers: custom.NewDefaultRegistry(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := siteSvc.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 
 	site := database.Site{
-		ID:      12,
+		ID:      86,
 		Name:    "Rousi",
 		Domain:  "rousi.invalid",
 		URL:     "http://rousi.invalid",
@@ -179,15 +199,12 @@ func TestSiteResourcesAppliesSiteProxyConfig(t *testing.T) {
 		Config:  map[string]any{"apikey": "k", "proxy": 1},
 	}
 	deps := Dependencies{
-		Search: coord,
-		Sites:  &siteCompatStoreFake{sites: map[int]database.Site{12: site}},
-		BuildSiteAdapter: func(s database.Site) (indexer.Adapter, error) {
-			return indexer.NewAdapterFromConfig(httpClient, s.ID, s.Name, s.URL, s.Adapter, s.Config)
-		},
+		SiteService: siteSvc,
+		Sites:       &siteCompatStoreFake{sites: map[int]database.Site{86: site}},
 	}
 
 	rec := httptest.NewRecorder()
-	deps.siteResources(rec, siteParamRequest(http.MethodGet, "http://localhost:3000/api/v1/site/resource/12?keyword=Proxied", "site_id", "12", ""))
+	deps.siteResources(rec, siteParamRequest(http.MethodGet, "http://localhost:3000/api/v1/site/resource/86?keyword=Proxied", "site_id", "86", ""))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Proxied.Movie.2026") || proxyHits != 1 {
 		t.Fatalf("proxied siteResources = (%d, proxyHits=%d, body=%s)", rec.Code, proxyHits, rec.Body.String())
 	}

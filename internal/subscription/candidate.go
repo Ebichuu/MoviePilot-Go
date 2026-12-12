@@ -13,7 +13,7 @@ import (
 
 	"github.com/dlclark/regexp2"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 )
 
@@ -79,7 +79,7 @@ type Query struct {
 // contains the original resource locator.
 type Candidate struct {
 	Key      string
-	Resource indexer.Resource
+	Resource site.Resource
 	// MediaTitle is the V2 context media_info.title used by RSS ordering. It
 	// stays separate from the site's release title and is never an API field.
 	MediaTitle      string
@@ -93,7 +93,7 @@ type Candidate struct {
 }
 
 // SelectCandidates filters, deduplicates and deterministically orders search results.
-func SelectCandidates(query Query, resources []indexer.Resource) ([]Candidate, error) {
+func SelectCandidates(query Query, resources []site.Resource) ([]Candidate, error) {
 	prepared, err := prepareCandidateQuery(query)
 	if err != nil {
 		return nil, err
@@ -140,7 +140,7 @@ func SelectCandidates(query Query, resources []indexer.Resource) ([]Candidate, e
 // MatchV2DownloadCandidates filters resources while preserving the upstream
 // order consumed by V2's stable torrent sort. It deliberately does not apply
 // the generic selector's pre-sort result limit.
-func MatchV2DownloadCandidates(query Query, resources []indexer.Resource) ([]Candidate, error) {
+func MatchV2DownloadCandidates(query Query, resources []site.Resource) ([]Candidate, error) {
 	prepared, err := prepareCandidateQuery(query)
 	if err != nil {
 		return nil, err
@@ -297,7 +297,7 @@ func validateCandidateTerms(groups ...[]string) error {
 	return nil
 }
 
-func (q candidateQuery) match(resource indexer.Resource) (Candidate, bool) {
+func (q candidateQuery) match(resource site.Resource) (Candidate, bool) {
 	resource.Title = strings.TrimSpace(resource.Title)
 	if resource.Title == "" || len(resource.Title) > maxResourceTitleLength ||
 		(strings.TrimSpace(resource.DownloadID) == "" && strings.TrimSpace(resource.DownloadURL) == "") {
@@ -438,7 +438,7 @@ func recognizedMediaTypePrefix(raw string) media.MediaType {
 func matchRecognizedMediaIdentity(
 	querySource, queryID string,
 	queryMediaType media.MediaType,
-	resource indexer.Resource,
+	resource site.Resource,
 ) (matched bool, conflict bool) {
 	if querySource == "" || queryID == "" {
 		return false, false
@@ -636,7 +636,7 @@ func containsCandidatePhrase(value, phrase string) bool {
 	return len([]rune(compactPhrase)) >= 4 && strings.Contains(compactValue, compactPhrase)
 }
 
-func candidateKey(resource indexer.Resource) (string, bool) {
+func candidateKey(resource site.Resource) (string, bool) {
 	site := strings.ToLower(strings.TrimSpace(resource.Site))
 	if resource.SiteID > 0 {
 		site = fmt.Sprintf("id:%d", resource.SiteID)
@@ -659,9 +659,9 @@ func candidateKey(resource indexer.Resource) (string, bool) {
 	return "sha256:" + hex.EncodeToString(digest[:]), true
 }
 
-func candidateTieKey(resource indexer.Resource) string {
+func candidateTieKey(resource site.Resource) string {
 	payload, err := json.Marshal(struct {
-		Resource   indexer.Resource `json:"resource"`
+		Resource   site.Resource `json:"resource"`
 		DownloadID string           `json:"download_id"`
 	}{Resource: resource, DownloadID: resource.DownloadID})
 	if err != nil {

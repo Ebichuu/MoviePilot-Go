@@ -19,7 +19,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 )
@@ -1046,22 +1046,15 @@ func parseDownloadEnclosure(value string) (int, string, error) {
 	return siteID, locator, nil
 }
 
-func (d Dependencies) downloadResolver(siteID int) (indexer.VersionedDownloadResolver, error) {
-	if d.SearchRegistry == nil || siteID <= 0 {
+func (d Dependencies) downloadResolver(siteID int) (sitesvc.VersionedDownloadResolver, error) {
+	if d.SiteService == nil || siteID <= 0 {
 		return nil, errDownloadResolverUnavailable
 	}
-	for _, adapter := range d.SearchRegistry.Snapshot() {
-		identified, ok := adapter.(indexer.SiteIDAdapter)
-		if !ok || identified.SiteID() != siteID {
-			continue
-		}
-		resolver, ok := adapter.(indexer.VersionedDownloadResolver)
-		if !ok || strings.TrimSpace(resolver.ResolverKind()) == "" || resolver.ResolverVersion() <= 0 {
-			continue
-		}
-		return resolver, nil
+	resolver, ok := d.SiteService.DownloadResolverForSite(siteID)
+	if !ok {
+		return nil, errDownloadResolverUnavailable
 	}
-	return nil, errDownloadResolverUnavailable
+	return resolver, nil
 }
 
 func (d Dependencies) selectDownloadClient(

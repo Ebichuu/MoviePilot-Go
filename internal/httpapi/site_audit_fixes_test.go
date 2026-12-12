@@ -18,25 +18,13 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/auth"
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/mediaconfig"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/notificationconfig"
 	"github.com/moviepilot-go/moviepilot-go/internal/pluginengine"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/workflow"
 )
-
-type stubSiteResourceAdapter struct {
-	id    int
-	name  string
-	items []indexer.Resource
-}
-
-func (a stubSiteResourceAdapter) Name() string { return a.name }
-func (a stubSiteResourceAdapter) SiteID() int  { return a.id }
-func (a stubSiteResourceAdapter) Search(_ context.Context, _ indexer.Query) ([]indexer.Resource, error) {
-	return a.items, nil
-}
 
 type stubMediaServerSettings struct {
 	snapshot mediaconfig.Snapshot
@@ -56,46 +44,51 @@ func TestSiteCategoriesDefaultForNexusPHPAndResourceAbsoluteEnclosure(t *testing
 			3: {ID: 3, Name: "ZMPT", Domain: "zmpt.cc", URL: "https://zmpt.cc", Adapter: "nexusphp", Enabled: true},
 		},
 	}
-	coord, err := indexer.NewCoordinator(1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer coord.Close()
-
 	shanghai, err := time.LoadLocation("Asia/Shanghai")
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	siteSvc := newTestHTTPAPISiteService(t, testSiteSpec{
+		ID: 3, Key: "zmpt", Name: "ZMPT", URL: "https://zmpt.cc", Schema: "nexusphp",
+		Categories: []sitesvc.CategoryGroup{{
+			Name:    "类型",
+			Options: []sitesvc.CategoryOption{{ID: "movie", Name: "电影"}, {ID: "tv", Name: "电视剧"}},
+		}},
+		Driver: &httpapiFakeDriver{
+			searchFn: func(_ context.Context, ms sitesvc.MergedSite, _ string, _ string, _ []string, _ int) (sitesvc.SiteResult, error) {
+				return sitesvc.SiteResult{
+					SiteID: ms.Def.ID,
+					Site:   ms.EffectiveName(),
+					Status: sitesvc.StatusOK,
+					Resources: []sitesvc.Resource{
+						{
+							SiteID:      3,
+							Site:        "ZMPT",
+							Title:       "The.Odyssey.2026.2160p",
+							DownloadID:  "dl-1",
+							Category:    "电影 / Movies",
+							SizeBytes:   1024,
+							PublishedAt: time.Date(2026, 12, 10, 0, 4, 14, 0, shanghai),
+						},
+						{
+							SiteID:     3,
+							Site:       "ZMPT",
+							Title:      "Live.in.This.Moment.S01E15",
+							DownloadID: "dl-2",
+							Category:   "电视剧 / TV Series",
+							SizeBytes:  2048,
+						},
+					},
+				}, nil
+			},
+		},
+	})
+
 	deps := Dependencies{
 		Sites:       sites,
 		SiteCatalog: siteCatalogFake{supported: true, categories: nil},
-		Search:      coord,
-		SearchAdapters: []indexer.Adapter{
-			stubSiteResourceAdapter{
-				id:   3,
-				name: "ZMPT",
-				items: []indexer.Resource{
-					{
-						SiteID:      3,
-						Site:        "ZMPT",
-						Title:       "The.Odyssey.2026.2160p",
-						DownloadID:  "dl-1",
-						Category:    "电影 / Movies",
-						SizeBytes:   1024,
-						PublishedAt: time.Date(2026, 12, 10, 0, 4, 14, 0, shanghai),
-					},
-					{
-						SiteID:     3,
-						Site:       "ZMPT",
-						Title:      "Live.in.This.Moment.S01E15",
-						DownloadID: "dl-2",
-						Category:   "电视剧 / TV Series",
-						SizeBytes:  2048,
-					},
-				},
-			},
-		},
+		SiteService: siteSvc,
 	}
 	deps.Config.Location = shanghai
 

@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 )
 
 // SiteUserDataStore defines the read contract consumed by V2 site-user APIs.
@@ -29,7 +29,7 @@ type SiteUserDataWriter interface {
 
 // SiteUserDataEffects owns V2 side effects after a successful daily snapshot save.
 type SiteUserDataEffects interface {
-	AfterSiteUserDataRefresh(context.Context, int, string, string, indexer.SiteUserData) error
+	AfterSiteUserDataRefresh(context.Context, int, string, string, sitesvc.UserDataResult) error
 }
 
 type latestSiteUserDataResponse struct {
@@ -153,26 +153,15 @@ func (d Dependencies) refreshSiteUserData(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	adapter, ok := d.siteUserDataAdapter(r.Context(), sites, site)
-	if !ok {
-		d.writeSiteUserDataRefreshFailure(w, "站点不支持索引或未通过用户认证！")
-		return
-	}
-	if _, ok := adapter.(indexer.SiteUserDataFetcher); !ok {
-		d.writeSiteUserDataRefreshSuccess(w, map[string]any{})
-		return
-	}
-	if d.Search == nil {
+	if d.SiteService == nil {
 		writeError(w, http.StatusServiceUnavailable, "站点刷新服务未初始化")
 		return
 	}
-	userData, err := d.Search.FetchSiteUserData(r.Context(), adapter, indexer.SiteUserDataOptions{
-		FetchMessages: d.siteMessagesEnabled(),
-	})
+	userData, err := d.SiteService.UserData(sitesvc.WithFetchMessages(r.Context(), d.siteMessagesEnabled()), site.ID)
 	if err != nil {
 		if d.Logger != nil {
 			d.Logger.WarnContext(r.Context(), "刷新站点用户数据失败",
-				"request_id", requestID(r.Context()), "site_id", siteID)
+				"request_id", requestID(r.Context()), "site_id", siteID, "error", err)
 		}
 		d.writeSiteUserDataRefreshSuccess(w, map[string]any{})
 		return
@@ -211,26 +200,6 @@ func (d Dependencies) siteMessagesEnabled() bool {
 	return d.Config.SiteMessage
 }
 
-func (d Dependencies) siteUserDataAdapter(
-	ctx context.Context,
-	sites SiteStore,
-	site database.Site,
-) (indexer.Adapter, bool) {
-	if d.BuildSiteAdapter != nil {
-		runtimeSite, err := sites.RuntimeSiteByID(ctx, site.ID)
-		if err != nil {
-			return nil, false
-		}
-		adapter, err := d.BuildSiteAdapter(runtimeSite)
-		return adapter, err == nil && adapter != nil
-	}
-	adapters, err := selectSearchAdapters(d.adapters(), strconv.Itoa(site.ID))
-	if err != nil || len(adapters) == 0 {
-		return nil, false
-	}
-	return adapters[0], true
-}
-
 func (d Dependencies) writeSiteUserDataRefreshSuccess(w http.ResponseWriter, data any) {
 	writeJSON(w, http.StatusOK, siteUserDataRefreshResponse{Success: true, Data: data})
 }
@@ -251,7 +220,7 @@ func (d Dependencies) siteUserDataWriter() SiteUserDataWriter {
 	return nil
 }
 
-func databaseSiteUserData(data indexer.SiteUserData) database.SiteUserData {
+func databaseSiteUserData(data sitesvc.UserDataResult) database.SiteUserData {
 	bonus, upload, download, ratio := data.Bonus, float64(data.Upload), float64(data.Download), data.Ratio
 	var ratioPtr *float64
 	if !data.RatioNull {

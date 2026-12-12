@@ -18,12 +18,13 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/events"
 	"github.com/moviepilot-go/moviepilot-go/internal/httpapi"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/notification"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	"github.com/moviepilot-go/moviepilot-go/internal/pluginengine"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
+	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
 	"github.com/moviepilot-go/moviepilot-go/internal/storage"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 	"github.com/moviepilot-go/moviepilot-go/internal/workflow"
@@ -104,8 +105,7 @@ func (r *workflowRuntime) SetActionServices(svc workflowActionServices) {
 func newWorkflowRuntime(
 	store workflowStore,
 	bus *events.Bus,
-	search *indexer.Coordinator,
-	siteRegistry *indexer.Registry,
+	siteSvc *siteservice.DefaultService,
 	logger *slog.Logger,
 ) *workflowRuntime {
 	if logger == nil {
@@ -124,10 +124,10 @@ func newWorkflowRuntime(
 			return rt.fetchWorkflowMedias(context.Background(), env)
 		},
 		FetchRSS: func(env *workflow.ActionEnv) ([]any, error) {
-			return rt.fetchWorkflowRSS(context.Background(), env)
+			return rt.fetchWorkflowRSS(context.Background(), env, siteSvc)
 		},
 		AddDownloads: func(env *workflow.ActionEnv) ([]any, error) {
-			return rt.addWorkflowDownloads(context.Background(), env, siteRegistry)
+			return rt.addWorkflowDownloads(context.Background(), env, siteSvc)
 		},
 		TransferFiles: func(env *workflow.ActionEnv) ([]any, error) {
 			return rt.transferWorkflowFiles(context.Background(), env)
@@ -136,7 +136,7 @@ func newWorkflowRuntime(
 			return rt.scrapeWorkflowFiles(context.Background(), env)
 		},
 		FetchTorrents: func(env *workflow.ActionEnv) ([]any, error) {
-			if search == nil || siteRegistry == nil {
+			if siteSvc == nil {
 				return nil, errors.New("站点搜索服务不可用")
 			}
 			searchType := strings.ToLower(strings.TrimSpace(env.ParamString("search_type")))
@@ -148,8 +148,7 @@ func newWorkflowRuntime(
 			filterSeason := env.ParamInt("season")
 			matchMedia := env.ParamBool("match_media")
 			siteIDs := env.ParamIntSlice("sites")
-			adapters := filterSiteAdaptersByIDs(siteRegistry.Snapshot(), siteIDs)
-			if len(adapters) == 0 {
+			if len(siteSvc.EnabledSiteSettings()) == 0 {
 				return []any{}, nil
 			}
 
@@ -209,13 +208,20 @@ func newWorkflowRuntime(
 				if tgt.season > 0 {
 					kw = fmt.Sprintf("%s S%02d", kw, tgt.season)
 				}
-				resources, err := search.Search(context.Background(), adapters, indexer.Query{
+				siteResults, err := siteSvc.Search(context.Background(), sitesvc.SearchRequest{
 					Keyword: kw,
+					SiteIDs: siteIDs,
 					Page:    0,
 					Limit:   50,
 				}, nil)
 				if err != nil {
 					return nil, err
+				}
+				var resources []sitesvc.Resource
+				for _, sr := range siteResults {
+					if !sr.Status.IsFailure() {
+						resources = append(resources, sr.Resources...)
+					}
 				}
 				for _, res := range resources {
 					parsed := media.Parse(res.Title, media.Options{})
@@ -288,7 +294,7 @@ func newWorkflowRuntime(
 				byKey[key] = raw
 				candidates = append(candidates, subscription.Candidate{
 					Key: key,
-					Resource: indexer.Resource{
+					Resource: sitesvc.Resource{
 						Site:        siteName,
 						Title:       title,
 						Description: desc,

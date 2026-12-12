@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
 
@@ -21,7 +20,7 @@ func (h *Handler) executeV2TVBestVersionCandidates(
 	ctx context.Context,
 	target persistedSubscription,
 	candidates []subscription.Candidate,
-	adapters []indexer.Adapter,
+	adapters []SiteAdapter,
 	rss bool,
 ) (subscription.V2TVSelectionResult, error) {
 	projected, records := downloadableV2TVCandidates(candidates, adapters)

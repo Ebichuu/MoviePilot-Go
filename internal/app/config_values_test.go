@@ -109,10 +109,10 @@ func TestDeleteCookieCloudConfigKeyIgnoresCase(t *testing.T) {
 
 func TestSiteMatchesCookieDomainUsesMainDomain(t *testing.T) {
 	site := database.Site{Name: "pt", URL: "https://pt.example.org", Domain: "pt.example.org"}
-	if !siteMatchesCookieDomain(site, "example.org") {
+	if !siteMatchesCookieDomain(site, "example.org", nil) {
 		t.Fatal("子域应归一到主域后匹配")
 	}
-	if siteMatchesCookieDomain(site, "other.org") {
+	if siteMatchesCookieDomain(site, "other.org", nil) {
 		t.Fatal("不同主域不应匹配")
 	}
 }

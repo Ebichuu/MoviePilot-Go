@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 )
 
 func TestDatabaseSiteUserDataMapsFullSnapshot(t *testing.T) {
@@ -15,7 +15,7 @@ func TestDatabaseSiteUserDataMapsFullSnapshot(t *testing.T) {
 	joinAt := "2024-01-02"
 	errMsg := "站点返回部分字段"
 	updatedTime := "2026-11-19 08:00:00"
-	data := indexer.SiteUserData{
+	data := sitesvc.UserDataResult{
 		Domain:        "zmpt.cc",
 		Username:      &username,
 		UserID:        int64(12345),
@@ -86,7 +86,7 @@ func TestDatabaseSiteUserDataKeepsZeroValues(t *testing.T) {
 	t.Parallel()
 
 	// 空快照里数值仍写成 0 而不是 NULL：V2 的日快照用 0 表示「抓到了但为 0」。
-	row := databaseSiteUserData(indexer.SiteUserData{})
+	row := databaseSiteUserData(sitesvc.UserDataResult{})
 	if row.UserID != nil || row.UpdatedTime != "" || row.Username != nil {
 		t.Fatalf("缺省字段 = %+v", row)
 	}
@@ -111,12 +111,12 @@ func TestDatabaseSiteUserDataKeepsZeroValues(t *testing.T) {
 func TestDatabaseSiteUserDataStringUserID(t *testing.T) {
 	t.Parallel()
 
-	row := databaseSiteUserData(indexer.SiteUserData{UserID: "uid-abc"})
+	row := databaseSiteUserData(sitesvc.UserDataResult{UserID: "uid-abc"})
 	if row.UserID == nil || *row.UserID != "uid-abc" {
 		t.Fatalf("字符串 UserID = %v", row.UserID)
 	}
 	// 指针与源数据共享也无可厚非；这里只确认不会把 nil 写成 "<nil>"。
-	if got := databaseSiteUserData(indexer.SiteUserData{}).UserID; got != nil {
+	if got := databaseSiteUserData(sitesvc.UserDataResult{}).UserID; got != nil {
 		t.Fatalf("nil UserID = %v", got)
 	}
 }

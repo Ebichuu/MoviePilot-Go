@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
@@ -27,7 +27,7 @@ func (h *RSSHandler) SetMediaRecognizer(recognizer RSSMediaRecognizer) {
 	}
 }
 
-func (h *RSSHandler) recognizeRSSResources(ctx context.Context, items []indexer.RSSItem) error {
+func (h *RSSHandler) recognizeRSSResources(ctx context.Context, items []sitesvc.RSSItem) error {
 	if h == nil || h.mediaRecognizer == nil {
 		return nil
 	}
@@ -50,7 +50,7 @@ func (h *RSSHandler) recognizeRSSResources(ctx context.Context, items []indexer.
 	return nil
 }
 
-func applyRecognizedMedia(resource *indexer.Resource, item metadata.Media) {
+func applyRecognizedMedia(resource *sitesvc.Resource, item metadata.Media) {
 	if resource == nil {
 		return
 	}
@@ -153,7 +153,7 @@ func (h *RSSHandler) rssTargetMediaTitle(
 	return match.Media.Title
 }
 
-func rssMetadataQuery(resource indexer.Resource, parsed *media.ParseResult) metadata.Query {
+func rssMetadataQuery(resource sitesvc.Resource, parsed *media.ParseResult) metadata.Query {
 	result := media.ParseResult{}
 	if parsed != nil {
 		result = *parsed

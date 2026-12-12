@@ -10,7 +10,7 @@ import (
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
@@ -321,15 +321,15 @@ func TestHandlerAppliesV2FilterPriorityBeforeCandidateSort(t *testing.T) {
 	}
 	searcher := &subscriptionFlowSearcher{search: func(
 		_ context.Context,
-		_ []indexer.Adapter,
-		_ indexer.Query,
-		onEvent func(indexer.Event),
-	) ([]indexer.Resource, error) {
-		resources := []indexer.Resource{
+		_ []SiteAdapter,
+		_ SearchQuery,
+		onEvent func(SearchEvent),
+	) ([]sitesvc.Resource, error) {
+		resources := []sitesvc.Resource{
 			{SiteID: 7, Site: "fixture", Title: "Example.Movie.2026.1080p.WEB-DL", DownloadID: "1080", Seeders: 100},
 			{SiteID: 7, Site: "fixture", Title: "Example.Movie.2026.2160p.WEB-DL", DownloadID: "4k", Seeders: 1},
 		}
-		onEvent(indexer.Event{Site: "fixture", Resources: resources})
+		onEvent(SearchEvent{Site: "fixture", Resources: resources})
 		return resources, nil
 	}}
 	submission := &subscriptionFlowSubmission{}
@@ -403,13 +403,13 @@ func TestRSSHandlerAppliesSameV2FilterPriorityBeforeCandidateSort(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	resources := map[int][]indexer.Resource{7: {
+	resources := map[int][]sitesvc.Resource{7: {
 		{SiteID: 7, Site: "rss", Title: "Example.Movie.2026.1080p.WEB-DL", DownloadID: "1080", Seeders: 100},
 		{SiteID: 7, Site: "rss", Title: "Example.Movie.2026.2160p.WEB-DL", DownloadID: "4k", Seeders: 1},
 	}}
 
 	matched, err := handler.matchRSSTarget(
-		t.Context(), rssSources([]indexer.Adapter{adapter}), resources, target,
+		t.Context(), rssSources([]SiteAdapter{adapter}), resources, target,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -471,7 +471,7 @@ func (s *v2FilterSettingsStore) GetSetting(_ context.Context, key string, target
 func v2FlowFilterCandidate(title string) subscription.Candidate {
 	return subscription.Candidate{
 		Key: "candidate",
-		Resource: indexer.Resource{
+		Resource: sitesvc.Resource{
 			SiteID: 1, Site: "Fixture", Title: title, DownloadID: "candidate",
 			PublishedAt: time.Date(2026, 8, 16, 0, 0, 0, 0, time.UTC),
 		},

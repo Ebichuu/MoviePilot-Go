@@ -3,6 +3,7 @@ package v2import
 import (
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
@@ -109,8 +110,11 @@ func TestRunDryRunMapsV2Data(t *testing.T) {
 	if len(report.SitePreview) != 2 {
 		t.Fatalf("站点提示应列出 2 个，实际 %v", report.SitePreview)
 	}
-	if report.SitePreview[0] != "憨憨 (hhanclub.net)" {
+	if !strings.HasPrefix(report.SitePreview[0], "憨憨 (hhanclub.net)") {
 		t.Fatalf("站点提示排序/格式 = %v", report.SitePreview)
+	}
+	if len(report.SkippedSites) != 0 {
+		t.Fatalf("内置站不应被跳过: %v", report.SkippedSites)
 	}
 }
 
@@ -200,5 +204,30 @@ func TestSubscriptionImportedPausedByDefault(t *testing.T) {
 	}
 	if resumed["internal_state"] != "pending_search" {
 		t.Fatalf("--resume 应为 pending_search，实际 %v", resumed["internal_state"])
+	}
+}
+
+func TestV2ImportSiteIDRemapAndSkippedSites(t *testing.T) {
+	siteMap := map[int]int{1: 55, 2: 73}
+	mapped, err := mapSettingRowWithSiteMap(map[string]any{"key": "IndexerSites", "value": `[1, 2, 999]`}, siteMap)
+	if err != nil {
+		t.Fatalf("mapSettingRowWithSiteMap: %v", err)
+	}
+	ids, ok := mapped["value"].([]int)
+	if !ok || len(ids) != 2 || ids[0] != 55 || ids[1] != 73 {
+		t.Fatalf("IndexerSites 映射结果 = %#v, want [55 73]", mapped["value"])
+	}
+
+	subRow, err := buildSubscriptionRowWithSiteMap(map[string]any{
+		"name": "沙丘", "type": "电影", "tmdbid": int64(438631), "state": "R", "sites": `[2, 999]`,
+	}, false, siteMap)
+	if err != nil {
+		t.Fatalf("buildSubscriptionRowWithSiteMap: %v", err)
+	}
+	cfg := subRow["config"].(map[string]any)
+	legacy := cfg["v2"].(map[string]any)
+	subSites, ok := legacy["sites"].([]int)
+	if !ok || len(subSites) != 1 || subSites[0] != 73 {
+		t.Fatalf("订阅站点映射 = %#v, want [73]", legacy["sites"])
 	}
 }

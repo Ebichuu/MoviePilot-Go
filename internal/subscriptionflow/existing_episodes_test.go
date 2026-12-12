@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
@@ -245,12 +245,12 @@ func TestHandleSubscriptionSearchFailsOpenOnMediaServerFailure(t *testing.T) {
 		store,
 		&subscriptionFlowSearcher{search: func(
 			_ context.Context,
-			_ []indexer.Adapter,
-			_ indexer.Query,
-			onEvent func(indexer.Event),
-		) ([]indexer.Resource, error) {
+			_ []SiteAdapter,
+			_ SearchQuery,
+			onEvent func(SearchEvent),
+		) ([]sitesvc.Resource, error) {
 			searchCalls++
-			onEvent(indexer.Event{})
+			onEvent(SearchEvent{})
 			return nil, nil
 		}},
 		subscriptionFlowAdapters{subscriptionFlowAdapter{id: 7, name: "fixture", kind: "fixture", version: 1}},
@@ -289,8 +289,8 @@ func TestHandleSubscriptionSearchSkipsIndexerWhenLibrarySatisfiesTarget(t *testi
 		t,
 		store,
 		&subscriptionFlowSearcher{search: func(
-			context.Context, []indexer.Adapter, indexer.Query, func(indexer.Event),
-		) ([]indexer.Resource, error) {
+			context.Context, []SiteAdapter, SearchQuery, func(SearchEvent),
+		) ([]sitesvc.Resource, error) {
 			searchCalls++
 			return nil, nil
 		}},
@@ -334,8 +334,8 @@ func TestHandleSubscriptionSearchCompletesExistingMovieWithoutIndexer(t *testing
 		t,
 		store,
 		&subscriptionFlowSearcher{search: func(
-			context.Context, []indexer.Adapter, indexer.Query, func(indexer.Event),
-		) ([]indexer.Resource, error) {
+			context.Context, []SiteAdapter, SearchQuery, func(SearchEvent),
+		) ([]sitesvc.Resource, error) {
 			searchCalls++
 			return nil, nil
 		}},

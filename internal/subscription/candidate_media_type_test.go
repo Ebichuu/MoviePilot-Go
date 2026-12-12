@@ -3,7 +3,7 @@ package subscription
 import (
 	"testing"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 )
 
@@ -15,7 +15,7 @@ func TestMatchRecognizedMediaIdentityRejectsMovieTVCollision(t *testing.T) {
 		"themoviedb",
 		"100",
 		media.TypeTV,
-		indexer.Resource{
+		site.Resource{
 			RecognizedMediaSource: "themoviedb",
 			RecognizedMediaID:     "movie:100",
 			RecognizedTMDBID:      "movie:100",
@@ -30,7 +30,7 @@ func TestMatchRecognizedMediaIdentityRejectsMovieTVCollision(t *testing.T) {
 		"themoviedb",
 		"100",
 		media.TypeTV,
-		indexer.Resource{
+		site.Resource{
 			RecognizedMediaSource: "themoviedb",
 			RecognizedMediaID:     "tv:100",
 			RecognizedTMDBID:      "tv:100",

@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 )
 
 type fakeCookieStore struct {
@@ -19,44 +19,33 @@ func (f *fakeCookieStore) RuntimeSiteByID(context.Context, int) (database.Site, 
 	return f.site, nil
 }
 
-func (f *fakeCookieStore) UpdateSite(_ context.Context, site database.Site) error {
-	f.updated = site
+func (f *fakeCookieStore) UpdateSite(_ context.Context, record database.Site) error {
+	f.updated = record
 	f.updates++
 	return nil
 }
 
-type fakeSignInAdapter struct {
-	cookie string
-	err    error
+type fakeCookieRenewer struct {
+	gotSiteID int
+	gotCred   site.Credentials
+	cookie    string
+	err       error
 }
 
-func (fakeSignInAdapter) Name() string { return "fake" }
-
-func (fakeSignInAdapter) Search(context.Context, indexer.Query) ([]indexer.Resource, error) {
-	return nil, nil
-}
-
-func (a fakeSignInAdapter) SignIn(context.Context, string, string) (string, error) {
-	return a.cookie, a.err
-}
-
-type plainAdapter struct{}
-
-func (plainAdapter) Name() string { return "plain" }
-
-func (plainAdapter) Search(context.Context, indexer.Query) ([]indexer.Resource, error) {
-	return nil, nil
+func (f *fakeCookieRenewer) RenewCookie(_ context.Context, siteID int, cred site.Credentials) (string, error) {
+	f.gotSiteID = siteID
+	f.gotCred = cred
+	return f.cookie, f.err
 }
 
 func TestCookieUpdaterPersistsSignInCookie(t *testing.T) {
 	t.Parallel()
 
-	store := &fakeCookieStore{site: database.Site{ID: 3, Name: "Zmpt", URL: "https://zmpt.cc"}}
-	updater := NewCookieUpdater(store, func(database.Site) (indexer.Adapter, error) {
-		return fakeSignInAdapter{cookie: "c_secure_uid=NzM; c_secure_pass=abc123"}, nil
-	})
+	store := &fakeCookieStore{site: database.Site{ID: 75, Name: "Zmpt", URL: "https://zmpt.cc"}}
+	renewer := &fakeCookieRenewer{cookie: "c_secure_uid=NzM; c_secure_pass=abc123"}
+	updater := NewCookieUpdater(store, renewer)
 
-	success, message, err := updater.UpdateSiteCookie(t.Context(), 3, "user", "pass", "")
+	success, message, err := updater.UpdateSiteCookie(t.Context(), 75, "user", "pass", "")
 	if err != nil {
 		t.Fatalf("UpdateSiteCookie() error = %v", err)
 	}
@@ -74,12 +63,11 @@ func TestCookieUpdaterPersistsSignInCookie(t *testing.T) {
 func TestCookieUpdaterReportsSignInFailure(t *testing.T) {
 	t.Parallel()
 
-	store := &fakeCookieStore{site: database.Site{ID: 3, Name: "Zmpt"}}
-	updater := NewCookieUpdater(store, func(database.Site) (indexer.Adapter, error) {
-		return fakeSignInAdapter{err: errors.New("站点未返回登录 Cookie")}, nil
-	})
+	store := &fakeCookieStore{site: database.Site{ID: 75, Name: "Zmpt"}}
+	renewer := &fakeCookieRenewer{err: errors.New("站点未返回登录 Cookie")}
+	updater := NewCookieUpdater(store, renewer)
 
-	success, message, err := updater.UpdateSiteCookie(t.Context(), 3, "user", "pass", "")
+	success, message, err := updater.UpdateSiteCookie(t.Context(), 75, "user", "pass", "")
 	if err != nil {
 		t.Fatalf("UpdateSiteCookie() error = %v", err)
 	}
@@ -91,66 +79,26 @@ func TestCookieUpdaterReportsSignInFailure(t *testing.T) {
 	}
 }
 
-func TestCookieUpdaterRejectsAdapterWithoutSignIn(t *testing.T) {
+func TestCookieUpdaterPasses2FACode(t *testing.T) {
 	t.Parallel()
 
-	store := &fakeCookieStore{site: database.Site{ID: 3, Name: "Zmpt"}}
-	updater := NewCookieUpdater(store, func(database.Site) (indexer.Adapter, error) {
-		return plainAdapter{}, nil
-	})
-
-	success, message, err := updater.UpdateSiteCookie(t.Context(), 3, "user", "pass", "")
-	if err != nil {
-		t.Fatalf("UpdateSiteCookie() error = %v", err)
-	}
-	if success || message != "该站点适配器不支持登录，请手动更新 Cookie" {
-		t.Fatalf("UpdateSiteCookie() = (%t, %q)", success, message)
-	}
-}
-
-type fakeCodeSignInAdapter struct {
-	gotCode string
-	cookie  string
-}
-
-func (*fakeCodeSignInAdapter) Name() string { return "fake2fa" }
-func (*fakeCodeSignInAdapter) Search(context.Context, indexer.Query) ([]indexer.Resource, error) {
-	return nil, nil
-}
-func (a *fakeCodeSignInAdapter) SignInWithCode(_ context.Context, _, _, code string) (string, error) {
-	a.gotCode = code
-	return a.cookie, nil
-}
-
-func TestCookieUpdaterPasses2FACodeAndBootstrapsEmptyCookieSite(t *testing.T) {
-	t.Parallel()
-
-	adapter := &fakeCodeSignInAdapter{cookie: "c_secure_uid=99; c_secure_pass=ok2fa"}
+	renewer := &fakeCookieRenewer{cookie: "c_secure_uid=99; c_secure_pass=ok2fa"}
 	store := &fakeCookieStore{site: database.Site{
-		ID:      8,
-		Name:    "NexusSite",
-		URL:     "https://nexus.example.org",
-		Adapter: "nexusphp",
-		Config:  map[string]any{}, // 初始未填 Cookie
+		ID:     5,
+		Name:   "NexusSite",
+		URL:    "https://springsunday.net",
+		Config: map[string]any{},
 	}}
-	updater := NewCookieUpdater(store, func(s database.Site) (indexer.Adapter, error) {
-		if c, _ := s.Config["cookie"].(string); c == "" {
-			return nil, errors.New("NexusPHP 未配置 Cookie")
-		}
-		return adapter, nil
-	})
+	updater := NewCookieUpdater(store, renewer)
 
-	success, message, err := updater.UpdateSiteCookie(t.Context(), 8, "alice", "secret", "654321")
+	success, message, err := updater.UpdateSiteCookie(t.Context(), 5, "alice", "secret", "654321")
 	if err != nil {
 		t.Fatalf("UpdateSiteCookie() error = %v", err)
 	}
 	if !success || message != "站点 Cookie 更新成功" {
 		t.Fatalf("UpdateSiteCookie() = (%t, %q)", success, message)
 	}
-	if adapter.gotCode != "654321" {
-		t.Fatalf("2FA code = %q, want 654321", adapter.gotCode)
-	}
-	if got := store.updated.Config["cookie"]; got != "c_secure_uid=99; c_secure_pass=ok2fa" {
-		t.Fatalf("persisted cookie = %v", got)
+	if renewer.gotCred.TwoFA != "654321" || renewer.gotSiteID != 5 {
+		t.Fatalf("got siteID=%d cred=%+v", renewer.gotSiteID, renewer.gotCred)
 	}
 }

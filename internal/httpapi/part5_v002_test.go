@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
+	"github.com/moviepilot-go/moviepilot-go/internal/site/defs"
 )
 
 func TestEmbyTVWebhookUsesSeriesIDAndDoesNotUseEpisodeProviderIDs(t *testing.T) {
@@ -73,11 +74,15 @@ func TestNormalizedSiteDomainPreservesMultiLevelDomains(t *testing.T) {
 			t.Errorf("normalizedSiteDomain(%q) = %q, want %q", rawURL, got, want)
 		}
 	}
-	if got := inferSiteAdapter("https://www.uhddolby.com/", ""); got != "HDDolby" {
-		t.Errorf("inferSiteAdapter(uhddolby) = %q, want HDDolby", got)
+	cat, err := defs.Load("", nil)
+	if err != nil {
+		t.Fatalf("defs.Load: %v", err)
 	}
-	if got := inferSiteAdapter("https://www.colapt.com/", ""); got != "Cola" {
-		t.Errorf("inferSiteAdapter(colapt) = %q, want Cola", got)
+	if def, ok := cat.ByDomain("https://www.uhddolby.com/"); !ok || def.ID != 52 {
+		t.Errorf("ByDomain(uhddolby) = (%+v, %t), want ID 52", def, ok)
+	}
+	if def, ok := cat.ByDomain("https://www.colapt.com/"); !ok || def.ID != 138 {
+		t.Errorf("ByDomain(colapt) = (%+v, %t), want ID 138", def, ok)
 	}
 }
 
@@ -181,7 +186,7 @@ func TestSiteUpdateUpgradesLegacyNexusPHPAdapterForDedicatedSite(t *testing.T) {
 		Parser: "nexusphp",
 		APIKey: &apiKey,
 	}
-	updated, err := req.toSite(false, current)
+	updated, err := req.toSite(false, current, nil)
 	if err != nil {
 		t.Fatalf("toSite() error = %v", err)
 	}

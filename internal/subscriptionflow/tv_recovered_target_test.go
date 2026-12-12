@@ -18,7 +18,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
@@ -148,7 +148,7 @@ func TestRecoveredTVStopsAfterAcceptedParentConfigurationChanges(t *testing.T) {
 		current.UpdatedAt = current.UpdatedAt.Add(time.Second)
 	}
 	result, err := fixture.handler.executeV2TVCandidates(t.Context(), fixture.target, fixture.query,
-		[]subscription.Candidate{v2TVExecutionCandidate("first", 1, 1), v2TVExecutionCandidate("second", 1, 2)}, []indexer.Adapter{fixture.adapter}, false)
+		[]subscription.Candidate{v2TVExecutionCandidate("first", 1, 1), v2TVExecutionCandidate("second", 1, 2)}, []SiteAdapter{fixture.adapter}, false)
 	if err != nil || !result.Stopped || fixture.execution.calls != 1 || len(fixture.submission.calls) != 1 {
 		t.Fatalf("result=%+v err=%v calls=%d", result, err, fixture.execution.calls)
 	}
@@ -294,7 +294,7 @@ func TestRecoveredTVTargetMatchesFrozenSearchAndRSS(t *testing.T) {
 				library.episodes = append(library.episodes, v2TVTestEpisodes(number, episodes...)...)
 			}
 			adapter := &tvMetadataRSSAdapter{v2TVTestAdapter: &v2TVTestAdapter{id: 7, bodies: map[string][]byte{}}}
-			resources := []indexer.Resource{}
+			resources := []sitesvc.Resource{}
 			success := map[string]bool{}
 			for i, candidate := range tc.Input.Candidates {
 				id := fmt.Sprintf("resource-%d", i)
@@ -305,7 +305,7 @@ func TestRecoveredTVTargetMatchesFrozenSearchAndRSS(t *testing.T) {
 						title += fmt.Sprintf("-E%02d", candidate.Meta[len(candidate.Meta)-1])
 					}
 				}
-				resources = append(resources, indexer.Resource{SiteID: 7, Site: "Fixture", Title: title + ".2026.1080p.WEB-DL", DownloadID: id, TorrentID: id, PriOrder: candidate.Priority})
+				resources = append(resources, sitesvc.Resource{SiteID: 7, Site: "Fixture", Title: title + ".2026.1080p.WEB-DL", DownloadID: id, TorrentID: id, PriOrder: candidate.Priority})
 				names := []string{}
 				files := candidate.Files
 				if len(files) == 0 {
@@ -331,8 +331,8 @@ func TestRecoveredTVTargetMatchesFrozenSearchAndRSS(t *testing.T) {
 					store.current.UpdatedAt = store.current.UpdatedAt.Add(time.Second)
 				}
 			}
-			searcher := &subscriptionFlowSearcher{search: func(_ context.Context, _ []indexer.Adapter, _ indexer.Query, event func(indexer.Event)) ([]indexer.Resource, error) {
-				event(indexer.Event{Resources: resources})
+			searcher := &subscriptionFlowSearcher{search: func(_ context.Context, _ []SiteAdapter, _ SearchQuery, event func(SearchEvent)) ([]sitesvc.Resource, error) {
+				event(SearchEvent{Resources: resources})
 				return resources, nil
 			}}
 			handler, err := NewHandler(store, searcher, subscriptionFlowAdapters{adapter}, submission, execution)
@@ -351,7 +351,7 @@ func TestRecoveredTVTargetMatchesFrozenSearchAndRSS(t *testing.T) {
 					t.Fatal(createErr)
 				}
 				rss.SetMediaRecognizer(&rssMediaRecognizerFake{})
-				_, err = rss.matchRSSTarget(t.Context(), rssSources([]indexer.Adapter{adapter}), map[int][]indexer.Resource{7: resources}, target)
+				_, err = rss.matchRSSTarget(t.Context(), rssSources([]SiteAdapter{adapter}), map[int][]sitesvc.Resource{7: resources}, target)
 			}
 			if err != nil {
 				t.Fatal(err)

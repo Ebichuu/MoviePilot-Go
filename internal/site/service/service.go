@@ -291,9 +291,95 @@ func (s *DefaultService) ResolverMeta(siteID int) (string, int16) {
 	return defaultResolverKind(ms.Def), DefaultResolverVersion
 }
 
+type serviceDownloadResolver struct {
+	svc     *DefaultService
+	siteID  int
+	kind    string
+	version int16
+}
+
+func (r serviceDownloadResolver) ResolverKind() string   { return r.kind }
+func (r serviceDownloadResolver) ResolverVersion() int16 { return r.version }
+func (r serviceDownloadResolver) ResolveDownload(ctx context.Context, resourceID string) (site.TorrentFile, error) {
+	ref := site.DownloadRef{
+		SiteID:          r.siteID,
+		ResolverKind:    r.kind,
+		ResolverVersion: r.version,
+	}
+	trimmed := strings.TrimSpace(resourceID)
+	if strings.HasPrefix(strings.ToLower(trimmed), "http://") || strings.HasPrefix(strings.ToLower(trimmed), "https://") || strings.HasPrefix(trimmed, "/") {
+		ref.DownloadURL = trimmed
+	} else {
+		ref.DownloadID = trimmed
+		ref.TorrentID = trimmed
+	}
+	return r.svc.Download(ctx, ref)
+}
+
+// DownloadResolverForSite 返回绑定指定站点的版本化下载解析器（底层经 Service.Download 走唯一出口）。
+func (s *DefaultService) DownloadResolverForSite(siteID int) (site.VersionedDownloadResolver, bool) {
+	if s == nil || siteID <= 0 {
+		return nil, false
+	}
+	kind, version := s.ResolverMeta(siteID)
+	if kind == "" || version < 1 {
+		return nil, false
+	}
+	return serviceDownloadResolver{svc: s, siteID: siteID, kind: kind, version: version}, true
+}
+
+// ResolveDownloadResolver 按持久化的 siteID、resolver_kind 和版本返回下载解析器。
+func (s *DefaultService) ResolveDownloadResolver(siteID int, kind string, version int16) (site.VersionedDownloadResolver, error) {
+	if s == nil || siteID <= 0 {
+		return nil, ErrSiteNotFound
+	}
+	currentKind, currentVer := s.ResolverMeta(siteID)
+	if currentKind == "" {
+		return nil, ErrSiteNotFound
+	}
+	if strings.TrimSpace(kind) != "" && !strings.EqualFold(strings.TrimSpace(kind), currentKind) {
+		return nil, fmt.Errorf("站点 %d 下载解析器类型已变更（期望 %s，当前 %s）", siteID, kind, currentKind)
+	}
+	if version > 0 && version != currentVer {
+		return nil, fmt.Errorf("站点 %d 下载解析器版本不匹配（期望 %d，当前 %d）", siteID, version, currentVer)
+	}
+	return serviceDownloadResolver{svc: s, siteID: siteID, kind: currentKind, version: currentVer}, nil
+}
+
 // MergedSite 返回某个已添加站点合并定义和设置后的只读副本。
 func (s *DefaultService) MergedSite(siteID int) (site.MergedSite, bool) {
 	return s.resolveMergedSite(siteID)
+}
+
+// EnabledSiteSettings 返回所有已启用站点的用户设置副本（按优先级和编号排序）。
+func (s *DefaultService) EnabledSiteSettings() []site.UserSetting {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]site.UserSetting, 0, len(s.orderedIDs))
+	for _, id := range s.orderedIDs {
+		st := s.settings[id]
+		if st.Enabled {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+// AllSiteSettings 返回所有已添加站点的用户设置副本（含停用，按优先级和编号排序）。
+func (s *DefaultService) AllSiteSettings() []site.UserSetting {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]site.UserSetting, 0, len(s.orderedIDs))
+	for _, id := range s.orderedIDs {
+		out = append(out, s.settings[id])
+	}
+	return out
 }
 
 // Search 按计划第七节规则并发搜索多个已添加站点。

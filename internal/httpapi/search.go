@@ -15,8 +15,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
+	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
 
@@ -325,28 +326,17 @@ func (d Dependencies) resolveResourceDownload(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "资源下载参数无效")
 		return
 	}
-	var (
-		selectedAdapter indexer.Adapter
-		resolver        indexer.DownloadResolver
-	)
-	for _, adapter := range d.adapters() {
-		identified, ok := adapter.(indexer.SiteIDAdapter)
-		if !ok || identified.SiteID() != siteID {
-			continue
-		}
-		selectedAdapter = adapter
-		resolver, _ = adapter.(indexer.DownloadResolver)
-		break
+	if d.SiteService == nil {
+		writeError(w, http.StatusNotFound, "站点资源下载器不存在")
+		return
 	}
-	if resolver == nil {
+	resolver, ok := d.SiteService.DownloadResolverForSite(siteID)
+	if !ok {
 		writeError(w, http.StatusNotFound, "站点资源下载器不存在")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), d.Config.RequestTimeout)
 	defer cancel()
-	if proxied, ok := selectedAdapter.(indexer.SiteProxyAdapter); ok && proxied.UseSiteProxy() {
-		ctx = indexer.WithSiteProxy(ctx, true)
-	}
 	download, err := resolver.ResolveDownload(ctx, resourceID)
 	if err != nil {
 		if d.Logger != nil {
@@ -389,7 +379,7 @@ func (d Dependencies) streamSearch(w http.ResponseWriter, r *http.Request, keywo
 }
 
 func (d Dependencies) streamSearchWithTarget(w http.ResponseWriter, r *http.Request, keyword string, target *searchMediaTarget) {
-	adapters, err := selectSearchAdapters(d.adapters(), r.URL.Query().Get("sites"))
+	siteIDs, err := d.selectSearchSiteIDs(r.URL.Query().Get("sites"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -416,34 +406,47 @@ func (d Dependencies) streamSearchWithTarget(w http.ResponseWriter, r *http.Requ
 	}
 	if !writeEvent(map[string]any{
 		"type": "progress", "stage": "searching", "value": 0,
-		"text":  fmt.Sprintf("开始搜索，共 %d 个站点 ...", len(adapters)),
-		"items": []any{}, "finished": 0, "total": len(adapters),
+		"text":  fmt.Sprintf("开始搜索，共 %d 个站点 ...", len(siteIDs)),
+		"items": []any{}, "finished": 0, "total": len(siteIDs),
 	}) {
 		return
 	}
 
-	if d.Search == nil {
+	if d.SiteService == nil || len(siteIDs) == 0 {
 		writeEvent(searchDoneEvent(0))
 		return
 	}
 	parseOpts := d.mediaParseOptions(ctx, nil)
 	filterCtx := d.loadSearchFilterContext(ctx, target, parseOpts)
-	finished, totalItems := 0, 0
-	resources, searchErr := d.Search.Search(ctx, adapters, indexer.Query{Keyword: keyword, Page: page, Limit: 100}, func(event indexer.Event) {
+	finished, totalItems, totalRaw := 0, 0, 0
+	imdbID := ""
+	if target != nil {
+		imdbID = strings.TrimSpace(target.imdbID)
+	}
+	_, searchErr := d.SiteService.Search(ctx, sitesvc.SearchRequest{
+		Keyword: keyword, IMDBID: imdbID, SiteIDs: siteIDs, Page: page, MaxPages: 1, Limit: 100,
+	}, func(res sitesvc.SiteResult) {
 		if ctx.Err() != nil {
 			return
 		}
 		finished++
-		filteredResources := filterCtx.filterResources(event.Resources, d.Logger)
+		totalRaw += len(res.Resources)
+		filteredResources := filterCtx.filterResources(res.Resources, d.Logger)
 		items := searchContextsWithTargetAndOptions(filteredResources, d.Config.Location, target, parseOpts)
 		totalItems += len(items)
 		if len(items) == 0 {
-			payload := searchAppendEvent(event.Site, nil, finished, len(adapters), totalItems)
-			if event.Error != "" {
-				if d.Logger != nil {
-					d.Logger.Warn("流式站点搜索失败", "site", event.Site, "keyword", keyword, "error", event.Error)
+			payload := searchAppendEvent(res.Site, nil, finished, len(siteIDs), totalItems)
+			payload["site_id"] = res.SiteID
+			payload["status"] = string(res.Status)
+			if res.Status.IsFailure() {
+				errMsg := res.Message
+				if errMsg == "" {
+					errMsg = res.Status.Label()
 				}
-				payload["message"] = event.Error
+				if d.Logger != nil {
+					d.Logger.Warn("流式站点搜索失败", "site_id", res.SiteID, "site", res.Site, "status", res.Status, "keyword", keyword, "error", errMsg)
+				}
+				payload["message"] = errMsg
 				payload["success"] = false
 			}
 			_ = writeEvent(payload)
@@ -451,19 +454,22 @@ func (d Dependencies) streamSearchWithTarget(w http.ResponseWriter, r *http.Requ
 		}
 		for start := 0; start < len(items); start += searchSSEBatchSize {
 			end := min(start+searchSSEBatchSize, len(items))
-			if !writeEvent(searchAppendEvent(event.Site, items[start:end], finished, len(adapters), totalItems)) {
+			payload := searchAppendEvent(res.Site, items[start:end], finished, len(siteIDs), totalItems)
+			payload["site_id"] = res.SiteID
+			payload["status"] = string(res.Status)
+			if !writeEvent(payload) {
 				return
 			}
 		}
 	})
-	if searchErr != nil && !errors.Is(searchErr, context.Canceled) && !errors.Is(searchErr, indexer.ErrAllSitesFailed) {
+	if searchErr != nil && !errors.Is(searchErr, context.Canceled) && !errors.Is(searchErr, siteservice.ErrAllSitesFailed) {
 		writeEvent(map[string]any{"type": "error", "success": false, "message": searchErr.Error()})
 		return
 	}
 	if ctx.Err() != nil {
 		return
 	}
-	doneCount := len(resources)
+	doneCount := totalRaw
 	if len(filterCtx.requestedGroups) > 0 {
 		doneCount = totalItems
 	}
@@ -475,12 +481,12 @@ func (d Dependencies) searchJSON(w http.ResponseWriter, r *http.Request, keyword
 }
 
 func (d Dependencies) searchJSONWithTarget(w http.ResponseWriter, r *http.Request, keyword string, target *searchMediaTarget) {
-	adapters, err := selectSearchAdapters(d.adapters(), r.URL.Query().Get("sites"))
+	siteIDs, err := d.selectSearchSiteIDs(r.URL.Query().Get("sites"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if d.Search == nil {
+	if d.SiteService == nil || len(siteIDs) == 0 {
 		writeError(w, http.StatusOK, "未搜索到任何资源")
 		return
 	}
@@ -493,47 +499,40 @@ func (d Dependencies) searchJSONWithTarget(w http.ResponseWriter, r *http.Reques
 		maxPages = 5
 	}
 	keywords := d.expandSearchKeywords(keyword, target)
-	var (
-		resources     []indexer.Resource
-		lastSearchErr error
-	)
-	seen := make(map[string]struct{})
-	for _, kw := range keywords {
-		for p := 0; p < maxPages; p++ {
-			batch, err := d.Search.Search(r.Context(), adapters, indexer.Query{
-				Keyword: kw, Page: startPage + p, Limit: 100,
-			}, func(event indexer.Event) {
-				if event.Error != "" && d.Logger != nil {
-					d.Logger.Warn("站点搜索失败", "site", event.Site, "keyword", kw, "page", startPage+p, "error", event.Error)
-				}
-			})
-			if err != nil {
-				lastSearchErr = err
-				if !errors.Is(err, indexer.ErrAllSitesFailed) && len(resources) == 0 {
-					writeError(w, http.StatusInternalServerError, "搜索资源失败")
-					return
-				}
-				break
-			}
-			for _, res := range batch {
-				key := res.DownloadURL
-				if key == "" {
-					key = fmt.Sprintf("%d:%s", res.SiteID, res.Title)
-				}
-				if _, dup := seen[key]; dup {
-					continue
-				}
-				seen[key] = struct{}{}
-				resources = append(resources, res)
-			}
-			if len(batch) == 0 {
-				break
-			}
-		}
+	imdbID := ""
+	if target != nil {
+		imdbID = strings.TrimSpace(target.imdbID)
 	}
-	if len(resources) == 0 && lastSearchErr != nil {
-		if errors.Is(lastSearchErr, indexer.ErrAllSitesFailed) {
-			writeError(w, http.StatusBadGateway, "搜索资源失败: "+lastSearchErr.Error())
+	siteResults, searchErr := d.SiteService.Search(r.Context(), sitesvc.SearchRequest{
+		Keyword:  keyword,
+		Keywords: keywords,
+		IMDBID:   imdbID,
+		SiteIDs:  siteIDs,
+		Page:     startPage,
+		MaxPages: maxPages,
+		Limit:    100,
+	}, func(res sitesvc.SiteResult) {
+		if res.Status.IsFailure() && d.Logger != nil {
+			d.Logger.Warn("站点搜索失败", "site_id", res.SiteID, "site", res.Site, "status", res.Status, "keyword", keyword, "error", res.Message)
+		}
+	})
+	var resources []sitesvc.Resource
+	var statusNotes []string
+	for _, sr := range siteResults {
+		if sr.Status.IsFailure() {
+			reason := sr.Message
+			if reason == "" {
+				reason = sr.Status.Label()
+			}
+			statusNotes = append(statusNotes, fmt.Sprintf("%s(%s): %s", sr.Site, sr.Status.Label(), reason))
+			continue
+		}
+		resources = append(resources, sr.Resources...)
+	}
+	resources = siteservice.DeduplicateResources(resources)
+	if len(resources) == 0 && searchErr != nil {
+		if errors.Is(searchErr, siteservice.ErrAllSitesFailed) {
+			writeError(w, http.StatusBadGateway, "搜索资源失败: "+searchErr.Error())
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "搜索资源失败")
@@ -543,52 +542,58 @@ func (d Dependencies) searchJSONWithTarget(w http.ResponseWriter, r *http.Reques
 	filterCtx := d.loadSearchFilterContext(r.Context(), target, parseOpts)
 	resources = filterCtx.filterResources(resources, d.Logger)
 	if len(resources) == 0 {
-		writeError(w, http.StatusOK, "未搜索到任何资源")
+		msg := "未搜索到任何资源"
+		if len(statusNotes) > 0 {
+			msg = "未搜索到任何资源（" + strings.Join(statusNotes, "；") + "）"
+		}
+		writeError(w, http.StatusOK, msg)
 		return
 	}
 	writeSuccess(w, searchContextsWithTargetAndOptions(resources, d.Config.Location, target, parseOpts))
 }
 
-func (d Dependencies) adapters() []indexer.Adapter {
-	if d.SearchRegistry != nil {
-		return d.SearchRegistry.Snapshot()
+func (d Dependencies) selectSearchSiteIDs(sitesParam string) ([]int, error) {
+	var loaded []sitesvc.UserSetting
+	if d.SiteService != nil {
+		loaded = d.SiteService.EnabledSiteSettings()
 	}
-	return append([]indexer.Adapter(nil), d.SearchAdapters...)
-}
-
-func selectSearchAdapters(adapters []indexer.Adapter, sites string) ([]indexer.Adapter, error) {
-	if strings.TrimSpace(sites) == "" {
-		return adapters, nil
+	if strings.TrimSpace(sitesParam) == "" {
+		ids := make([]int, 0, len(loaded))
+		for _, s := range loaded {
+			if s.Searchable {
+				ids = append(ids, s.SiteID)
+			}
+		}
+		return ids, nil
 	}
 	allowed := make(map[int]struct{})
-	for _, raw := range strings.Split(sites, ",") {
+	orderedAllowed := make([]int, 0)
+	for _, raw := range strings.Split(sitesParam, ",") {
 		id, err := strconv.Atoi(strings.TrimSpace(raw))
 		if err != nil || id <= 0 {
 			return nil, errors.New("sites必须是逗号分隔的正整数")
 		}
-		allowed[id] = struct{}{}
-	}
-	selected := make([]indexer.Adapter, 0, len(adapters))
-	foundIDs := make(map[int]struct{}, len(allowed))
-	for _, adapter := range adapters {
-		identified, ok := adapter.(indexer.SiteIDAdapter)
-		if !ok {
-			continue
-		}
-		if _, ok := allowed[identified.SiteID()]; ok {
-			selected = append(selected, adapter)
-			foundIDs[identified.SiteID()] = struct{}{}
+		if _, dup := allowed[id]; !dup {
+			allowed[id] = struct{}{}
+			orderedAllowed = append(orderedAllowed, id)
 		}
 	}
-	if len(foundIDs) < len(allowed) {
-		var missing []int
-		for id := range allowed {
-			if _, ok := foundIDs[id]; !ok {
-				missing = append(missing, id)
-			}
+	loadedMap := make(map[int]struct{}, len(loaded))
+	for _, s := range loaded {
+		loadedMap[s.SiteID] = struct{}{}
+	}
+	selected := make([]int, 0, len(orderedAllowed))
+	var missing []int
+	for _, id := range orderedAllowed {
+		if _, ok := loadedMap[id]; ok {
+			selected = append(selected, id)
+		} else {
+			missing = append(missing, id)
 		}
+	}
+	if len(missing) > 0 {
 		sort.Ints(missing)
-		slog.Warn("搜索跳过不可用站点（站点未启用或缺少 Cookie/API Key）", "missing_sites", missing, "loaded_sites", len(selected))
+		slog.Warn("搜索跳过不可用站点（站点未启用或未添加）", "missing_sites", missing, "loaded_sites", len(selected))
 	}
 	return selected, nil
 }
@@ -639,7 +644,7 @@ func (d Dependencies) loadSearchFilterContext(ctx context.Context, target *searc
 	return fc
 }
 
-func (fc searchFilterContext) filterResources(resources []indexer.Resource, logger interface{ Warn(string, ...any) }) []indexer.Resource {
+func (fc searchFilterContext) filterResources(resources []sitesvc.Resource, logger interface{ Warn(string, ...any) }) []sitesvc.Resource {
 	if len(fc.requestedGroups) == 0 || len(resources) == 0 {
 		return resources
 	}
@@ -660,7 +665,7 @@ func (fc searchFilterContext) filterResources(resources []indexer.Resource, logg
 		}
 		return resources
 	}
-	out := make([]indexer.Resource, len(filtered))
+	out := make([]sitesvc.Resource, len(filtered))
 	for i, item := range filtered {
 		out[i] = item.Resource
 	}
@@ -673,15 +678,15 @@ func (fc searchFilterContext) filterResources(resources []indexer.Resource, logg
 	return out
 }
 
-func searchContexts(resources []indexer.Resource, location *time.Location) []map[string]any {
+func searchContexts(resources []sitesvc.Resource, location *time.Location) []map[string]any {
 	return searchContextsWithTarget(resources, location, nil)
 }
 
-func searchContextsWithTarget(resources []indexer.Resource, location *time.Location, target *searchMediaTarget) []map[string]any {
+func searchContextsWithTarget(resources []sitesvc.Resource, location *time.Location, target *searchMediaTarget) []map[string]any {
 	return searchContextsWithTargetAndOptions(resources, location, target, media.Options{})
 }
 
-func searchContextsWithTargetAndOptions(resources []indexer.Resource, location *time.Location, target *searchMediaTarget, parseOpts media.Options) []map[string]any {
+func searchContextsWithTargetAndOptions(resources []sitesvc.Resource, location *time.Location, target *searchMediaTarget, parseOpts media.Options) []map[string]any {
 	items := make([]map[string]any, 0, len(resources))
 	for _, resource := range resources {
 		parsed := media.ParseWithSubtitle(resource.Title, resource.Description, parseOpts)
@@ -729,7 +734,7 @@ func searchContextsWithTargetAndOptions(resources []indexer.Resource, location *
 	return items
 }
 
-func localResourceEnclosure(resource indexer.Resource) string {
+func localResourceEnclosure(resource sitesvc.Resource) string {
 	if resource.SiteID <= 0 || strings.TrimSpace(resource.DownloadID) == "" {
 		return ""
 	}

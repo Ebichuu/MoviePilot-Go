@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 )
 
@@ -20,7 +20,7 @@ func TestSelectCandidatesFiltersResources(t *testing.T) {
 		SiteIDs: []int{2}, Include: []string{"WEB-DL"}, Exclude: []string{"CAM"},
 		Filter: "HEVC & (1080P | 2160P)", MissingEpisodes: []Episode{{Season: 1, Episode: 2}},
 	}
-	resources := []indexer.Resource{
+	resources := []site.Resource{
 		candidateResource(2, "accepted", "Example.Show.S01E02.2026.1080p.WEB-DL.HEVC", 4, time.Time{}),
 		candidateResource(1, "wrong-site", "Example.Show.S01E02.2026.1080p.WEB-DL.HEVC", 40, time.Time{}),
 		candidateResource(2, "wrong-title", "Other.Show.S01E02.2026.1080p.WEB-DL.HEVC", 40, time.Time{}),
@@ -49,7 +49,7 @@ func TestSelectCandidatesAppliesV2ReleasePatternsAsRequiredFilters(t *testing.T)
 		Title: "Example Movie", MediaType: media.TypeMovie,
 		Quality: "WEB-?DL|WEB-?RIP", Resolution: "1080[pi]|x1080", Effect: "HDR10|DOVI",
 	}
-	resources := []indexer.Resource{
+	resources := []site.Resource{
 		candidateResource(1, "accepted", "Example.Movie.2026.1080p.WEB-DL.HDR10", 1, time.Time{}),
 		candidateResource(1, "wrong-quality", "Example.Movie.2026.1080p.BluRay.HDR10", 10, time.Time{}),
 		candidateResource(1, "wrong-resolution", "Example.Movie.2026.2160p.WEB-DL.HDR10", 10, time.Time{}),
@@ -79,7 +79,7 @@ func TestSelectCandidatesMatchesV2AdditionalFilterFields(t *testing.T) {
 		Title: "Example Movie", MediaType: media.TypeMovie,
 		Include: []string{`Chinese subtitle.*official.*免费`},
 		Exclude: []string{"must-not-be-filtered"},
-	}, []indexer.Resource{accepted})
+	}, []site.Resource{accepted})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestSelectCandidatesMatchesV2ReleasePatternsAgainstTitleOnly(t *testing.T) 
 	got, err := SelectCandidates(Query{
 		Title: "Example Movie", MediaType: media.TypeMovie,
 		Quality: "WEB-DL", Resolution: "1080p", Effect: "HDR10",
-	}, []indexer.Resource{resource})
+	}, []site.Resource{resource})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestSelectCandidatesAppliesIncludeAndExcludeRegularExpressions(t *testing.T
 		Title: "Example Movie", MediaType: media.TypeMovie,
 		Include: []string{"WEB-?DL", "10BIT|HDR"}, Exclude: []string{"CAM|TELESYNC"},
 	}
-	resources := []indexer.Resource{
+	resources := []site.Resource{
 		candidateResource(1, "accepted", "Example.Movie.2026.1080p.WEB-DL.10bit", 1, time.Time{}),
 		candidateResource(1, "missing-include", "Example.Movie.2026.1080p.WEB-DL.SDR", 10, time.Time{}),
 		candidateResource(1, "excluded", "Example.Movie.2026.1080p.WEB-DL.10bit.CAM", 10, time.Time{}),
@@ -126,7 +126,7 @@ func TestSelectCandidatesAppliesIncludeAndExcludeRegularExpressions(t *testing.T
 
 func TestSelectCandidatesSupportsV2PythonStyleRegularExpressions(t *testing.T) {
 	t.Parallel()
-	resources := []indexer.Resource{
+	resources := []site.Resource{
 		candidateResource(1, "accepted", "Example.Movie.2026.BluRay.RIP", 1, time.Time{}),
 		candidateResource(1, "excluded", "Example.Movie.2026.WEB-RIP", 1, time.Time{}),
 	}
@@ -192,7 +192,7 @@ func TestSelectCandidatesAcceptsPatternBoundariesAndUsesAllFilterTextSources(t *
 	got, err := SelectCandidates(Query{
 		Title: "Example Movie", MediaType: media.TypeMovie,
 		Include: []string{"HDR10", "WEB-DL"},
-	}, []indexer.Resource{accepted, rejected})
+	}, []site.Resource{accepted, rejected})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +212,7 @@ func TestSelectCandidatesMatchesAliasesAndIMDBIdentity(t *testing.T) {
 	got, err := SelectCandidates(Query{
 		Title: "Local Title", Aliases: []string{"Example Movie"}, Year: "2026",
 		MediaType: media.TypeMovie, IMDBID: "tt1234567",
-	}, []indexer.Resource{alias, exactID, wrongID})
+	}, []site.Resource{alias, exactID, wrongID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func TestSelectCandidatesMatchesMissingEpisodes(t *testing.T) {
 			{Season: 1, Episode: 2}, {Season: 1, Episode: 3}, {Season: 1, Episode: 4},
 		},
 	}
-	resources := []indexer.Resource{
+	resources := []site.Resource{
 		candidateResource(1, "episode-one", "Example.Show.S01E01.1080p.WEB-DL", 10, time.Time{}),
 		candidateResource(1, "episode-two", "Example.Show.S01E02.1080p.WEB-DL", 10, time.Time{}),
 		candidateResource(1, "episode-range", "Example.Show.S01E02-S01E03.1080p.WEB-DL", 10, time.Time{}),
@@ -263,7 +263,7 @@ func TestSelectCandidatesSupportsSpecialSeason(t *testing.T) {
 	got, err := SelectCandidates(Query{
 		Title: "Example Show", MediaType: media.TypeTV, Season: &season,
 		MissingEpisodes: []Episode{{Season: 0, Episode: 1}},
-	}, []indexer.Resource{
+	}, []site.Resource{
 		candidateResource(1, "special", "Example.Show.S00E01.1080p.WEB-DL", 1, time.Time{}),
 		candidateResource(1, "regular", "Example.Show.S01E01.1080p.WEB-DL", 1, time.Time{}),
 	})
@@ -284,7 +284,7 @@ func TestMatchV2DownloadCandidatesV2SeasonAndTorrentParity(t *testing.T) {
 		singleTarget, err := MatchV2DownloadCandidates(Query{
 			Title: "Breaking Bad", MediaType: media.TypeTV, Season: &season1,
 			MissingEpisodes: []Episode{{Season: 1, Episode: 1}, {Season: 1, Episode: 2}},
-		}, []indexer.Resource{pack})
+		}, []site.Resource{pack})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -295,7 +295,7 @@ func TestMatchV2DownloadCandidatesV2SeasonAndTorrentParity(t *testing.T) {
 		bothTargets, err := MatchV2DownloadCandidates(Query{
 			Title: "Breaking Bad", MediaType: media.TypeTV,
 			MissingEpisodes: []Episode{{Season: 1, Episode: 1}, {Season: 2, Episode: 1}},
-		}, []indexer.Resource{pack})
+		}, []site.Resource{pack})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -305,7 +305,7 @@ func TestMatchV2DownloadCandidatesV2SeasonAndTorrentParity(t *testing.T) {
 	})
 
 	t.Run("movie year allows plus minus one and rejects missing year", func(t *testing.T) {
-		resources := []indexer.Resource{
+		resources := []site.Resource{
 			candidateResource(1, "minus2", "Inception.2008.1080p.BluRay", 1, time.Time{}),
 			candidateResource(1, "minus1", "Inception.2009.1080p.BluRay", 1, time.Time{}),
 			candidateResource(1, "exact", "Inception.2010.1080p.BluRay", 1, time.Time{}),
@@ -334,7 +334,7 @@ func TestMatchV2DownloadCandidatesV2SeasonAndTorrentParity(t *testing.T) {
 
 		gotMovie, err := MatchV2DownloadCandidates(Query{
 			Title: "Inception", Year: "2010", MediaType: media.TypeMovie,
-		}, []indexer.Resource{tvCatMovie, enTvCatMovie, okMovie})
+		}, []site.Resource{tvCatMovie, enTvCatMovie, okMovie})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -349,7 +349,7 @@ func TestMatchV2DownloadCandidatesV2SeasonAndTorrentParity(t *testing.T) {
 
 		gotTV, err := MatchV2DownloadCandidates(Query{
 			Title: "Breaking Bad", MediaType: media.TypeTV,
-		}, []indexer.Resource{movieCatTV, okTV})
+		}, []site.Resource{movieCatTV, okTV})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -367,7 +367,7 @@ func TestSelectCandidatesUsesDeterministicSortAndDeduplication(t *testing.T) {
 		Title: "Example Movie", MediaType: media.TypeMovie, SiteIDs: []int{2, 1},
 		QualityOrder: []string{"1080P", "2160P"},
 	}
-	resources := []indexer.Resource{
+	resources := []site.Resource{
 		candidateResource(1, "site-one", "Example.Movie.2026.2160p.BluRay.REMUX", 100, newer),
 		candidateResource(2, "preferred-quality", "Example.Movie.2026.1080p.WEB-DL", 2, older),
 		candidateResource(2, "more-seeders", "Example.Movie.2026.1080p.WEB-DL", 20, older),
@@ -380,7 +380,7 @@ func TestSelectCandidatesUsesDeterministicSortAndDeduplication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reversedInput := append([]indexer.Resource(nil), resources...)
+	reversedInput := append([]site.Resource(nil), resources...)
 	for left, right := 0, len(reversedInput)-1; left < right; left, right = left+1, right-1 {
 		reversedInput[left], reversedInput[right] = reversedInput[right], reversedInput[left]
 	}
@@ -428,7 +428,7 @@ func TestSelectCandidatesReturnsStableOpaqueKeys(t *testing.T) {
 
 func TestSelectCandidatesEnforcesBounds(t *testing.T) {
 	t.Parallel()
-	resources := make([]indexer.Resource, MaxCandidateLimit+25)
+	resources := make([]site.Resource, MaxCandidateLimit+25)
 	for index := range resources {
 		resources[index] = candidateResource(1, fmt.Sprintf("resource-%03d", index), "Example.Movie.2026.1080p.WEB-DL", index, time.Time{})
 	}
@@ -440,7 +440,7 @@ func TestSelectCandidatesEnforcesBounds(t *testing.T) {
 		t.Fatalf("candidate count = %d, want %d", len(got), MaxCandidateLimit)
 	}
 
-	tooMany := make([]indexer.Resource, maxCandidateInputs+1)
+	tooMany := make([]site.Resource, maxCandidateInputs+1)
 	if _, err := SelectCandidates(Query{Title: "Example Movie", MediaType: media.TypeMovie}, tooMany); !errors.Is(err, ErrTooManyCandidateInputs) {
 		t.Fatalf("large input error = %v", err)
 	}
@@ -449,9 +449,9 @@ func TestSelectCandidatesEnforcesBounds(t *testing.T) {
 func TestMatchV2DownloadCandidatesPreservesOrderWithoutPreSortLimit(t *testing.T) {
 	t.Parallel()
 
-	resources := make([]indexer.Resource, MaxCandidateLimit+1)
+	resources := make([]site.Resource, MaxCandidateLimit+1)
 	for index := range resources {
-		resources[index] = indexer.Resource{
+		resources[index] = site.Resource{
 			SiteID:     1,
 			Site:       "Fixture",
 			Title:      "Example Movie 2026 1080p WEB-DL",
@@ -481,7 +481,7 @@ func TestMatchV2DownloadCandidatesPreservesOrderWithoutPreSortLimit(t *testing.T
 func TestMatchV2DownloadCandidatesKeepsFirstDuplicate(t *testing.T) {
 	t.Parallel()
 
-	resources := []indexer.Resource{
+	resources := []site.Resource{
 		{SiteID: 1, Site: "First", Title: "Example Movie 2026", DownloadID: "same", Seeders: 1},
 		{SiteID: 1, Site: "Second", Title: "Example Movie 2026", DownloadID: "same", Seeders: 999},
 	}
@@ -527,7 +527,7 @@ func FuzzCandidateKeyIsStableAndOpaque(f *testing.F) {
 	f.Add("torrent?id=1&passkey=secret")
 	f.Add("")
 	f.Fuzz(func(t *testing.T, locator string) {
-		resource := indexer.Resource{SiteID: 1, Site: "fixture", DownloadID: locator}
+		resource := site.Resource{SiteID: 1, Site: "fixture", DownloadID: locator}
 		if strings.TrimSpace(locator) == "" {
 			resource.DownloadURL = "https://fixture.invalid/download"
 		}
@@ -552,13 +552,13 @@ func FuzzSelectCandidatesIsOrderIndependent(f *testing.F) {
 		if strings.TrimSpace(secondID) == "" {
 			secondID = "second"
 		}
-		resources := []indexer.Resource{
+		resources := []site.Resource{
 			candidateResource(1, firstID, "Example.Movie.2026.1080p.WEB-DL", int(firstSeeders), time.Unix(1, 0)),
 			candidateResource(1, secondID, "Example.Movie.2026.2160p.BluRay", int(secondSeeders), time.Unix(2, 0)),
 		}
 		query := Query{Title: "Example Movie", MediaType: media.TypeMovie}
 		forward, forwardErr := SelectCandidates(query, resources)
-		reverse, reverseErr := SelectCandidates(query, []indexer.Resource{resources[1], resources[0]})
+		reverse, reverseErr := SelectCandidates(query, []site.Resource{resources[1], resources[0]})
 		if forwardErr != nil || reverseErr != nil {
 			t.Fatalf("SelectCandidates() errors = (%v, %v)", forwardErr, reverseErr)
 		}
@@ -569,7 +569,7 @@ func FuzzSelectCandidatesIsOrderIndependent(f *testing.F) {
 }
 
 func BenchmarkSelectCandidates(b *testing.B) {
-	resources := make([]indexer.Resource, 1_000)
+	resources := make([]site.Resource, 1_000)
 	for index := range resources {
 		resources[index] = candidateResource(1, fmt.Sprintf("resource-%04d", index), "Example.Movie.2026.1080p.WEB-DL.HEVC", index%100, time.Unix(int64(index), 0))
 	}
@@ -582,8 +582,8 @@ func BenchmarkSelectCandidates(b *testing.B) {
 	}
 }
 
-func candidateResource(siteID int, downloadID, title string, seeders int, publishedAt time.Time) indexer.Resource {
-	return indexer.Resource{
+func candidateResource(siteID int, downloadID, title string, seeders int, publishedAt time.Time) site.Resource {
+	return site.Resource{
 		SiteID: siteID, Site: fmt.Sprintf("site-%d", siteID), Title: title,
 		DetailURL: "https://fixture.invalid/details/" + downloadID, DownloadID: downloadID,
 		Seeders: seeders, PublishedAt: publishedAt,

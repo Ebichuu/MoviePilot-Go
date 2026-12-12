@@ -355,7 +355,7 @@ func TestWorkflowRuntimeInvokesGoPluginActions(t *testing.T) {
 		t.Fatalf("Enable() error = %v", err)
 	}
 
-	rt := newWorkflowRuntime(nil, nil, nil, nil, nil)
+	rt := newWorkflowRuntime(nil, nil, nil, nil)
 	rt.SetPluginRegistry(reg)
 
 	actions := rt.ListPluginActions("")

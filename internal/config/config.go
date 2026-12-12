@@ -33,7 +33,7 @@ const (
 	defaultShutdownTimeout     = 30 * time.Second
 	defaultMaxRequestBody      = 4 << 20
 	defaultMaxResponseBody     = 8 << 20
-	defaultSearchWorkers       = 8
+	defaultSearchWorkers       = 20
 	defaultOrganizeWorkers     = 4
 	defaultScrapeWorkers       = 4
 	defaultMetadataWorkers     = 12
@@ -355,7 +355,7 @@ func Load() (Config, error) {
 	if err := parseInt64Field(lookup("MOVIEPILOT_MAX_RESPONSE_BODY"), &cfg.MaxResponseBody, "MOVIEPILOT_MAX_RESPONSE_BODY"); err != nil {
 		return Config{}, err
 	}
-	if err := parseIntField(lookup("MOVIEPILOT_SEARCH_WORKERS"), &cfg.SearchWorkers, "MOVIEPILOT_SEARCH_WORKERS"); err != nil {
+	if err := parseIntField(lookup("MOVIEPILOT_SEARCH_WORKERS", "SEARCH_WORKERS"), &cfg.SearchWorkers, "MOVIEPILOT_SEARCH_WORKERS"); err != nil {
 		return Config{}, err
 	}
 	if err := parseIntField(lookup("MOVIEPILOT_ORGANIZE_WORKERS"), &cfg.OrganizeWorkers, "MOVIEPILOT_ORGANIZE_WORKERS"); err != nil {

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/indexer"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
@@ -177,7 +177,7 @@ func (d Dependencies) systemRuleTest(w http.ResponseWriter, r *http.Request) {
 
 	candidate := subscription.Candidate{
 		Key:      "ruletest",
-		Resource: indexer.Resource{Title: title, Description: subtitle},
+		Resource: sitesvc.Resource{Title: title, Description: subtitle},
 		Parsed:   parsed,
 	}
 	eval, err := subscription.EvaluateBestVersionUpgrade(
