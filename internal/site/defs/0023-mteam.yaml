@@ -1,0 +1,38 @@
+id: 23
+key: mteam
+name: M-Team
+chinese_name: 馒头
+aka:
+  - MTeam
+  - M-Team - TP
+  - 馒头
+founded_at: "2012-02-28"
+urls:
+  - https://kp.m-team.cc/
+  - https://zp.m-team.io/
+  - https://ob.m-team.cc/
+  - https://h5.m-team.cc/
+legacy_urls:
+  - https://pt.m-team.cc/
+  - https://tp.m-team.cc/
+  - https://xp.m-team.cc/
+  - https://ap.m-team.cc/
+  - https://next.m-team.cc/
+api_url: https://api.m-team.cc
+public: false
+schema: mTorrent
+custom_handler: mteam
+timezone_offset: "+0800"
+user_inputs:
+  - name: apikey
+    label: API Key
+    hint: 在 M-Team 控制台「实验室 → 存取令牌」中生成
+    required: true
+    secret: true
+min_rss_interval: 15
+verified: true
+source:
+  project: PT-depiler
+  file: definitions/mteam.ts
+  version: 1
+  license: MIT
