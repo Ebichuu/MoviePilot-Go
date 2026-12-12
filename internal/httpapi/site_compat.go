@@ -624,7 +624,11 @@ func (d Dependencies) siteResources(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var siteDomain, siteAdapter string
+	var (
+		siteDomain  string
+		siteAdapter string
+		siteProxy   bool
+	)
 	if store := d.siteStore(); store != nil {
 		site, siteErr := store.RuntimeSiteByID(r.Context(), siteID)
 		if errors.Is(siteErr, pgx.ErrNoRows) {
@@ -638,8 +642,17 @@ func (d Dependencies) siteResources(w http.ResponseWriter, r *http.Request) {
 		}
 		siteDomain = siteStatisticDomain(site)
 		siteAdapter = site.Adapter
+		siteProxy = configInt(site.Config, "proxy", 0) != 0
 		if len(adapters) == 0 && d.BuildSiteAdapter != nil {
-			if built, buildErr := d.BuildSiteAdapter(site); buildErr == nil && built != nil {
+			built, buildErr := d.BuildSiteAdapter(site)
+			if buildErr != nil {
+				if d.Logger != nil {
+					d.Logger.Warn("构建站点适配器失败", "site_id", siteID, "site", site.Name, "adapter", site.Adapter, "error", buildErr)
+				}
+				writeError(w, http.StatusBadGateway, "站点适配器初始化失败: "+buildErr.Error())
+				return
+			}
+			if built != nil {
 				adapters = []indexer.Adapter{built}
 			}
 		}
@@ -648,16 +661,31 @@ func (d Dependencies) siteResources(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, []any{})
 		return
 	}
-	resources, err := d.Search.Search(r.Context(), adapters, indexer.Query{
-		Keyword: strings.TrimSpace(r.URL.Query().Get("keyword")),
-		Page:    parseSearchPage(r.URL.Query().Get("page")),
-		Limit:   100,
-	}, nil)
+	rawCat := strings.TrimSpace(r.URL.Query().Get("cat"))
+	keyword := strings.TrimSpace(r.URL.Query().Get("keyword"))
+	searchCtx := r.Context()
+	if siteProxy {
+		searchCtx = indexer.WithSiteProxy(searchCtx, true)
+	}
+	resources, err := d.Search.Search(searchCtx, adapters, indexer.Query{
+		Keyword:    keyword,
+		Categories: parseSearchCategories(rawCat),
+		Page:       parseSearchPage(r.URL.Query().Get("page")),
+		Limit:      100,
+	}, func(event indexer.Event) {
+		if event.Error != "" && d.Logger != nil {
+			d.Logger.Warn("浏览站点资源失败", "site_id", siteID, "site", event.Site, "keyword", keyword, "cat", rawCat, "error", event.Error)
+		}
+	})
 	if err != nil {
+		if errors.Is(err, indexer.ErrAllSitesFailed) {
+			writeError(w, http.StatusBadGateway, "浏览站点资源失败: "+err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "浏览站点资源失败")
 		return
 	}
-	if rawCat := strings.TrimSpace(r.URL.Query().Get("cat")); rawCat != "" {
+	if rawCat != "" {
 		resources = d.filterSiteResourcesByCategory(r.Context(), siteDomain, siteAdapter, rawCat, resources)
 	}
 	contexts := searchContexts(resources, d.Config.Location)
@@ -704,14 +732,80 @@ func siteResourceRequestOrigin(r *http.Request) string {
 	return scheme + "://" + host
 }
 
+func parseSearchCategories(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	out := make([]string, 0)
+	for _, part := range strings.Split(raw, ",") {
+		token := strings.TrimSpace(part)
+		if token == "" {
+			continue
+		}
+		key := strings.ToLower(token)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, token)
+	}
+	return out
+}
+
+func expandCategoryAliases(label string, allowed map[string]struct{}) {
+	lower := strings.ToLower(strings.TrimSpace(label))
+	if lower == "" {
+		return
+	}
+	allowed[lower] = struct{}{}
+	tokens := strings.FieldsFunc(lower, func(r rune) bool {
+		switch r {
+		case '/', '(', ')', '（', '）', '-', '_', ' ', ',', '，':
+			return true
+		default:
+			return false
+		}
+	})
+	for _, tok := range tokens {
+		switch tok {
+		case "movie", "movies", "电影":
+			allowed["movie"] = struct{}{}
+			allowed["movies"] = struct{}{}
+			allowed["电影"] = struct{}{}
+		case "tv", "series", "电视剧", "影剧":
+			allowed["tv"] = struct{}{}
+			allowed["电视剧"] = struct{}{}
+		case "anime", "动漫", "动画":
+			allowed["anime"] = struct{}{}
+			allowed["动漫"] = struct{}{}
+			allowed["动画"] = struct{}{}
+		case "variety", "综艺":
+			allowed["variety"] = struct{}{}
+			allowed["综艺"] = struct{}{}
+		case "doc", "documentary", "纪录片":
+			allowed["doc"] = struct{}{}
+			allowed["documentary"] = struct{}{}
+			allowed["纪录片"] = struct{}{}
+		case "music", "音乐":
+			allowed["music"] = struct{}{}
+			allowed["音乐"] = struct{}{}
+		case "sport", "sports", "体育":
+			allowed["sport"] = struct{}{}
+			allowed["sports"] = struct{}{}
+			allowed["体育"] = struct{}{}
+		}
+	}
+}
+
 func (d Dependencies) filterSiteResourcesByCategory(ctx context.Context, domain, adapter, rawCat string, resources []indexer.Resource) []indexer.Resource {
 	allowed := map[string]struct{}{}
 	selectedIDs := map[string]struct{}{}
 	for _, part := range strings.Split(rawCat, ",") {
 		token := strings.ToLower(strings.TrimSpace(part))
 		if token != "" {
-			allowed[token] = struct{}{}
 			selectedIDs[token] = struct{}{}
+			expandCategoryAliases(token, allowed)
 		}
 	}
 	if len(allowed) == 0 {
@@ -732,14 +826,14 @@ func (d Dependencies) filterSiteResourcesByCategory(ctx context.Context, domain,
 			continue
 		}
 		for _, field := range []string{"cat", "desc"} {
-			if label := strings.ToLower(anyToTrimmedString(cat[field])); label != "" {
-				allowed[label] = struct{}{}
+			if label := anyToTrimmedString(cat[field]); label != "" {
+				expandCategoryAliases(label, allowed)
 			}
 		}
 	}
 	hasCategorizedResource := false
 	for _, res := range resources {
-		if strings.TrimSpace(res.Category) != "" {
+		if strings.TrimSpace(res.Category) != "" || strings.TrimSpace(res.CategoryID) != "" {
 			hasCategorizedResource = true
 			break
 		}
@@ -749,6 +843,13 @@ func (d Dependencies) filterSiteResourcesByCategory(ctx context.Context, domain,
 	}
 	filtered := make([]indexer.Resource, 0, len(resources))
 	for _, res := range resources {
+		catID := strings.ToLower(strings.TrimSpace(res.CategoryID))
+		if catID != "" {
+			if _, ok := selectedIDs[catID]; ok {
+				filtered = append(filtered, res)
+				continue
+			}
+		}
 		cat := strings.ToLower(strings.TrimSpace(res.Category))
 		if cat == "" {
 			continue
@@ -757,11 +858,19 @@ func (d Dependencies) filterSiteResourcesByCategory(ctx context.Context, domain,
 			filtered = append(filtered, res)
 			continue
 		}
+		matched := false
 		for token := range allowed {
 			if strings.Contains(cat, token) {
-				filtered = append(filtered, res)
+				matched = true
 				break
 			}
+			if cat != "未知" && len([]rune(cat)) >= 2 && strings.Contains(token, cat) {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			filtered = append(filtered, res)
 		}
 	}
 	return filtered

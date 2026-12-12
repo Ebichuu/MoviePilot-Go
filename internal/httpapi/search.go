@@ -325,12 +325,16 @@ func (d Dependencies) resolveResourceDownload(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "资源下载参数无效")
 		return
 	}
-	var resolver indexer.DownloadResolver
+	var (
+		selectedAdapter indexer.Adapter
+		resolver        indexer.DownloadResolver
+	)
 	for _, adapter := range d.adapters() {
 		identified, ok := adapter.(indexer.SiteIDAdapter)
 		if !ok || identified.SiteID() != siteID {
 			continue
 		}
+		selectedAdapter = adapter
 		resolver, _ = adapter.(indexer.DownloadResolver)
 		break
 	}
@@ -340,8 +344,14 @@ func (d Dependencies) resolveResourceDownload(w http.ResponseWriter, r *http.Req
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), d.Config.RequestTimeout)
 	defer cancel()
+	if proxied, ok := selectedAdapter.(indexer.SiteProxyAdapter); ok && proxied.UseSiteProxy() {
+		ctx = indexer.WithSiteProxy(ctx, true)
+	}
 	download, err := resolver.ResolveDownload(ctx, resourceID)
 	if err != nil {
+		if d.Logger != nil {
+			d.Logger.Warn("获取站点种子资源失败", "site_id", siteID, "error", err)
+		}
 		writeError(w, http.StatusBadGateway, "获取站点资源失败")
 		return
 	}
@@ -430,6 +440,9 @@ func (d Dependencies) streamSearchWithTarget(w http.ResponseWriter, r *http.Requ
 		if len(items) == 0 {
 			payload := searchAppendEvent(event.Site, nil, finished, len(adapters), totalItems)
 			if event.Error != "" {
+				if d.Logger != nil {
+					d.Logger.Warn("流式站点搜索失败", "site", event.Site, "keyword", keyword, "error", event.Error)
+				}
 				payload["message"] = event.Error
 				payload["success"] = false
 			}
@@ -443,7 +456,7 @@ func (d Dependencies) streamSearchWithTarget(w http.ResponseWriter, r *http.Requ
 			}
 		}
 	})
-	if searchErr != nil && !errors.Is(searchErr, context.Canceled) {
+	if searchErr != nil && !errors.Is(searchErr, context.Canceled) && !errors.Is(searchErr, indexer.ErrAllSitesFailed) {
 		writeEvent(map[string]any{"type": "error", "success": false, "message": searchErr.Error()})
 		return
 	}
@@ -480,15 +493,23 @@ func (d Dependencies) searchJSONWithTarget(w http.ResponseWriter, r *http.Reques
 		maxPages = 5
 	}
 	keywords := d.expandSearchKeywords(keyword, target)
-	var resources []indexer.Resource
+	var (
+		resources     []indexer.Resource
+		lastSearchErr error
+	)
 	seen := make(map[string]struct{})
 	for _, kw := range keywords {
 		for p := 0; p < maxPages; p++ {
 			batch, err := d.Search.Search(r.Context(), adapters, indexer.Query{
 				Keyword: kw, Page: startPage + p, Limit: 100,
-			}, nil)
+			}, func(event indexer.Event) {
+				if event.Error != "" && d.Logger != nil {
+					d.Logger.Warn("站点搜索失败", "site", event.Site, "keyword", kw, "page", startPage+p, "error", event.Error)
+				}
+			})
 			if err != nil {
-				if len(resources) == 0 {
+				lastSearchErr = err
+				if !errors.Is(err, indexer.ErrAllSitesFailed) && len(resources) == 0 {
 					writeError(w, http.StatusInternalServerError, "搜索资源失败")
 					return
 				}
@@ -509,6 +530,14 @@ func (d Dependencies) searchJSONWithTarget(w http.ResponseWriter, r *http.Reques
 				break
 			}
 		}
+	}
+	if len(resources) == 0 && lastSearchErr != nil {
+		if errors.Is(lastSearchErr, indexer.ErrAllSitesFailed) {
+			writeError(w, http.StatusBadGateway, "搜索资源失败: "+lastSearchErr.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "搜索资源失败")
+		return
 	}
 	parseOpts := d.mediaParseOptions(r.Context(), nil)
 	filterCtx := d.loadSearchFilterContext(r.Context(), target, parseOpts)

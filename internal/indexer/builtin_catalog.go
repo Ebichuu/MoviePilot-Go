@@ -117,23 +117,31 @@ func BuiltinSiteCatalog() []SiteDirectoryEntry {
 		makeEntry("WinterSakura", "wintersakura.net", "nexusphp", false, nil, nil),
 		makeEntry("CrabPT", "crabpt.vip", "nexusphp", false, nil, nil),
 
-		// 国际主流 PT 站点（IPTorrents / FileList / Gazelle / Unit3d）
-		makeEntry("IPTorrents", "iptorrents.com", "nexusphp", false, []string{"ipt.cool"}, nil),
-		makeEntry("FileList", "filelist.io", "nexusphp", false, nil, nil),
-		makeEntry("Redacted", "redacted.sh", "nexusphp", false, []string{"redacted.ch"}, nil),
-		makeEntry("Orpheus", "orpheus.network", "nexusphp", false, nil, nil),
-		makeEntry("Blutopia", "blutopia.cc", "nexusphp", false, nil, nil),
-		makeEntry("Aither", "aither.cc", "nexusphp", false, nil, nil),
-		makeEntry("PrivateHD", "privatehd.to", "nexusphp", false, nil, nil),
-		makeEntry("AvistaZ", "avistaz.to", "nexusphp", false, nil, nil),
-		makeEntry("CinemaZ", "cinemaz.to", "nexusphp", false, nil, nil),
+		// 说明：IPTorrents / FileList / Redacted / Orpheus / Blutopia / Aither / PrivateHD / AvistaZ / CinemaZ
+		// 等非 NexusPHP 架构（Gazelle / Unit3d / AvistaZ 等）站点暂未提供专用搜索适配器，
+		// 不在内置目录中错误标为 nexusphp，请通过 Torznab（Prowlarr / Jackett）或声明式配置自行接入。
 
-		// 公开资源站点
-		makeEntry("Nyaa", "nyaa.si", "rss", true, nil, nil),
-		makeEntry("Mikan", "mikanani.me", "rss", true, []string{"mikanime.tv"}, nil),
-		makeEntry("DMHY", "share.dmhy.org", "rss", true, nil, nil),
-		makeEntry("EZTV", "eztvx.to", "rss", true, []string{"eztv.re"}, nil),
-		makeEntry("YTS", "yts.mx", "rss", true, nil, nil),
-		makeEntry("1337x", "1337x.to", "rss", true, nil, nil),
+		// 具备原生 RSS 搜索接口的公开资源站点（EZTV / YTS / 1337x 无可用关键词 RSS 搜索接口，不挂空 rss 路径）
+		func() SiteDirectoryEntry {
+			entry := makeEntry("Nyaa", "nyaa.si", "rss", true, nil, nil)
+			entry.Config["search_path"] = "/?page=rss"
+			entry.Config["rss_path"] = "/?page=rss"
+			entry.Config["query_param"] = "q"
+			return entry
+		}(),
+		func() SiteDirectoryEntry {
+			entry := makeEntry("Mikan", "mikanani.me", "rss", true, []string{"mikanime.tv"}, nil)
+			entry.Config["search_path"] = "/RSS/Search"
+			entry.Config["rss_path"] = "/RSS/Classic"
+			entry.Config["query_param"] = "searchstr"
+			return entry
+		}(),
+		func() SiteDirectoryEntry {
+			entry := makeEntry("DMHY", "share.dmhy.org", "rss", true, nil, nil)
+			entry.Config["search_path"] = "/topics/rss/rss.xml"
+			entry.Config["rss_path"] = "/topics/rss/rss.xml"
+			entry.Config["query_param"] = "keyword"
+			return entry
+		}(),
 	}
 }

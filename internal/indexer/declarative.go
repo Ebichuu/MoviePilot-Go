@@ -86,6 +86,7 @@ type DeclarativeAdapter struct {
 	client      *HTTPClient
 	base        *url.URL
 	def         Definition
+	useProxy    bool
 	csrfMu      sync.Mutex
 	csrfToken   string
 	csrfExpiry  time.Time
@@ -167,6 +168,7 @@ func NewAdapterFromConfig(client *HTTPClient, id int, name, baseURL, adapter str
 	if err != nil {
 		return nil, err
 	}
+	declarative.useProxy = nexusPHPConfigBool(rawConfig, "proxy")
 	// 站点同时配置 RSS 地址时（V2 里一个站点既支持搜索又支持 RSS），
 	// 统一挂上 RSS 游标与下载解析能力；未配置 RSS 的 HTML/JSON 站点不claim该能力。
 	if strings.EqualFold(declarative.def.Format, "rss") || strings.TrimSpace(declarative.def.RSSPath) != "" {
@@ -212,7 +214,7 @@ func NewDeclarativeAdapter(client *HTTPClient, definition Definition) (*Declarat
 		if definition.QueryParam == "" {
 			definition.QueryParam = "q"
 		}
-		if definition.PageParam == "" {
+		if definition.PageParam == "" && definition.Format != "rss" {
 			definition.PageParam = "page"
 		}
 	}
@@ -256,8 +258,9 @@ func NewDeclarativeAdapter(client *HTTPClient, definition Definition) (*Declarat
 	return &DeclarativeAdapter{client: client, base: base, def: definition}, nil
 }
 
-func (a *DeclarativeAdapter) Name() string { return a.def.Name }
-func (a *DeclarativeAdapter) SiteID() int  { return a.def.ID }
+func (a *DeclarativeAdapter) Name() string       { return a.def.Name }
+func (a *DeclarativeAdapter) SiteID() int        { return a.def.ID }
+func (a *DeclarativeAdapter) UseSiteProxy() bool { return a != nil && a.useProxy }
 
 // Search 执行单页搜索并把结果限制在调用方给出的上限内。
 func (a *DeclarativeAdapter) Search(ctx context.Context, query Query) ([]Resource, error) {
@@ -423,7 +426,11 @@ func renderBody(value any, query Query, depth int) (any, error) {
 }
 
 func (a *DeclarativeAdapter) endpoint(query Query) (string, error) {
-	endpoint, err := resolveSiteURL(a.base, a.def.SearchPath)
+	searchPath := a.def.SearchPath
+	if a.def.Format == "rss" && strings.TrimSpace(query.Keyword) == "" && strings.TrimSpace(a.def.RSSPath) != "" {
+		searchPath = a.def.RSSPath
+	}
+	endpoint, err := resolveSiteURL(a.base, searchPath)
 	if err != nil {
 		return "", err
 	}
@@ -438,7 +445,7 @@ func (a *DeclarativeAdapter) endpoint(query Query) (string, error) {
 	if a.def.QueryParam != "" && query.Keyword != "" {
 		values.Set(a.def.QueryParam, query.Keyword)
 	}
-	if a.def.PageParam != "" {
+	if a.def.PageParam != "" && values.Get(a.def.PageParam) == "" {
 		values.Set(a.def.PageParam, strconv.Itoa(query.Page+a.def.PageOffset))
 	}
 	if a.def.LimitParam != "" {

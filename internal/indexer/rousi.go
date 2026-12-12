@@ -20,6 +20,7 @@ type RousiAdapter struct {
 	base           *url.URL
 	headers        http.Header
 	messageHeaders http.Header
+	useProxy       bool
 }
 
 func NewRousiAdapter(client *HTTPClient, id int, name, baseURL string, config map[string]any) (*RousiAdapter, error) {
@@ -66,11 +67,13 @@ func NewRousiAdapter(client *HTTPClient, id int, name, baseURL string, config ma
 	return &RousiAdapter{
 		client: client, id: id, name: name, base: base,
 		headers: headers, messageHeaders: messageHeaders,
+		useProxy: nexusPHPConfigBool(config, "proxy"),
 	}, nil
 }
 
 func (a *RousiAdapter) Name() string           { return a.name }
 func (a *RousiAdapter) SiteID() int            { return a.id }
+func (a *RousiAdapter) UseSiteProxy() bool     { return a != nil && a.useProxy }
 func (a *RousiAdapter) ResolverKind() string   { return "rousi" }
 func (a *RousiAdapter) ResolverVersion() int16 { return downloadResolverVersionV1 }
 
@@ -144,7 +147,7 @@ func (a *RousiAdapter) Search(ctx context.Context, query Query) ([]Resource, err
 			DownloadURL: fmt.Sprintf("/api/v1/resource/download/%d/%s", a.id, resourceID),
 			SizeBytes:   valueInt64(item["size"]), Seeders: valueInt(item["seeders"]), Peers: valueInt(item["leechers"]),
 			Grabs: valueInt(item["downloads"]), PublishedAt: parseTime(valueString(item["created_at"])), FreeDate: freeDate,
-			Category: rousiCategory(category), DownloadVolumeFactor: &downFactor, UploadVolumeFactor: &upFactor,
+			Category: rousiCategory(category), CategoryID: strings.TrimSpace(category), DownloadVolumeFactor: &downFactor, UploadVolumeFactor: &upFactor,
 		})
 		if len(resources) == limit {
 			break

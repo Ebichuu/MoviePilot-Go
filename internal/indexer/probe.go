@@ -67,6 +67,9 @@ func (c *Coordinator) TestSite(ctx context.Context, adapter Adapter) SiteTestRes
 	if err := ctx.Err(); err != nil {
 		return siteTestResult(err)
 	}
+	if proxied, ok := adapter.(SiteProxyAdapter); ok && proxied.UseSiteProxy() {
+		ctx = WithSiteProxy(ctx, true)
+	}
 	probeErr := tester.TestSite(withImmediateHTTPAdmission(ctx))
 	result := siteTestResult(probeErr)
 	result.Recordable = !errors.Is(probeErr, context.Canceled) && !errors.Is(probeErr, errHTTPRequestNotStarted)

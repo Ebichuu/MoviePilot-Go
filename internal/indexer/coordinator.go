@@ -4,17 +4,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
 
+// ErrAllSitesFailed 表示参与本次搜索的全部站点均返回失败。
+var ErrAllSitesFailed = errors.New("所有站点搜索失败")
+
 // Query 是跨站点搜索的规范化输入；Page 与 V2 一致，从 0 开始。
 type Query struct {
-	Keyword string
-	Page    int
-	Limit   int
+	Keyword    string
+	Categories []string
+	Page       int
+	Limit      int
 }
 
 // Resource 是站点结果的统一模型。
@@ -36,6 +42,7 @@ type Resource struct {
 	IMDBID               string    `json:"imdbid,omitempty"`
 	Labels               []string  `json:"labels,omitempty"`
 	Category             string    `json:"category,omitempty"`
+	CategoryID           string    `json:"-"`
 	FreeDate             time.Time `json:"freedate,omitempty"`
 	DownloadVolumeFactor *float64  `json:"downloadvolumefactor,omitempty"`
 	UploadVolumeFactor   *float64  `json:"uploadvolumefactor,omitempty"`
@@ -82,6 +89,11 @@ type Adapter interface {
 // SiteIDAdapter 是需要按 V2 站点 ID 筛选时由适配器选择实现的接口。
 type SiteIDAdapter interface {
 	SiteID() int
+}
+
+// SiteProxyAdapter 由启用了代理配置的站点适配器实现，供协调器与调用方统一设置代理上下文。
+type SiteProxyAdapter interface {
+	UseSiteProxy() bool
 }
 
 // Event 是流式搜索产生的有界事件。
@@ -181,6 +193,8 @@ func (c *Coordinator) Search(ctx context.Context, adapters []Adapter, query Quer
 
 	results := make(chan Event, min(c.workers, len(adapters)))
 	all := make([]Resource, 0, len(adapters)*4)
+	var siteErrors []string
+	failedCount, canceledFailures := 0, 0
 	submitted, completed := 0, 0
 	for completed < len(adapters) {
 		var jobs chan searchJob
@@ -194,6 +208,15 @@ func (c *Coordinator) Search(ctx context.Context, adapters []Adapter, query Quer
 			submitted++
 		case event := <-results:
 			completed++
+			if event.Error != "" {
+				failedCount++
+				if event.Error == context.Canceled.Error() {
+					canceledFailures++
+				} else {
+					slog.Warn("站点搜索失败", "site", event.Site, "keyword", query.Keyword, "error", event.Error)
+					siteErrors = append(siteErrors, fmt.Sprintf("%s: %s", event.Site, event.Error))
+				}
+			}
 			if onEvent != nil {
 				onEvent(event)
 			}
@@ -206,6 +229,9 @@ func (c *Coordinator) Search(ctx context.Context, adapters []Adapter, query Quer
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if len(adapters) > 0 && failedCount == len(adapters) && len(siteErrors) > 0 {
+		return nil, fmt.Errorf("%w: %s", ErrAllSitesFailed, strings.Join(siteErrors, "; "))
 	}
 	all = deduplicate(all)
 	sort.SliceStable(all, func(i, j int) bool {
@@ -253,6 +279,9 @@ func (c *Coordinator) searchOne(ctx context.Context, adapter Adapter, query Quer
 	}
 	if wait := c.backoff(name); wait > 0 {
 		return Event{Site: name, Error: fmt.Sprintf("站点退避中，剩余 %s", wait.Round(time.Second))}
+	}
+	if proxied, ok := adapter.(SiteProxyAdapter); ok && proxied.UseSiteProxy() {
+		ctx = WithSiteProxy(ctx, true)
 	}
 	resources, err := adapter.Search(ctx, query)
 	if err != nil {

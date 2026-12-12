@@ -324,10 +324,7 @@ func (c *HTTPClient) doResponseLimited(
 	}
 	response, err := c.client.Do(request)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return httpResponse{}, err
-		}
-		return httpResponse{}, errors.New("站点 HTTP 请求失败")
+		return httpResponse{}, sanitizeHTTPRequestError("站点 HTTP 请求失败", err)
 	}
 	defer response.Body.Close()
 	result := httpResponse{
@@ -369,6 +366,105 @@ func boundedResponseHeader(value string) string {
 	return value
 }
 
+func sanitizeHTTPRequestError(prefix string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	inner := err
+	for {
+		var urlErr *url.Error
+		if !errors.As(inner, &urlErr) || urlErr.Err == nil {
+			break
+		}
+		inner = urlErr.Err
+	}
+	if errors.Is(inner, context.Canceled) {
+		return context.Canceled
+	}
+	if errors.Is(inner, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	detail := strings.TrimSpace(inner.Error())
+	if detail == "" {
+		return errors.New(prefix)
+	}
+	return fmt.Errorf("%s: %w", prefix, inner)
+}
+
+func blockedPrivateSiteIPError() error {
+	return errors.New("站点地址解析到受保护网络（如使用内网站点、Clash/Mihomo Fake-IP 或 Tailscale，请设置 ALLOW_PRIVATE_SITE_HOSTS=true 或为站点启用代理）")
+}
+
+func orderDialIPAddrs(addresses []net.IPAddr) []net.IPAddr {
+	if len(addresses) <= 1 {
+		return addresses
+	}
+	var v4, v6 []net.IPAddr
+	for _, addr := range addresses {
+		if addr.IP.To4() != nil {
+			v4 = append(v4, addr)
+		} else {
+			v6 = append(v6, addr)
+		}
+	}
+	if len(v4) == 0 || len(v6) == 0 {
+		return addresses
+	}
+	// 交替尝试首族与次族地址，确保 IPv6 不可达时立刻回退到 IPv4，而不是连试多个 IPv6 才回退。
+	primary, secondary := v4, v6
+	if addresses[0].IP.To4() == nil {
+		primary, secondary = v6, v4
+	}
+	ordered := make([]net.IPAddr, 0, len(addresses))
+	maxLen := max(len(primary), len(secondary))
+	for i := range maxLen {
+		if i < len(primary) {
+			ordered = append(ordered, primary[i])
+		}
+		if i < len(secondary) {
+			ordered = append(ordered, secondary[i])
+		}
+	}
+	return ordered
+}
+
+func dialResolvedIPAddrs(
+	ctx context.Context,
+	network string,
+	port string,
+	addresses []net.IPAddr,
+	allowPrivate bool,
+	dial func(context.Context, string, string) (net.Conn, error),
+) (net.Conn, error) {
+	if len(addresses) == 0 {
+		return nil, errors.New("解析站点地址失败")
+	}
+	for _, addr := range addresses {
+		if !allowPrivate && blockedIP(addr.IP) {
+			return nil, blockedPrivateSiteIPError()
+		}
+	}
+	ordered := orderDialIPAddrs(addresses)
+	var lastErr error
+	for _, addr := range ordered {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		conn, err := dial(ctx, network, net.JoinHostPort(addr.IP.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
 func (c *HTTPClient) dialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
@@ -376,15 +472,13 @@ func (c *HTTPClient) dialContext(ctx context.Context, network, address string) (
 	}
 	addresses, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil || len(addresses) == 0 {
+		if err != nil {
+			return nil, fmt.Errorf("解析站点地址失败: %w", err)
+		}
 		return nil, errors.New("解析站点地址失败")
 	}
-	for _, address := range addresses {
-		if !c.allowPrivate && blockedIP(address.IP) {
-			return nil, errors.New("站点地址解析到受保护网络")
-		}
-	}
 	dialer := net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
-	return dialer.DialContext(ctx, network, net.JoinHostPort(addresses[0].IP.String(), port))
+	return dialResolvedIPAddrs(ctx, network, port, addresses, c.allowPrivate, dialer.DialContext)
 }
 
 func validateHeaders(headers map[string]string) error {
@@ -400,6 +494,26 @@ func validateHeaders(headers map[string]string) error {
 	return nil
 }
 
+func isSameOrApexWWWHost(prevHost, nextHost string) bool {
+	prev := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(prevHost)), ".")
+	next := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(nextHost)), ".")
+	if prev == "" || next == "" {
+		return false
+	}
+	if prev == next {
+		return true
+	}
+	if strings.HasPrefix(prev, "www.") {
+		apex := strings.TrimPrefix(prev, "www.")
+		return apex == next && strings.Contains(apex, ".")
+	}
+	if strings.HasPrefix(next, "www.") {
+		apex := strings.TrimPrefix(next, "www.")
+		return apex == prev && strings.Contains(apex, ".")
+	}
+	return false
+}
+
 func isSafeHTTPSUpgrade(previous, next *url.URL) bool {
 	if previous == nil || next == nil {
 		return false
@@ -410,9 +524,7 @@ func isSafeHTTPSUpgrade(previous, next *url.URL) bool {
 	if previous.User != nil || next.User != nil {
 		return false
 	}
-	prevHost := strings.TrimSuffix(strings.ToLower(previous.Hostname()), ".")
-	nextHost := strings.TrimSuffix(strings.ToLower(next.Hostname()), ".")
-	if prevHost == "" || prevHost != nextHost {
+	if !isSameOrApexWWWHost(previous.Hostname(), next.Hostname()) {
 		return false
 	}
 	prevPort := previous.Port()
@@ -427,9 +539,10 @@ func isSameOriginSiteURL(previous, next *url.URL) bool {
 	if !strings.EqualFold(previous.Scheme, next.Scheme) {
 		return false
 	}
-	prevHost := strings.TrimSuffix(strings.ToLower(previous.Hostname()), ".")
-	nextHost := strings.TrimSuffix(strings.ToLower(next.Hostname()), ".")
-	if prevHost == "" || prevHost != nextHost {
+	if previous.User != nil || next.User != nil {
+		return false
+	}
+	if !isSameOrApexWWWHost(previous.Hostname(), next.Hostname()) {
 		return false
 	}
 	return effectiveURLPort(previous) == effectiveURLPort(next)
@@ -445,6 +558,21 @@ func effectiveURLPort(u *url.URL) string {
 	return "80"
 }
 
+func preserveRedirectAuthHeaders(prevReq, nextReq *http.Request) {
+	if prevReq == nil || nextReq == nil {
+		return
+	}
+	for _, headerName := range []string{"Cookie", "Authorization", "Referer"} {
+		if nextReq.Header.Get(headerName) == "" {
+			if vals := prevReq.Header.Values(headerName); len(vals) > 0 {
+				for _, v := range vals {
+					nextReq.Header.Add(headerName, v)
+				}
+			}
+		}
+	}
+}
+
 func sameHostRedirect(request *http.Request, via []*http.Request) error {
 	if len(via) >= 3 {
 		return errors.New("站点重定向次数超过限制")
@@ -455,20 +583,15 @@ func sameHostRedirect(request *http.Request, via []*http.Request) error {
 	prevReq := via[len(via)-1]
 	previous := prevReq.URL
 	if isSameOriginSiteURL(previous, request.URL) {
+		if !strings.EqualFold(strings.TrimSuffix(previous.Hostname(), "."), strings.TrimSuffix(request.URL.Hostname(), ".")) {
+			preserveRedirectAuthHeaders(prevReq, request)
+		}
 		return nil
 	}
-	// 对齐 V3 82e2ea52c：允许同主机默认端口从 HTTP 升级到 HTTPS，并保留原请求凭据与 Referer；
-	// 跨主机、跨子域、非默认端口升级及 HTTPS 降级均拒绝。
+	// 对齐 V3 82e2ea52c：允许同主域（含 apex ↔ www）默认端口从 HTTP 升级到 HTTPS，并保留原请求凭据与 Referer；
+	// 跨主机、跨任意子域、非默认端口升级及 HTTPS 降级均拒绝。
 	if isSafeHTTPSUpgrade(previous, request.URL) {
-		for _, headerName := range []string{"Cookie", "Authorization", "Referer"} {
-			if request.Header.Get(headerName) == "" {
-				if vals := prevReq.Header.Values(headerName); len(vals) > 0 {
-					for _, v := range vals {
-						request.Header.Add(headerName, v)
-					}
-				}
-			}
-		}
+		preserveRedirectAuthHeaders(prevReq, request)
 		return nil
 	}
 	return errors.New("站点重定向到不同主机被拒绝")
@@ -588,10 +711,7 @@ func (c *HTTPClient) signInForm(
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	response, err := clone.Do(request)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, 0, err
-		}
-		return nil, 0, errors.New("站点登录请求失败")
+		return nil, 0, sanitizeHTTPRequestError("站点登录请求失败", err)
 	}
 	defer response.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, c.maxBodyBytes))

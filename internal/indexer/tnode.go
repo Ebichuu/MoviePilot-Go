@@ -11,12 +11,13 @@ import (
 
 // TNodeAdapter 封装 CSRF 搜索与服务端 Cookie 下载，避免把站点凭据返回给前端。
 type TNodeAdapter struct {
-	search  *DeclarativeAdapter
-	client  *HTTPClient
-	id      int
-	name    string
-	base    *url.URL
-	headers http.Header
+	search   *DeclarativeAdapter
+	client   *HTTPClient
+	id       int
+	name     string
+	base     *url.URL
+	headers  http.Header
+	useProxy bool
 }
 
 func NewTNodeAdapter(client *HTTPClient, id int, name, baseURL string, config map[string]any) (*TNodeAdapter, error) {
@@ -61,11 +62,15 @@ func NewTNodeAdapter(client *HTTPClient, id int, name, baseURL string, config ma
 	if userAgent != "" {
 		headers.Set("User-Agent", userAgent)
 	}
-	return &TNodeAdapter{search: search, client: client, id: id, name: name, base: search.base, headers: headers}, nil
+	return &TNodeAdapter{
+		search: search, client: client, id: id, name: name, base: search.base, headers: headers,
+		useProxy: nexusPHPConfigBool(config, "proxy"),
+	}, nil
 }
 
 func (a *TNodeAdapter) Name() string           { return a.name }
 func (a *TNodeAdapter) SiteID() int            { return a.id }
+func (a *TNodeAdapter) UseSiteProxy() bool     { return a != nil && a.useProxy }
 func (a *TNodeAdapter) ResolverKind() string   { return "tnode" }
 func (a *TNodeAdapter) ResolverVersion() int16 { return downloadResolverVersionV1 }
 

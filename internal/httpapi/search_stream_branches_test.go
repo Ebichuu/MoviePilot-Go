@@ -129,11 +129,11 @@ func TestSearchJSONBranches(t *testing.T) {
 		t.Fatalf("无搜索引擎 = %d %s", recorder.Code, recorder.Body.String())
 	}
 
-	// 适配器失败但协调器不报错：按「没有结果」返回业务提示。
+	// 全部站点失败时应返回 502 与具体失败原因，不能静默吞错。
 	recorder = httptest.NewRecorder()
 	searchDeps(searchStreamAdapter{name: "站B", err: errors.New("上游 502")}).
 		searchJSON(recorder, httptest.NewRequest(http.MethodGet, "/search", nil), "kw")
-	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "未搜索到任何资源") {
+	if recorder.Code != http.StatusBadGateway || !strings.Contains(recorder.Body.String(), "上游 502") {
 		t.Fatalf("站点失败 = %d %s", recorder.Code, recorder.Body.String())
 	}
 

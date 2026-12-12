@@ -14,12 +14,13 @@ const sunnyPTPageSize = 100
 
 // SunnyPTAdapter 实现 SunnyPT MoviePilot API 搜索和短时下载地址兑换。
 type SunnyPTAdapter struct {
-	client  *HTTPClient
-	id      int
-	name    string
-	site    *url.URL
-	api     *url.URL
-	headers http.Header
+	client   *HTTPClient
+	id       int
+	name     string
+	site     *url.URL
+	api      *url.URL
+	headers  http.Header
+	useProxy bool
 }
 
 func NewSunnyPTAdapter(client *HTTPClient, id int, name, baseURL string, config map[string]any) (*SunnyPTAdapter, error) {
@@ -58,11 +59,15 @@ func NewSunnyPTAdapter(client *HTTPClient, id int, name, baseURL string, config 
 		}
 		headers.Set("User-Agent", userAgent)
 	}
-	return &SunnyPTAdapter{client: client, id: id, name: name, site: site, api: api, headers: headers}, nil
+	return &SunnyPTAdapter{
+		client: client, id: id, name: name, site: site, api: api, headers: headers,
+		useProxy: nexusPHPConfigBool(config, "proxy"),
+	}, nil
 }
 
 func (a *SunnyPTAdapter) Name() string           { return a.name }
 func (a *SunnyPTAdapter) SiteID() int            { return a.id }
+func (a *SunnyPTAdapter) UseSiteProxy() bool     { return a != nil && a.useProxy }
 func (a *SunnyPTAdapter) ResolverKind() string   { return "sunnypt" }
 func (a *SunnyPTAdapter) ResolverVersion() int16 { return downloadResolverVersionV1 }
 
@@ -128,7 +133,7 @@ func (a *SunnyPTAdapter) Search(ctx context.Context, query Query) ([]Resource, e
 			SizeBytes:   valueInt64(item["size"]), Seeders: valueInt(item["seeders"]), Peers: valueInt(item["leechers"]),
 			Grabs: valueInt(item["completed"]), PublishedAt: parseTime(valueString(item["created_at"])), FreeDate: freeDate,
 			IMDBID: strings.TrimSpace(valueString(item["imdb_id"])), Labels: stringList(item["tags"], 64),
-			Category: sunnyPTCategory(valueString(item["media_type"])), HitAndRun: valueBool(item["hit_and_run"]),
+			Category: sunnyPTCategory(valueString(item["media_type"])), CategoryID: strings.TrimSpace(valueString(item["media_type"])), HitAndRun: valueBool(item["hit_and_run"]),
 			DownloadVolumeFactor: &downFactor, UploadVolumeFactor: &upFactor,
 		})
 		if len(resources) == limit {

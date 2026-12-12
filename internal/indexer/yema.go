@@ -18,11 +18,12 @@ const yemaPageSize = 40
 
 // YemaAdapter 实现 YemaPT 开放 API 搜索和二阶段种子下载。
 type YemaAdapter struct {
-	client  *HTTPClient
-	id      int
-	name    string
-	base    *url.URL
-	headers http.Header
+	client   *HTTPClient
+	id       int
+	name     string
+	base     *url.URL
+	headers  http.Header
+	useProxy bool
 }
 
 func NewYemaAdapter(client *HTTPClient, id int, name, baseURL string, config map[string]any) (*YemaAdapter, error) {
@@ -53,11 +54,15 @@ func NewYemaAdapter(client *HTTPClient, id int, name, baseURL string, config map
 		}
 		headers.Set("User-Agent", userAgent)
 	}
-	return &YemaAdapter{client: client, id: id, name: name, base: base, headers: headers}, nil
+	return &YemaAdapter{
+		client: client, id: id, name: name, base: base, headers: headers,
+		useProxy: nexusPHPConfigBool(config, "proxy"),
+	}, nil
 }
 
 func (a *YemaAdapter) Name() string           { return a.name }
 func (a *YemaAdapter) SiteID() int            { return a.id }
+func (a *YemaAdapter) UseSiteProxy() bool     { return a != nil && a.useProxy }
 func (a *YemaAdapter) ResolverKind() string   { return "yema" }
 func (a *YemaAdapter) ResolverVersion() int16 { return downloadResolverVersionV1 }
 
@@ -116,7 +121,7 @@ func (a *YemaAdapter) Search(ctx context.Context, query Query) ([]Resource, erro
 			SizeBytes: valueInt64(item["fileSize"]), Seeders: valueInt(item["seedNum"]),
 			Peers: valueInt(item["leechNum"]), Grabs: valueInt(item["completedNum"]),
 			PublishedAt: parseTime(valueString(item["listingTime"])), FreeDate: parseTime(valueString(item["downloadPromotionEndTime"])),
-			Labels: yemaLabels(item["tagList"]), Category: yemaCategory(valueInt(item["categoryId"])),
+			Labels: yemaLabels(item["tagList"]), Category: yemaCategory(valueInt(item["categoryId"])), CategoryID: strings.TrimSpace(valueString(item["categoryId"])),
 			HitAndRun: valueBool(item["hrPunishEnable"]), DownloadVolumeFactor: &downFactor, UploadVolumeFactor: &upFactor,
 		}
 		resources = append(resources, resource)

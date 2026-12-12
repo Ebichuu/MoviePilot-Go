@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -14,12 +15,13 @@ const hddolbyPageSize = 100
 
 // HDDolbyAdapter 实现独立 API 域搜索和带 downhash 的 Cookie 下载。
 type HDDolbyAdapter struct {
-	client  *HTTPClient
-	id      int
-	name    string
-	site    *url.URL
-	api     *url.URL
-	headers http.Header
+	client   *HTTPClient
+	id       int
+	name     string
+	site     *url.URL
+	api      *url.URL
+	headers  http.Header
+	useProxy bool
 }
 
 func NewHDDolbyAdapter(client *HTTPClient, id int, name, baseURL string, config map[string]any) (*HDDolbyAdapter, error) {
@@ -61,11 +63,15 @@ func NewHDDolbyAdapter(client *HTTPClient, id int, name, baseURL string, config 
 	headers.Set("Cookie", cookie)
 	headers.Set("Accept", "application/json")
 	headers.Set("Referer", site.String())
-	return &HDDolbyAdapter{client: client, id: id, name: name, site: site, api: api, headers: headers}, nil
+	return &HDDolbyAdapter{
+		client: client, id: id, name: name, site: site, api: api, headers: headers,
+		useProxy: nexusPHPConfigBool(config, "proxy"),
+	}, nil
 }
 
 func (a *HDDolbyAdapter) Name() string           { return a.name }
 func (a *HDDolbyAdapter) SiteID() int            { return a.id }
+func (a *HDDolbyAdapter) UseSiteProxy() bool     { return a != nil && a.useProxy }
 func (a *HDDolbyAdapter) ResolverKind() string   { return "hddolby" }
 func (a *HDDolbyAdapter) ResolverVersion() int16 { return downloadResolverVersionV1 }
 
@@ -101,9 +107,10 @@ func (a *HDDolbyAdapter) Search(ctx context.Context, query Query) ([]Resource, e
 	if err != nil {
 		return nil, err
 	}
+	categories := hddolbyRequestCategories(query.Categories)
 	body, err := a.client.postJSON(ctx, endpoint, a.headers.Clone(), map[string]any{
 		"keyword": strings.TrimSpace(query.Keyword), "page_number": query.Page, "page_size": limit,
-		"categories": []any{401, 402, 403, 404, 405}, "visible": 1,
+		"categories": categories, "visible": 1,
 	})
 	if err != nil {
 		return nil, err
@@ -137,6 +144,11 @@ func (a *HDDolbyAdapter) Search(ctx context.Context, query Query) ([]Resource, e
 		downloadID := base64.RawURLEncoding.EncodeToString([]byte(resourceID + "\n" + downhash))
 		detail, _ := resolveSiteURL(a.site, "/details.php?id="+url.QueryEscape(resourceID)+"&hit=1")
 		downFactor, upFactor := hddolbyFactors(valueInt(item["promotion_time_type"]))
+		catInt := valueInt(item["category"])
+		catID := ""
+		if catInt > 0 {
+			catID = strconv.Itoa(catInt)
+		}
 		resources = append(resources, Resource{
 			SiteID: a.id, Title: title, Description: strings.TrimSpace(valueString(item["small_descr"])),
 			DetailURL: detail, TorrentID: resourceID, DownloadID: downloadID,
@@ -144,7 +156,7 @@ func (a *HDDolbyAdapter) Search(ctx context.Context, query Query) ([]Resource, e
 			SizeBytes:   valueInt64(item["size"]), Seeders: valueInt(item["seeders"]), Peers: valueInt(item["leechers"]),
 			Grabs: valueInt(item["times_completed"]), PublishedAt: parseTime(valueString(item["added"])),
 			FreeDate: parseTime(valueString(item["promotion_until"])), Labels: hddolbyLabels(valueString(item["tags"])),
-			Category: hddolbyCategory(valueInt(item["category"])), DownloadVolumeFactor: &downFactor, UploadVolumeFactor: &upFactor,
+			Category: hddolbyCategory(catInt), CategoryID: catID, DownloadVolumeFactor: &downFactor, UploadVolumeFactor: &upFactor,
 		})
 		if len(resources) == limit {
 			break
@@ -193,6 +205,44 @@ func hddolbyFactors(value int) (float64, float64) {
 	default:
 		return 1, 1
 	}
+}
+
+func hddolbyRequestCategories(categories []string) []any {
+	if len(categories) == 0 {
+		return []any{401, 402, 403, 404, 405}
+	}
+	seen := make(map[int]struct{}, len(categories))
+	out := make([]any, 0, len(categories))
+	add := func(id int) {
+		if _, dup := seen[id]; dup {
+			return
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	for _, raw := range categories {
+		tok := strings.ToLower(strings.TrimSpace(raw))
+		if n, err := strconv.Atoi(tok); err == nil && n > 0 {
+			add(n)
+			continue
+		}
+		switch tok {
+		case "movie", "movies", "电影":
+			add(401)
+		case "tv", "电视剧":
+			add(402)
+		case "variety", "综艺":
+			add(403)
+		case "doc", "documentary", "纪录片":
+			add(404)
+		case "anime", "动漫", "动画":
+			add(405)
+		}
+	}
+	if len(out) == 0 {
+		return []any{401, 402, 403, 404, 405}
+	}
+	return out
 }
 
 func hddolbyCategory(value int) string {

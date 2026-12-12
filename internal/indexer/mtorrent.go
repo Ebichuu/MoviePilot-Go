@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -39,12 +40,7 @@ func NewMTorrentAdapter(client *HTTPClient, id int, name, baseURL string, config
 	}
 	apiURL := configString(config, "api_url")
 	if apiURL == "" {
-		host := strings.TrimPrefix(strings.ToLower(site.Hostname()), "www.")
-		if strings.HasPrefix(host, "api.") {
-			apiURL = site.Scheme + "://" + host
-		} else {
-			apiURL = site.Scheme + "://api." + host
-		}
+		apiURL = deriveMTorrentAPIURL(site)
 	}
 	api, err := validateBaseURL(apiURL, client.allowPrivate)
 	if err != nil {
@@ -88,9 +84,91 @@ func (a *MTorrentAdapter) withProxy(ctx context.Context) context.Context {
 
 func (a *MTorrentAdapter) Name() string           { return a.name }
 func (a *MTorrentAdapter) SiteID() int            { return a.id }
+func (a *MTorrentAdapter) UseSiteProxy() bool     { return a != nil && a.useProxy }
 func (a *MTorrentAdapter) ResolverKind() string   { return "mtorrent" }
 func (a *MTorrentAdapter) ResolverVersion() int16 { return downloadResolverVersionV1 }
 func (a *MTorrentAdapter) RSSNoCache() bool       { return rssDomainUsesNoCacheKey(a.site) }
+
+func deriveMTorrentAPIURL(site *url.URL) string {
+	if site == nil {
+		return ""
+	}
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(site.Hostname())), ".")
+	if host == "" {
+		return ""
+	}
+	if net.ParseIP(host) != nil {
+		return site.Scheme + "://" + site.Host
+	}
+	if strings.HasPrefix(host, "api.") {
+		return site.Scheme + "://" + host
+	}
+	root := rootDomainHost(host)
+	if root == "" {
+		root = strings.TrimPrefix(host, "www.")
+	}
+	return site.Scheme + "://api." + root
+}
+
+func rootDomainHost(host string) string {
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if host == "" || net.ParseIP(host) != nil {
+		return host
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) <= 2 {
+		return host
+	}
+	lastTwo := labels[len(labels)-2] + "." + labels[len(labels)-1]
+	switch lastTwo {
+	case "co.uk", "org.uk", "ac.uk", "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
+		"com.tw", "org.tw", "com.hk", "org.hk", "co.jp", "ne.jp", "or.jp", "com.au", "com.sg":
+		if len(labels) >= 3 {
+			return strings.Join(labels[len(labels)-3:], ".")
+		}
+	}
+	return lastTwo
+}
+
+func mTorrentRequestCategories(categories []string) []any {
+	if len(categories) == 0 {
+		return []any{}
+	}
+	seen := make(map[string]struct{}, len(categories))
+	out := make([]any, 0, len(categories))
+	add := func(id string) {
+		if _, dup := seen[id]; dup {
+			return
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	for _, raw := range categories {
+		tok := strings.ToLower(strings.TrimSpace(raw))
+		if tok == "" {
+			continue
+		}
+		if validNumericID(tok) {
+			add(tok)
+			continue
+		}
+		switch tok {
+		case "movie", "movies", "电影":
+			for _, id := range []string{"401", "419", "420", "421", "439"} {
+				add(id)
+			}
+		case "tv", "电视剧":
+			for _, id := range []string{"402", "403", "435", "438"} {
+				add(id)
+			}
+		case "anime", "动漫", "动画":
+			add("405")
+		case "doc", "documentary", "纪录片":
+			add("404")
+		}
+	}
+	return out
+}
 
 func (a *MTorrentAdapter) Search(ctx context.Context, query Query) ([]Resource, error) {
 	if query.Page < 0 {
@@ -106,7 +184,7 @@ func (a *MTorrentAdapter) Search(ctx context.Context, query Query) ([]Resource, 
 		return nil, err
 	}
 	body, err := a.client.postJSON(a.withProxy(ctx), endpoint, a.headers.Clone(), map[string]any{
-		"keyword": keyword, "categories": []any{}, "pageNumber": query.Page + 1, "pageSize": limit, "visible": 1,
+		"keyword": keyword, "categories": mTorrentRequestCategories(query.Categories), "pageNumber": query.Page + 1, "pageSize": limit, "visible": 1,
 	})
 	if err != nil {
 		return nil, err
@@ -157,6 +235,7 @@ func (a *MTorrentAdapter) Search(ctx context.Context, query Query) ([]Resource, 
 			}
 		}
 		detail, _ := resolveSiteURL(a.site, "/detail/"+url.PathEscape(resourceID))
+		rawCatID := strings.TrimSpace(valueString(item["category"]))
 		resources = append(resources, Resource{
 			SiteID: a.id, Title: title, Description: strings.TrimSpace(valueString(item["smallDescr"])),
 			DetailURL: detail, TorrentID: resourceID, DownloadID: resourceID,
@@ -164,7 +243,7 @@ func (a *MTorrentAdapter) Search(ctx context.Context, query Query) ([]Resource, 
 			SizeBytes:   valueInt64(item["size"]), Seeders: valueInt(status["seeders"]), Peers: valueInt(status["leechers"]),
 			Grabs: valueInt(status["timesCompleted"]), PublishedAt: parseTime(valueString(item["createdDate"])),
 			FreeDate: freeDate, IMDBID: imdbIDPattern.FindString(valueString(item["imdb"])), Labels: stringList(item["labelsNew"], 64),
-			Category: mTorrentCategory(valueString(item["category"])), DownloadVolumeFactor: &downFactor, UploadVolumeFactor: &upFactor,
+			Category: mTorrentCategory(rawCatID), CategoryID: rawCatID, DownloadVolumeFactor: &downFactor, UploadVolumeFactor: &upFactor,
 		})
 		if len(resources) == limit {
 			break

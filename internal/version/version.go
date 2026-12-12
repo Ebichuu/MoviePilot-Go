@@ -16,8 +16,8 @@ import (
 )
 
 var (
-	// Version 是发布版本号，例如 v0.0.46。
-	Version = "v0.0.46"
+	// Version 是发布版本号，例如 v0.0.47。
+	Version = "v0.0.47"
 	// Commit 是构建所用的提交（短哈希）。
 	Commit = "unknown"
 	// BuildDate 是构建时间（UTC，RFC3339）。

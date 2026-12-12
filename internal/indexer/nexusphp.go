@@ -162,6 +162,7 @@ func nexusPHPConfigBool(config map[string]any, key string) bool {
 
 func (a *NexusPHPAdapter) Name() string           { return a.name }
 func (a *NexusPHPAdapter) SiteID() int            { return a.id }
+func (a *NexusPHPAdapter) UseSiteProxy() bool     { return a != nil && a.useProxy }
 func (a *NexusPHPAdapter) ResolverKind() string   { return "nexusphp" }
 func (a *NexusPHPAdapter) ResolverVersion() int16 { return downloadResolverVersionV1 }
 
@@ -277,6 +278,12 @@ func (a *NexusPHPAdapter) Search(ctx context.Context, query Query) ([]Resource, 
 	if query.Page > 0 {
 		values.Set("page", strconv.Itoa(query.Page))
 	}
+	for _, rawCat := range query.Categories {
+		catID := strings.TrimSpace(rawCat)
+		if validNumericID(catID) {
+			values.Set("cat"+catID, "1")
+		}
+	}
 	parsed.RawQuery = values.Encode()
 
 	body, err := a.client.get(a.requestContext(ctx), parsed.String(), a.headers.Clone())
@@ -306,19 +313,8 @@ func (a *NexusPHPAdapter) parseSearchHTML(body []byte, limit int) ([]Resource, e
 		if row.Find("th").Length() > 0 && row.Find("a[href*='details.php']").Length() == 0 {
 			return true
 		}
-		detailLink := row.Find("table.torrentname a[href*='details.php']").First()
-		if detailLink.Length() == 0 {
-			detailLink = row.Find("a[href*='details.php']").First()
-		}
-		if detailLink.Length() == 0 {
-			return true
-		}
-
-		title := strings.TrimSpace(detailLink.AttrOr("title", ""))
-		if title == "" {
-			title = strings.TrimSpace(detailLink.Text())
-		}
-		if title == "" {
+		detailLink, title := nexusPHPFindDetailLink(row)
+		if detailLink == nil || title == "" {
 			return true
 		}
 
@@ -352,6 +348,7 @@ func (a *NexusPHPAdapter) parseSearchHTML(body []byte, limit int) ([]Resource, e
 		imdbID := nexusPHPExtractIMDb(row)
 		hr := nexusPHPDetectHR(row)
 		category := nexusPHPExtractCategory(row)
+		categoryID := nexusPHPExtractCategoryID(row)
 		sizeBytes, seeders, peers, grabs, publishedAt := nexusPHPExtractRowMetrics(row)
 
 		resources = append(resources, Resource{
@@ -371,6 +368,7 @@ func (a *NexusPHPAdapter) parseSearchHTML(body []byte, limit int) ([]Resource, e
 			IMDBID:               imdbID,
 			Labels:               labels,
 			Category:             category,
+			CategoryID:           categoryID,
 			DownloadVolumeFactor: &downFactor,
 			UploadVolumeFactor:   &upFactor,
 			HitAndRun:            hr,
@@ -1042,6 +1040,36 @@ func nexusPHPDetectHR(row *goquery.Selection) bool {
 	return found
 }
 
+func nexusPHPFindDetailLink(row *goquery.Selection) (*goquery.Selection, string) {
+	pick := func(links *goquery.Selection) (*goquery.Selection, string) {
+		var (
+			selected *goquery.Selection
+			title    string
+		)
+		links.EachWithBreak(func(_ int, link *goquery.Selection) bool {
+			href := strings.ToLower(strings.TrimSpace(link.AttrOr("href", "")))
+			if strings.Contains(href, "#startcomments") || strings.Contains(href, "cmtpage=") {
+				return true
+			}
+			candidate := strings.TrimSpace(link.AttrOr("title", ""))
+			if candidate == "" {
+				candidate = strings.TrimSpace(link.Text())
+			}
+			if candidate == "" {
+				return true
+			}
+			selected = link
+			title = candidate
+			return false
+		})
+		return selected, title
+	}
+	if link, title := pick(row.Find("table.torrentname a[href*='details.php']")); link != nil {
+		return link, title
+	}
+	return pick(row.Find("a[href*='details.php']"))
+}
+
 func nexusPHPExtractCategory(row *goquery.Selection) string {
 	img := row.ChildrenFiltered("td").First().Find("img").First()
 	if img.Length() > 0 {
@@ -1051,6 +1079,22 @@ func nexusPHPExtractCategory(row *goquery.Selection) string {
 		if title := strings.TrimSpace(img.AttrOr("title", "")); title != "" {
 			return title
 		}
+	}
+	return ""
+}
+
+func nexusPHPExtractCategoryID(row *goquery.Selection) string {
+	href := strings.TrimSpace(row.ChildrenFiltered("td").First().Find("a[href*='cat=']").First().AttrOr("href", ""))
+	if href == "" {
+		return ""
+	}
+	parsed, err := url.Parse(href)
+	if err != nil {
+		return ""
+	}
+	cat := strings.TrimSpace(parsed.Query().Get("cat"))
+	if validNumericID(cat) {
+		return cat
 	}
 	return ""
 }

@@ -15,11 +15,12 @@ const torrentLeechPageSize = 100
 
 // TorrentLeechAdapter 处理关键词/浏览 URL 分支，并代理需要 Cookie 的种子下载。
 type TorrentLeechAdapter struct {
-	client  *HTTPClient
-	id      int
-	name    string
-	base    *url.URL
-	headers http.Header
+	client   *HTTPClient
+	id       int
+	name     string
+	base     *url.URL
+	headers  http.Header
+	useProxy bool
 }
 
 func NewTorrentLeechAdapter(client *HTTPClient, id int, name, baseURL string, config map[string]any) (*TorrentLeechAdapter, error) {
@@ -50,11 +51,15 @@ func NewTorrentLeechAdapter(client *HTTPClient, id int, name, baseURL string, co
 		}
 		headers.Set("User-Agent", userAgent)
 	}
-	return &TorrentLeechAdapter{client: client, id: id, name: name, base: base, headers: headers}, nil
+	return &TorrentLeechAdapter{
+		client: client, id: id, name: name, base: base, headers: headers,
+		useProxy: nexusPHPConfigBool(config, "proxy"),
+	}, nil
 }
 
 func (a *TorrentLeechAdapter) Name() string           { return a.name }
 func (a *TorrentLeechAdapter) SiteID() int            { return a.id }
+func (a *TorrentLeechAdapter) UseSiteProxy() bool     { return a != nil && a.useProxy }
 func (a *TorrentLeechAdapter) ResolverKind() string   { return "torrentleech" }
 func (a *TorrentLeechAdapter) ResolverVersion() int16 { return downloadResolverVersionV1 }
 

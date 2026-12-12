@@ -48,7 +48,7 @@ func TestNewMTorrentAdapterValidation(t *testing.T) {
 		t.Fatalf("换行 UA = %v", err)
 	}
 
-	// 名字为空回落默认值，API 地址由站点域名推导。
+	// 名字为空回落默认值，API 地址由站点主域名推导。
 	adapter, err := NewMTorrentAdapter(client, 7, "   ", "https://www.index.example.com", map[string]any{
 		"apikey": "key", "ua": "fixture/1",
 	})
@@ -58,7 +58,7 @@ func TestNewMTorrentAdapterValidation(t *testing.T) {
 	if adapter.name != "mTorrent" {
 		t.Fatalf("默认名称 = %q", adapter.name)
 	}
-	if adapter.api == nil || adapter.api.Host != "api.index.example.com" {
+	if adapter.api == nil || adapter.api.Host != "api.example.com" {
 		t.Fatalf("推导 API 地址 = %+v", adapter.api)
 	}
 	if adapter.headers.Get("x-api-key") != "key" || adapter.headers.Get("User-Agent") != "fixture/1" {

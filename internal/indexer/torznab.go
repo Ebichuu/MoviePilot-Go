@@ -29,6 +29,7 @@ type TorznabAdapter struct {
 	apiKey     string
 	categories string
 	headers    http.Header
+	useProxy   bool
 }
 
 // NewTorznabAdapter 构造 Torznab / Jackett / Prowlarr 适配器。
@@ -93,11 +94,13 @@ func NewTorznabAdapter(client *HTTPClient, id int, name, baseURL string, config 
 		apiKey:     apiKey,
 		categories: configString(config, "categories", "cat"),
 		headers:    headers,
+		useProxy:   nexusPHPConfigBool(config, "proxy"),
 	}, nil
 }
 
 func (a *TorznabAdapter) Name() string           { return a.name }
 func (a *TorznabAdapter) SiteID() int            { return a.id }
+func (a *TorznabAdapter) UseSiteProxy() bool     { return a != nil && a.useProxy }
 func (a *TorznabAdapter) ResolverKind() string   { return "torznab" }
 func (a *TorznabAdapter) ResolverVersion() int16 { return downloadResolverVersionV1 }
 
@@ -123,7 +126,19 @@ func (a *TorznabAdapter) Search(ctx context.Context, query Query) ([]Resource, e
 	if query.Page > 0 {
 		params.Set("offset", strconv.Itoa(query.Page*limit))
 	}
-	if a.categories != "" {
+	if len(query.Categories) > 0 {
+		var numericCats []string
+		for _, rawCat := range query.Categories {
+			if c := strings.TrimSpace(rawCat); validNumericID(c) {
+				numericCats = append(numericCats, c)
+			}
+		}
+		if len(numericCats) > 0 {
+			params.Set("cat", strings.Join(numericCats, ","))
+		} else if a.categories != "" {
+			params.Set("cat", a.categories)
+		}
+	} else if a.categories != "" {
 		params.Set("cat", a.categories)
 	}
 	keyword := strings.TrimSpace(query.Keyword)
@@ -350,9 +365,13 @@ func (a *TorznabAdapter) parseTorznabXML(body []byte, limit int) ([]Resource, er
 			hasUp       bool
 			labels      []string
 			category    string
+			categoryID  string
 		)
 		if len(item.Category) > 0 {
 			category = strings.TrimSpace(item.Category[0])
+			if validNumericID(category) {
+				categoryID = category
+			}
 		}
 		for _, attr := range item.Attrs {
 			val := strings.TrimSpace(attr.Value)
@@ -404,6 +423,9 @@ func (a *TorznabAdapter) parseTorznabXML(body []byte, limit int) ([]Resource, er
 				if category == "" && val != "" {
 					category = val
 				}
+				if categoryID == "" && validNumericID(val) {
+					categoryID = val
+				}
 			}
 		}
 
@@ -440,6 +462,7 @@ func (a *TorznabAdapter) parseTorznabXML(body []byte, limit int) ([]Resource, er
 			IMDBID:               imdbID,
 			Labels:               labels,
 			Category:             category,
+			CategoryID:           categoryID,
 			DownloadVolumeFactor: downPtr,
 			UploadVolumeFactor:   upPtr,
 		})

@@ -15,6 +15,9 @@ func TestSameHostRedirectPreservesCookieOnSafeHTTPSUpgrade(t *testing.T) {
 		{"http://HDWING.org/index.php", "https://hdwing.org/"},
 		{"http://hdwing.org/", "http://hdwing.org/index.php"},
 		{"https://hdwing.org/", "https://hdwing.org/index.php"},
+		{"http://hdwing.org/", "https://www.hdwing.org/"},
+		{"https://hdwing.org/", "https://www.hdwing.org/torrents.php"},
+		{"https://www.hdwing.org/", "https://hdwing.org/torrents.php"},
 	}
 	for _, tc := range allowCases {
 		prev, err := http.NewRequest(http.MethodGet, tc[0], nil)
@@ -44,7 +47,8 @@ func TestSameHostRedirectPreservesCookieOnSafeHTTPSUpgrade(t *testing.T) {
 
 	rejectCases := [][2]string{
 		{"http://hdwing.org/", "https://other.test/"},
-		{"http://hdwing.org/", "https://www.hdwing.org/"},
+		{"http://hdwing.org/", "https://sub.hdwing.org/"},
+		{"https://hdwing.org/", "https://sub.hdwing.org/"},
 		{"http://hdwing.org:8080/", "https://hdwing.org/"},
 		{"http://hdwing.org/", "https://hdwing.org:8443/"},
 		{"http://hdwing.org:443/", "https://hdwing.org/"},

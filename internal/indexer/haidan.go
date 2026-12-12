@@ -16,11 +16,12 @@ const haidanPageSize = 100
 
 // HaidanAdapter 处理以 torrent ID 为键的对象型搜索响应。
 type HaidanAdapter struct {
-	client  *HTTPClient
-	id      int
-	name    string
-	base    *url.URL
-	headers http.Header
+	client   *HTTPClient
+	id       int
+	name     string
+	base     *url.URL
+	headers  http.Header
+	useProxy bool
 }
 
 func NewHaidanAdapter(client *HTTPClient, id int, name, baseURL string, config map[string]any) (*HaidanAdapter, error) {
@@ -51,11 +52,15 @@ func NewHaidanAdapter(client *HTTPClient, id int, name, baseURL string, config m
 		}
 		headers.Set("User-Agent", userAgent)
 	}
-	return &HaidanAdapter{client: client, id: id, name: name, base: base, headers: headers}, nil
+	return &HaidanAdapter{
+		client: client, id: id, name: name, base: base, headers: headers,
+		useProxy: nexusPHPConfigBool(config, "proxy"),
+	}, nil
 }
 
 func (a *HaidanAdapter) Name() string           { return a.name }
 func (a *HaidanAdapter) SiteID() int            { return a.id }
+func (a *HaidanAdapter) UseSiteProxy() bool     { return a != nil && a.useProxy }
 func (a *HaidanAdapter) ResolverKind() string   { return "haidan" }
 func (a *HaidanAdapter) ResolverVersion() int16 { return downloadResolverVersionV1 }
 
@@ -83,6 +88,12 @@ func (a *HaidanAdapter) Search(ctx context.Context, query Query) ([]Resource, er
 	values.Set("search", strings.TrimSpace(query.Keyword))
 	values.Set("search_mode", "0")
 	values.Set("cat", "")
+	for _, rawCat := range query.Categories {
+		catID := strings.TrimSpace(rawCat)
+		if validNumericID(catID) {
+			values.Set("cat"+catID, "1")
+		}
+	}
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(query.Keyword)), "tt") {
 		values.Set("search_area", "4")
 	}
@@ -142,7 +153,7 @@ func (a *HaidanAdapter) Search(ctx context.Context, query Query) ([]Resource, er
 			DownloadURL: fmt.Sprintf("/api/v1/resource/download/%d/%s", a.id, downloadID),
 			SizeBytes:   valueInt64(item["size"]), Seeders: valueInt(item["seeders"]), Peers: valueInt(item["leechers"]),
 			Grabs: valueInt(item["times_completed"]), PublishedAt: parseTime(valueString(item["added"])),
-			Category: haidanCategory(valueString(item["category"])), DownloadVolumeFactor: &downFactor, UploadVolumeFactor: &upFactor,
+			Category: haidanCategory(valueString(item["category"])), CategoryID: strings.TrimSpace(valueString(item["category"])), DownloadVolumeFactor: &downFactor, UploadVolumeFactor: &upFactor,
 		})
 	}
 	return resources, nil

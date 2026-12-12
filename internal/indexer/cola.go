@@ -102,6 +102,7 @@ func isColaHost(rawURL string) bool {
 
 func (a *ColaAdapter) Name() string           { return a.name }
 func (a *ColaAdapter) SiteID() int            { return a.id }
+func (a *ColaAdapter) UseSiteProxy() bool     { return a != nil && a.useProxy }
 func (a *ColaAdapter) ResolverKind() string   { return "cola" }
 func (a *ColaAdapter) ResolverVersion() int16 { return downloadResolverVersionV1 }
 func (a *ColaAdapter) RSSNoCache() bool       { return rssDomainUsesNoCacheKey(a.base) }
@@ -310,9 +311,11 @@ func (a *ColaAdapter) Search(ctx context.Context, query Query) ([]Resource, erro
 			detailURL, _ := resolveSiteURL(a.base, "/torrents/"+url.PathEscape(resourceID))
 			imdbID := ""
 			category := ""
+			categoryID := ""
 			if mediaObj != nil {
 				imdbID = imdbIDPattern.FindString(valueString(mediaObj["imdb_id"]))
-				category = colaCategory(valueString(mediaObj["category"]))
+				categoryID = strings.TrimSpace(valueString(mediaObj["category"]))
+				category = colaCategory(categoryID)
 			}
 			resources = append(resources, Resource{
 				SiteID:               a.id,
@@ -331,6 +334,7 @@ func (a *ColaAdapter) Search(ctx context.Context, query Query) ([]Resource, erro
 				IMDBID:               imdbID,
 				Labels:               stringList(ver["tags"], 64),
 				Category:             category,
+				CategoryID:           categoryID,
 				DownloadVolumeFactor: &downFactor,
 				UploadVolumeFactor:   &upFactor,
 			})
