@@ -1,0 +1,20 @@
+id: 20
+key: tlfbits
+name: "TLFBits"
+aka:
+  - "TLF Bits"
+  - "The Last Fantasy"
+  - "TLF"
+  - "吐鲁番"
+founded_at: "2011-03-06"
+urls:
+  - https://pt.eastgame.org/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/tlfbits.ts"
+  version: 1
+  license: "MIT"

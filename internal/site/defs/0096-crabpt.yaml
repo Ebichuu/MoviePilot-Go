@@ -1,0 +1,40 @@
+id: 96
+key: crabpt
+name: "CrabPT"
+chinese_name: "蟹黄堡"
+founded_at: "2024-02-28"
+urls:
+  - https://crabpt.vip/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "分类"
+    key: "cat"
+    options:
+      - id: "401"
+        name: "电影/Movies"
+      - id: "402"
+        name: "电视剧/TV-Series"
+      - id: "403"
+        name: "综艺/TV-Shows"
+      - id: "404"
+        name: "纪录片/Documentary"
+      - id: "405"
+        name: "动漫/Animation"
+      - id: "406"
+        name: "MV"
+      - id: "407"
+        name: "体育竞技/Sports"
+      - id: "408"
+        name: "音乐/Music"
+      - id: "409"
+        name: "其他/Other"
+      - id: "413"
+        name: "短剧/Playlet"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/crabpt.ts"
+  version: 1
+  license: "MIT"

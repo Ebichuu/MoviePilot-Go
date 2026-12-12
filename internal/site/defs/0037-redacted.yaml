@@ -1,0 +1,38 @@
+id: 37
+key: redacted
+name: "Redacted"
+aka:
+  - "RED"
+  - "红"
+founded_at: "2016-11-17"
+urls:
+  - https://redacted.sh/
+legacy_urls:
+  - https://redacted.ch/
+public: false
+schema: GazelleJSONAPI
+timezone_offset: "+0000"
+categories:
+  - name: "类别"
+    key: "filter_cat"
+    options:
+      - id: "1"
+        name: "Music"
+      - id: "2"
+        name: "Applications"
+      - id: "3"
+        name: "E-Books"
+      - id: "4"
+        name: "Audiobooks"
+      - id: "5"
+        name: "E-Learning Videos"
+      - id: "6"
+        name: "Comedy"
+      - id: "7"
+        name: "Comics"
+verified: true
+source:
+  project: "PT-depiler"
+  file: "definitions/redacted.ts"
+  version: 1
+  license: "MIT"

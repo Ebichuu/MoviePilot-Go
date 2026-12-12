@@ -1,0 +1,15 @@
+id: 99
+key: ptzone
+name: "PTZone"
+founded_at: "2024-07-18"
+urls:
+  - https://www.ptzone.xyz/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/ptzone.ts"
+  version: 1
+  license: "MIT"

@@ -1,0 +1,35 @@
+id: 39
+key: orpheus
+name: "Orpheus"
+aka:
+  - "OPS"
+founded_at: "2016-11-25"
+urls:
+  - https://orpheus.network/
+public: false
+schema: GazelleJSONAPI
+timezone_offset: "+0000"
+categories:
+  - name: "类别"
+    key: "filter_cat"
+    options:
+      - id: "1"
+        name: "Music"
+      - id: "2"
+        name: "Applications"
+      - id: "3"
+        name: "E-Books"
+      - id: "4"
+        name: "Audiobooks"
+      - id: "5"
+        name: "E-Learning Videos"
+      - id: "6"
+        name: "Comedy"
+      - id: "7"
+        name: "Comics"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/orpheus.ts"
+  version: 1
+  license: "MIT"

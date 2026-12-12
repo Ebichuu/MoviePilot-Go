@@ -1,0 +1,62 @@
+id: 1
+key: iptorrents
+name: "IPTorrents"
+aka:
+  - "IPT"
+founded_at: "2006-05-28"
+urls:
+  - https://iptorrents.com/
+public: false
+schema: AbstractPrivateSite
+timezone_offset: "+0000"
+categories:
+  - name: "Category/Main"
+    key: "category_main"
+    options:
+      - id: "72"
+        name: "Movies"
+      - id: "73"
+        name: "TV"
+      - id: "74"
+        name: "Games"
+      - id: "75"
+        name: "Music"
+      - id: "76"
+        name: "Miscellaneous"
+      - id: "88"
+        name: "XXX"
+      - id: "bookmarks"
+        name: "Bookmarks"
+      - id: "subscriptions"
+        name: "Subscriptions"
+      - id: "free"
+        name: "Freeleech"
+      - id: "new"
+        name: "New"
+      - id: "pinned"
+        name: "Staff Picks"
+      - id: "top-of-the-day"
+        name: "Top of the Day"
+      - id: "top"
+        name: "Top of the Week"
+      - id: "top-of-the-month"
+        name: "Top of the Month"
+      - id: "top-of-the-quarter"
+        name: "Top of the Quarter"
+      - id: "top-of-the-year"
+        name: "Top of the Year"
+      - id: "720p"
+        name: "720p"
+      - id: "1080p"
+        name: "1080p"
+      - id: "2160p"
+        name: "2160p"
+search:
+  path: "/t"
+  keyword_param: "q"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/iptorrents.ts"
+  version: 1
+  license: "MIT"

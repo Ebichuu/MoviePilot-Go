@@ -1,0 +1,26 @@
+id: 64
+key: huno
+name: "HUNO"
+founded_at: "2022-01-02"
+urls:
+  - https://hawke.uno/
+public: false
+schema: Unit3D
+timezone_offset: "+0000"
+categories:
+  - name: "促销状态"
+    key: "free"
+    options:
+      - id: "1"
+        name: "免费"
+      - id: "2"
+        name: "非免费"
+search:
+  path: "/api/torrents/filter"
+  keyword_param: "name"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/huno.ts"
+  version: 2
+  license: "MIT"

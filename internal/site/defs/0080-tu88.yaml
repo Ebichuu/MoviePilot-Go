@@ -1,0 +1,23 @@
+id: 80
+key: tu88
+name: "TU88"
+founded_at: "2023-02-23"
+urls:
+  - https://pt.tu88.men/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "搜索入口"
+    key: "#url"
+    options:
+      - id: "/torrents.php"
+        name: "种子区"
+      - id: "/special.php"
+        name: "特别区"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/tu88.ts"
+  version: 1
+  license: "MIT"

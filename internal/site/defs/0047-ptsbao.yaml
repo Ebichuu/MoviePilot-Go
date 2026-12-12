@@ -1,0 +1,18 @@
+id: 47
+key: ptsbao
+name: "PTSbao"
+chinese_name: "烧包"
+aka:
+  - "骚包"
+founded_at: "2019-07-20"
+urls:
+  - https://ptsbao.club/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/ptsbao.ts"
+  version: 1
+  license: "MIT"

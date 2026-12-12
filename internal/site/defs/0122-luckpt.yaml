@@ -1,0 +1,15 @@
+id: 122
+key: luckpt
+name: "LuckPT"
+founded_at: "2025-07-10"
+urls:
+  - https://pt.luckpt.de/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/luckpt.ts"
+  version: 1
+  license: "MIT"

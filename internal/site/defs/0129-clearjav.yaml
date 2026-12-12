@@ -1,0 +1,25 @@
+id: 129
+key: clearjav
+name: "ClearJAV"
+founded_at: "2025-10-19"
+urls:
+  - https://clearjav.com/
+public: false
+schema: Unit3D
+timezone_offset: "+0200"
+categories:
+  - name: "规格"
+    key: "types"
+    options:
+      - id: "2"
+        name: "Remux"
+      - id: "4"
+        name: "WEB-DL"
+search:
+  rows_selector: "tr.torrent-search--list__row"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/clearjav.ts"
+  version: 1
+  license: "MIT"

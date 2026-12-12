@@ -1,0 +1,29 @@
+id: 82
+key: ilolicon
+name: "ilolicon"
+chinese_name: "萝莉"
+aka:
+  - "爱萝莉"
+  - "xloli"
+founded_at: "2023-04-05"
+urls:
+  - https://mua.xloli.cc/
+legacy_urls:
+  - https://share.ilolicon.com/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "搜索入口"
+    key: "#url"
+    options:
+      - id: "/torrents.php"
+        name: "种子区"
+      - id: "/special.php"
+        name: "特别区"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/ilolicon.ts"
+  version: 2
+  license: "MIT"

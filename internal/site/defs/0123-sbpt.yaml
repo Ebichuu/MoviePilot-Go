@@ -1,0 +1,37 @@
+id: 123
+key: sbpt
+name: "SBPT"
+founded_at: "2025-07-10"
+urls:
+  - https://sbpt.link/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "分类"
+    key: "cat"
+    options:
+      - id: "401"
+        name: "电影(Movies)"
+      - id: "408"
+        name: "音乐(HQ Audio)"
+      - id: "409"
+        name: "其他(Misc)"
+      - id: "407"
+        name: "体育(Sport)"
+      - id: "406"
+        name: "音乐短片(MV)Music Video"
+      - id: "403"
+        name: "综艺(TV Shows)"
+      - id: "402"
+        name: "电视剧(TVSeries)"
+      - id: "405"
+        name: "动画(Animation)"
+      - id: "404"
+        name: "纪录片(Documentary)"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/sbpt.ts"
+  version: 1
+  license: "MIT"

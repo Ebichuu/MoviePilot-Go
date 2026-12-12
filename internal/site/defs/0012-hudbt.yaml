@@ -1,0 +1,34 @@
+id: 12
+key: hudbt
+name: "HUDBT"
+chinese_name: "蝴蝶"
+founded_at: "2009-03-13"
+urls:
+  - https://hudbt.hust.edu.cn/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "分辨率"
+    key: "standard"
+    options:
+      - id: "1"
+        name: "1080p"
+      - id: "2"
+        name: "1080i"
+      - id: "3"
+        name: "720p"
+      - id: "4"
+        name: "SD"
+      - id: "6"
+        name: "Lossy"
+      - id: "7"
+        name: "2160p/4K"
+      - id: "5"
+        name: "Lossless"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/hudbt.ts"
+  version: 1
+  license: "MIT"

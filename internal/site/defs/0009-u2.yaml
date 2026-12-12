@@ -1,0 +1,19 @@
+id: 9
+key: u2
+name: "U2"
+aka:
+  - "幼儿园"
+founded_at: "2008-09-16"
+urls:
+  - https://u2.dmhy.org/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+search:
+  path: "/index.php"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/u2.ts"
+  version: 1
+  license: "MIT"

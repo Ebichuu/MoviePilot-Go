@@ -1,0 +1,16 @@
+id: 130
+key: xingwan
+name: "XingWan"
+chinese_name: "星湾"
+founded_at: "2025-11-06"
+urls:
+  - https://xingwan.cc/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/xingwan.ts"
+  version: 1
+  license: "MIT"

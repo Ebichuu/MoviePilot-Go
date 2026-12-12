@@ -1,0 +1,16 @@
+id: 126
+key: muxuege
+name: "MuXueGe"
+chinese_name: "慕雪阁"
+founded_at: "2025-08-29"
+urls:
+  - https://pt.muxuege.org/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/muxuege.ts"
+  version: 1
+  license: "MIT"

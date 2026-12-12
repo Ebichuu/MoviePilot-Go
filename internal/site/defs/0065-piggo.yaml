@@ -1,0 +1,19 @@
+id: 65
+key: piggo
+name: "Piggo"
+chinese_name: "猪猪"
+founded_at: "2022-04-15"
+urls:
+  - https://piggo.me/
+public: false
+schema: AbstractPrivateSite
+timezone_offset: "+0800"
+search:
+  response_type: "json"
+  rows_json_path: "data.items"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/piggo.ts"
+  version: 1
+  license: "MIT"

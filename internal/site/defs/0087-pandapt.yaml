@@ -1,0 +1,26 @@
+id: 87
+key: pandapt
+name: "PandaPT"
+chinese_name: "熊猫"
+aka:
+  - "熊猫高清"
+founded_at: "2023-06-16"
+urls:
+  - https://pandapt.net/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "搜索入口"
+    key: "#url"
+    options:
+      - id: "/torrents.php"
+        name: "综合"
+      - id: "/special.php"
+        name: "有声书"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/pandapt.ts"
+  version: 1
+  license: "MIT"

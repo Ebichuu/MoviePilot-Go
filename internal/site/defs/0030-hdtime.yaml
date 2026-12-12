@@ -1,0 +1,18 @@
+id: 30
+key: hdtime
+name: "HDTime"
+chinese_name: "时光"
+aka:
+  - "时间"
+founded_at: "2014-08-02"
+urls:
+  - https://hdtime.org/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/hdtime.ts"
+  version: 1
+  license: "MIT"

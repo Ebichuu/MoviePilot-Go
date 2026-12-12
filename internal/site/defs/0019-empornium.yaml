@@ -1,0 +1,29 @@
+id: 19
+key: empornium
+name: "Empornium"
+aka:
+  - "EMP"
+  - "峨眉派"
+founded_at: "2011-01-28"
+urls:
+  - https://www.empornium.sx/
+  - https://emparadise.rs/
+legacy_urls:
+  - https://www.empornium.is/
+  - https://www.empornium.me/
+  - https://www.empornium.rs/
+public: false
+schema: Luminance
+timezone_offset: "-1100"
+categories:
+  - name: "优惠"
+    key: "free"
+    options:
+      - id: "filter_freeleech"
+        name: "100% Freeleech"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/empornium.ts"
+  version: 1
+  license: "MIT"

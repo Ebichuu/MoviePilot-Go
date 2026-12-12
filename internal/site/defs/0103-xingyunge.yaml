@@ -1,0 +1,43 @@
+id: 103
+key: xingyunge
+name: "XingYunGe"
+chinese_name: "星陨阁"
+founded_at: "2025-02-22"
+urls:
+  - https://pt.xingyungept.org/
+  - https://pt.xingyungept.cn/
+legacy_urls:
+  - https://xingyunge.top/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "类型"
+    key: "cat"
+    options:
+      - id: "401"
+        name: "电影"
+      - id: "402"
+        name: "电视剧"
+      - id: "403"
+        name: "综艺"
+      - id: "404"
+        name: "纪录片"
+      - id: "405"
+        name: "动漫"
+      - id: "406"
+        name: "MV"
+      - id: "407"
+        name: "体育"
+      - id: "408"
+        name: "音频"
+      - id: "409"
+        name: "其他"
+      - id: "410"
+        name: "短剧"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/xingyunge.ts"
+  version: 1
+  license: "MIT"

@@ -1,0 +1,17 @@
+id: 118
+key: mypt
+name: "MYPT"
+chinese_name: "我的PT"
+founded_at: "2025-06-05"
+urls:
+  - https://pt.mypt.cc/
+  - https://cc.mypt.cc/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/mypt.ts"
+  version: 1
+  license: "MIT"

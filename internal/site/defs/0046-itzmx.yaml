@@ -1,0 +1,15 @@
+id: 46
+key: itzmx
+name: "itzmx"
+founded_at: "2019-07-07"
+urls:
+  - https://pt.itzmx.com/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/itzmx.ts"
+  version: 1
+  license: "MIT"

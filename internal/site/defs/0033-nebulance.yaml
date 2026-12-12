@@ -1,0 +1,28 @@
+id: 33
+key: nebulance
+name: "Nebulance"
+aka:
+  - "NBL"
+founded_at: "2014-12-21"
+urls:
+  - https://nebulance.io/
+public: false
+schema: Gazelle
+timezone_offset: "+0800"
+categories:
+  - name: "Category"
+    key: "filter_cat"
+    options:
+      - id: "1"
+        name: "Episode"
+      - id: "3"
+        name: "Season"
+search:
+  path: "/torrents.php"
+  keyword_param: "searchtext"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/nebulance.ts"
+  version: 1
+  license: "MIT"

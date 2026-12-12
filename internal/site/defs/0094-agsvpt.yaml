@@ -1,0 +1,48 @@
+id: 94
+key: agsvpt
+name: "AGSV"
+chinese_name: "末日"
+aka:
+  - "末日种子库"
+founded_at: "2023-11-07"
+urls:
+  - https://pt.agsvpt.cn/
+  - https://www.agsvpt.com/
+  - https://new.agsvpt.cn/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "分类"
+    key: "cat"
+    options:
+      - id: "401"
+        name: "Movie(电影)"
+      - id: "406"
+        name: "MV(演唱)"
+      - id: "402"
+        name: "TV Series(电视剧)"
+      - id: "403"
+        name: "TV Shows(综艺)"
+      - id: "404"
+        name: "Documentaries(纪录片)"
+      - id: "405"
+        name: "Anime(动漫)"
+      - id: "419"
+        name: "Playlet（短剧）"
+      - id: "411"
+        name: "Music(音乐)"
+      - id: "408"
+        name: "Audio(音频)"
+      - id: "407"
+        name: "Sports(体育)"
+      - id: "413"
+        name: "Game(游戏)"
+      - id: "415"
+        name: "E-Book(电子书/有声书)"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/agsvpt.ts"
+  version: 1
+  license: "MIT"

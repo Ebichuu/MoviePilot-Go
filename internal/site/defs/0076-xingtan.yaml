@@ -1,0 +1,20 @@
+id: 76
+key: xingtan
+name: "XingTan"
+chinese_name: "杏坛"
+aka:
+  - "杏林"
+founded_at: "2022-11-04"
+urls:
+  - https://xingtan.one/
+legacy_urls:
+  - https://xinglin.one/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/xingtan.ts"
+  version: 1
+  license: "MIT"

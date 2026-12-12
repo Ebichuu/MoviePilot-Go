@@ -1,0 +1,29 @@
+id: 17
+key: opencd
+name: "OpenCD"
+chinese_name: "皇后"
+founded_at: "2010-01-28"
+urls:
+  - https://open.cd/
+  - https://www.open.cd/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "類型"
+    key: "cat"
+    options:
+      - id: "408"
+        name: "音乐(Music)"
+      - id: "402"
+        name: "演唱会(Vocal Concert)"
+      - id: "405"
+        name: "戏剧(Drama)"
+      - id: "409"
+        name: "其他(Other)"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/opencd.ts"
+  version: 1
+  license: "MIT"

@@ -1,0 +1,17 @@
+id: 137
+key: xdypt
+name: "XDY"
+chinese_name: "修道院"
+founded_at: "2026-08-18"
+urls:
+  - https://xdypt.vip/
+  - https://pt.1ctrl.cn/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/xdypt.ts"
+  version: 1
+  license: "MIT"

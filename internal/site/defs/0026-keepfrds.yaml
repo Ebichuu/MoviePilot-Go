@@ -1,0 +1,62 @@
+id: 26
+key: keepfrds
+name: "KeepFRDS"
+chinese_name: "朋友"
+aka:
+  - "FRDS"
+founded_at: "2012-08-04"
+urls:
+  - https://pt.keepfrds.com/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "类别"
+    key: "cat"
+    options:
+      - id: "401"
+        name: "电影"
+      - id: "404"
+        name: "纪录片-传记"
+      - id: "405"
+        name: "动画"
+      - id: "402"
+        name: "剧集"
+      - id: "403"
+        name: "综艺"
+      - id: "421"
+        name: "舞台"
+      - id: "420"
+        name: "演唱会-音乐剧"
+      - id: "406"
+        name: "音乐短片(MV)"
+      - id: "424"
+        name: "偶像"
+      - id: "408"
+        name: "音乐"
+      - id: "407"
+        name: "体育"
+      - id: "415"
+        name: "有声读物"
+      - id: "414"
+        name: "电子书"
+      - id: "423"
+        name: "游戏"
+      - id: "422"
+        name: "软件"
+      - id: "419"
+        name: "🍆"
+      - id: "409"
+        name: "其他"
+      - id: "425"
+        name: "鲨鱼"
+      - id: "300"
+        name: "回收站"
+search:
+  path: "/api/userdetails.php"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/keepfrds.ts"
+  version: 1
+  license: "MIT"

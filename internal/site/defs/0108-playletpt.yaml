@@ -1,0 +1,17 @@
+id: 108
+key: playletpt
+name: "PlayLet"
+founded_at: "2025-04-14"
+urls:
+  - https://playlet.cc/
+legacy_urls:
+  - https://playletpt.xyz/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/playletpt.ts"
+  version: 1
+  license: "MIT"

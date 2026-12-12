@@ -1,0 +1,40 @@
+id: 91
+key: ptcafe
+name: "PTCafe"
+chinese_name: "咖啡"
+aka:
+  - "咖啡PT"
+founded_at: "2023-08-08"
+urls:
+  - https://ptcafe.club/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "分类"
+    key: "cat"
+    options:
+      - id: "401"
+        name: "电影"
+      - id: "402"
+        name: "剧集"
+      - id: "403"
+        name: "综艺"
+      - id: "404"
+        name: "纪录"
+      - id: "405"
+        name: "动漫"
+      - id: "406"
+        name: "演唱"
+      - id: "407"
+        name: "体育"
+      - id: "408"
+        name: "音乐"
+      - id: "409"
+        name: "其他"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/ptcafe.ts"
+  version: 1
+  license: "MIT"

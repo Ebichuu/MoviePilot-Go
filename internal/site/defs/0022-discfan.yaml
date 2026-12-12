@@ -1,0 +1,20 @@
+id: 22
+key: discfan
+name: "DiscFan"
+chinese_name: "蝶粉"
+aka:
+  - "碟粉"
+founded_at: "2011-07-08"
+urls:
+  - https://discfan.net/
+legacy_urls:
+  - https://pt.gztown.net/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/discfan.ts"
+  version: 1
+  license: "MIT"

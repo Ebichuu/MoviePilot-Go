@@ -1,0 +1,23 @@
+id: 83
+key: ggpt
+name: "GGPT"
+founded_at: "2023-04-20"
+urls:
+  - https://www.gamegamept.com/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "搜索入口"
+    key: "#url"
+    options:
+      - id: "/torrents.php"
+        name: "种子区"
+      - id: "/special.php"
+        name: "9KG专区"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/ggpt.ts"
+  version: 1
+  license: "MIT"

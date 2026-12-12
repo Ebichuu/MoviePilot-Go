@@ -1,0 +1,56 @@
+id: 131
+key: tangpt
+name: "TangPT"
+chinese_name: "躺平"
+founded_at: "2025-11-10"
+urls:
+  - https://www.tangpt.top/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "音频"
+    key: "audiocodec"
+    options:
+      - id: "1"
+        name: "FLAC"
+      - id: "2"
+        name: "APE"
+      - id: "4"
+        name: "MP3"
+      - id: "5"
+        name: "OGG"
+      - id: "6"
+        name: "AAC"
+      - id: "7"
+        name: "Other"
+      - id: "8"
+        name: "AV3V"
+      - id: "9"
+        name: "TrueHD Atmos"
+      - id: "10"
+        name: "DDP/E-AC3"
+      - id: "11"
+        name: "DD/AC3"
+      - id: "12"
+        name: "TrueHD"
+      - id: "13"
+        name: "WAV"
+      - id: "14"
+        name: "DTS"
+      - id: "15"
+        name: "DTS:X"
+      - id: "16"
+        name: "DTS-HD MA"
+      - id: "17"
+        name: "M4A"
+      - id: "18"
+        name: "OPUS"
+      - id: "19"
+        name: "LPCM"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/tangpt.ts"
+  version: 1
+  license: "MIT"

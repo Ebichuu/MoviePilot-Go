@@ -1,0 +1,34 @@
+id: 10
+key: myanonamouse
+name: "MyAnonamouse"
+aka:
+  - "MAM"
+founded_at: "2008-12-03"
+urls:
+  - https://www.myanonamouse.net/
+public: false
+schema: AbstractPrivateSite
+timezone_offset: "+0000"
+categories:
+  - name: "主类别"
+    key: "tor[main_cat]"
+    options:
+      - id: "13"
+        name: "Audiobooks"
+      - id: "14"
+        name: "E-Books"
+      - id: "15"
+        name: "Musicology"
+      - id: "16"
+        name: "Radio"
+search:
+  path: "/tor/js/loadSearchJSONbasic.php"
+  keyword_param: "tor[text]"
+  response_type: "json"
+  rows_json_path: "data"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/myanonamouse.ts"
+  version: 1
+  license: "MIT"

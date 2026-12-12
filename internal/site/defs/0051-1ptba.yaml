@@ -1,0 +1,45 @@
+id: 51
+key: 1ptba
+name: "1PTBa"
+aka:
+  - "壹PT"
+founded_at: "2019-09-30"
+urls:
+  - https://1ptba.com/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "分类"
+    key: "cat"
+    options:
+      - id: "401"
+        name: "电影 (Movie)"
+      - id: "402"
+        name: "电视影剧 (TV Series)"
+      - id: "403"
+        name: "电视综艺 (TV Shows)"
+      - id: "404"
+        name: "记录教育 (Discovery)"
+      - id: "405"
+        name: "卡通动漫 (Cartoon)"
+      - id: "406"
+        name: "音乐短片/演唱会 (Music Videos)"
+      - id: "407"
+        name: "体育赛事 (Sports)"
+      - id: "408"
+        name: "高品质音频 (HQ Audio)"
+      - id: "410"
+        name: "软件 (Software)"
+      - id: "411"
+        name: "电子游戏 (Games)"
+      - id: "412"
+        name: "电子书 (eBook)"
+      - id: "409"
+        name: "其他 (Misc)"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/1ptba.ts"
+  version: 1
+  license: "MIT"

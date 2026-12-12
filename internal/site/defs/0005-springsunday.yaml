@@ -1,0 +1,21 @@
+id: 5
+key: springsunday
+name: "SpringSunDay"
+chinese_name: "春天"
+aka:
+  - "CMCT"
+  - "SSD"
+founded_at: "2008-03-26"
+urls:
+  - https://springsunday.net/
+legacy_urls:
+  - https://hdcmct.org/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: true
+source:
+  project: "PT-depiler"
+  file: "definitions/springsunday.ts"
+  version: 1
+  license: "MIT"

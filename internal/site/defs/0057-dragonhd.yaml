@@ -1,0 +1,16 @@
+id: 57
+key: dragonhd
+name: "DragonHD"
+chinese_name: "龍之家"
+founded_at: "2020-06-17"
+urls:
+  - https://www.dragonhd.xyz/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/dragonhd.ts"
+  version: 1
+  license: "MIT"

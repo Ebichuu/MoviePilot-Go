@@ -1,0 +1,23 @@
+id: 24
+key: animez
+name: "AnimeZ"
+aka:
+  - "AnimeTorrents"
+founded_at: "2012-06-20"
+urls:
+  - https://animez.to/
+public: false
+schema: AvistazNetwork
+timezone_offset: "+0100"
+categories:
+  - name: "促销"
+    key: "freeleech"
+    options:
+      - id: "1"
+        name: "Freeleech"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/animez.ts"
+  version: 3
+  license: "MIT"

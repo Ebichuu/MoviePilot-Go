@@ -1,0 +1,17 @@
+id: 68
+key: hdvideo
+name: "HDVideo"
+founded_at: "2022-06-08"
+urls:
+  - https://hdvideo.top/
+legacy_urls:
+  - https://hdvideo.one/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/hdvideo.ts"
+  version: 1
+  license: "MIT"

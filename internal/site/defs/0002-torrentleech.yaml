@@ -1,0 +1,26 @@
+id: 2
+key: torrentleech
+name: "TorrentLeech"
+aka:
+  - "TL"
+founded_at: "2006-06-09"
+urls:
+  - https://www.torrentleech.cc/
+  - https://www.torrentleech.org/
+  - https://www.torrentleech.me/
+  - https://www.tleechreload.org/
+  - https://www.tlgetin.cc/
+public: false
+schema: TorrentLeech
+custom_handler: torrentleech
+timezone_offset: "+0000"
+search:
+  path: "/torrents/browse/list/query"
+  response_type: "json"
+  rows_json_path: "torrentList"
+verified: true
+source:
+  project: "PT-depiler"
+  file: "definitions/torrentleech.ts"
+  version: 1
+  license: "MIT"

@@ -1,0 +1,33 @@
+id: 59
+key: ultrahd
+name: "UltraHD"
+founded_at: "2021-02-26"
+urls:
+  - https://ultrahd.net/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "分类"
+    key: "cat"
+    options:
+      - id: "401"
+        name: "Movies"
+      - id: "402"
+        name: "TV Series"
+      - id: "403"
+        name: "TV Shows"
+      - id: "404"
+        name: "Documentaries"
+      - id: "405"
+        name: "Animations"
+      - id: "416"
+        name: "Music Video"
+      - id: "417"
+        name: "Other"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/ultrahd.ts"
+  version: 1
+  license: "MIT"

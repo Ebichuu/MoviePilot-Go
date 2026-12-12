@@ -1,0 +1,33 @@
+id: 52
+key: hddolby
+name: "HDDolby"
+chinese_name: "杜比"
+aka:
+  - "高清杜比"
+  - "HD Dolby"
+founded_at: "2019-10-07"
+urls:
+  - https://www.uhddolby.com/
+legacy_urls:
+  - https://hddolby.com/
+  - https://www.hddolby.com/
+public: false
+schema: NexusPHP
+custom_handler: hddolby
+timezone_offset: "+0800"
+user_inputs:
+  - name: cookie
+    label: "Cookie"
+    required: true
+    secret: true
+  - name: apikey
+    label: "API Key"
+    hint: "可选，填写后使用 HDDolby JSON API 搜索"
+    required: false
+    secret: true
+verified: true
+source:
+  project: "PT-depiler"
+  file: "definitions/hddolby.ts"
+  version: 2
+  license: "MIT"

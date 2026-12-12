@@ -1,0 +1,18 @@
+id: 28
+key: hdsky
+name: "HDSky"
+chinese_name: "天空"
+aka:
+  - "HDS"
+founded_at: "2013-05-18"
+urls:
+  - https://hdsky.me/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/hdsky.ts"
+  version: 1
+  license: "MIT"

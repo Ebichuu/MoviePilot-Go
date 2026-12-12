@@ -1,0 +1,16 @@
+id: 43
+key: nicept
+name: "NicePT"
+chinese_name: "老师"
+founded_at: "2019-03-18"
+urls:
+  - https://www.nicept.net/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/nicept.ts"
+  version: 1
+  license: "MIT"

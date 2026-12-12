@@ -1,0 +1,60 @@
+id: 125
+key: hxpt
+name: "HXPT"
+chinese_name: "好学"
+founded_at: "2025-07-19"
+urls:
+  - https://www.hxpt.org/
+public: false
+schema: FluxTorrent
+timezone_offset: "+0800"
+categories:
+  - name: "类型"
+    key: "category"
+    options:
+      - id: "1"
+        name: "电影"
+      - id: "2"
+        name: "电视剧"
+      - id: "3"
+        name: "短剧"
+      - id: "4"
+        name: "音乐"
+      - id: "5"
+        name: "游戏"
+      - id: "6"
+        name: "软件"
+      - id: "7"
+        name: "动漫"
+      - id: "8"
+        name: "纪录片"
+      - id: "9"
+        name: "电子书"
+      - id: "10"
+        name: "有声书"
+      - id: "11"
+        name: "体育"
+      - id: "12"
+        name: "综艺"
+      - id: "13"
+        name: "教育资源"
+      - id: "101"
+        name: "学前教育"
+      - id: "102"
+        name: "小学"
+      - id: "103"
+        name: "初中"
+      - id: "104"
+        name: "职高"
+      - id: "105"
+        name: "高中"
+      - id: "106"
+        name: "教育影音"
+      - id: "107"
+        name: "大学"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/hxpt.ts"
+  version: 2
+  license: "MIT"

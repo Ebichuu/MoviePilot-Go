@@ -1,0 +1,40 @@
+id: 21
+key: hitpt
+name: "HitPT"
+chinese_name: "百川"
+aka:
+  - "百川PT"
+founded_at: "2011-05-18"
+urls:
+  - https://www.hitpt.com/
+legacy_urls:
+  - https://pt.ghtt.net/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "分类"
+    key: "cat"
+    options:
+      - id: "411"
+        name: "电子文档"
+      - id: "406"
+        name: "音乐"
+      - id: "408"
+        name: "工程软件"
+      - id: "404"
+        name: "教学视频"
+      - id: "410"
+        name: "游戏"
+      - id: "409"
+        name: "其他"
+      - id: "417"
+        name: "电子书"
+      - id: "418"
+        name: "网络课程"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/hitpt.ts"
+  version: 1
+  license: "MIT"

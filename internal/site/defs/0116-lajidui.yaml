@@ -1,0 +1,16 @@
+id: 116
+key: lajidui
+name: "Lajidui"
+chinese_name: "垃圾堆"
+founded_at: "2025-06-01"
+urls:
+  - https://pt.lajidui.top/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/lajidui.ts"
+  version: 1
+  license: "MIT"

@@ -1,0 +1,74 @@
+id: 97
+key: yemapt
+name: "YemaPT"
+chinese_name: "野马"
+founded_at: "2024-05-19"
+urls:
+  - https://web.yemapt.org/
+  - https://www.yemapt.org/
+public: false
+schema: YemaPT
+custom_handler: yemapt
+timezone_offset: "+0800"
+categories:
+  - name: "类目"
+    key: "categoryId"
+    options:
+      - id: "1"
+        name: "影视"
+      - id: "4"
+        name: "影视 / 电影"
+      - id: "5"
+        name: "影视 / 剧集"
+      - id: "13"
+        name: "影视 / 综艺"
+      - id: "14"
+        name: "影视 / 动漫"
+      - id: "15"
+        name: "影视 / 纪录片"
+      - id: "17"
+        name: "影视 / 体育"
+      - id: "6"
+        name: "影视 / 短剧"
+      - id: "16"
+        name: "影视 / MV/演唱会"
+      - id: "2"
+        name: "综合"
+      - id: "3"
+        name: "综合 / 软件"
+      - id: "10"
+        name: "综合 / 游戏"
+      - id: "12"
+        name: "综合 / 书籍"
+      - id: "22"
+        name: "综合 / 其他"
+      - id: "7"
+        name: "音频"
+      - id: "8"
+        name: "音频 / 音乐"
+      - id: "9"
+        name: "音频 / 广播剧"
+      - id: "18"
+        name: "教育"
+      - id: "19"
+        name: "教育 / 教育书籍"
+      - id: "20"
+        name: "教育 / 教育音频"
+      - id: "21"
+        name: "教育 / 教育视频"
+search:
+  path: "/openApi/torrent/fetchOpenTorrentList.json"
+  response_type: "json"
+  rows_json_path: "data"
+user_inputs:
+  - name: apikey
+    label: "API AuthKey"
+    hint: "在 YemaPT 控制台生成开放 API AuthKey"
+    required: true
+    secret: true
+verified: true
+source:
+  project: "PT-depiler"
+  file: "definitions/yemapt.ts"
+  version: 1
+  license: "MIT"

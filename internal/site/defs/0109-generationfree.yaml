@@ -1,0 +1,23 @@
+id: 109
+key: generationfree
+name: "Generation-Free"
+aka:
+  - "GF-FREE"
+  - "GF"
+founded_at: "2025-04-17"
+urls:
+  - https://generation-free.org/
+legacy_urls:
+  - https://generation-free.biz/
+public: false
+schema: Unit3D
+timezone_offset: "+0800"
+search:
+  path: "/api/torrents/filter"
+  keyword_param: "name"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/generationfree.ts"
+  version: 1
+  license: "MIT"

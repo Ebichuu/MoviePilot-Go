@@ -1,0 +1,17 @@
+id: 134
+key: musopia
+name: "音乐乌托邦"
+chinese_name: "音乐乌托邦"
+founded_at: "2026-05-16"
+urls:
+  - https://www.musopia.vip/
+  - https://pt.xzt.me/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/musopia.ts"
+  version: 1
+  license: "MIT"

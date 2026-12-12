@@ -1,0 +1,17 @@
+id: 15
+key: tccf
+name: "TCCF"
+aka:
+  - "ET8"
+founded_at: "2009-07-31"
+urls:
+  - https://et8.org/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/tccf.ts"
+  version: 1
+  license: "MIT"

@@ -1,0 +1,57 @@
+id: 54
+key: aither
+name: "Aither"
+aka:
+  - "ATH"
+founded_at: "2020-03-15"
+urls:
+  - https://aither.cc/
+public: false
+schema: Unit3D
+timezone_offset: "+0000"
+categories:
+  - name: "规格"
+    key: "typeIds"
+    options:
+      - id: "1"
+        name: "Full Disc"
+      - id: "2"
+        name: "Remux"
+      - id: "3"
+        name: "Encode"
+      - id: "4"
+        name: "WEB-DL"
+      - id: "5"
+        name: "WEBRip"
+      - id: "6"
+        name: "HDTV"
+      - id: "7"
+        name: "Other"
+      - id: "10"
+        name: "Movie Pack"
+      - id: "20"
+        name: "Music - General"
+      - id: "29"
+        name: "Blues"
+      - id: "30"
+        name: "Classical"
+      - id: "31"
+        name: "Electronic"
+      - id: "32"
+        name: "Hip-Hop / Rap"
+      - id: "33"
+        name: "Jazz & Funk"
+      - id: "34"
+        name: "Latin"
+      - id: "35"
+        name: "Pop"
+      - id: "36"
+        name: "Rock"
+      - id: "16"
+        name: "Test"
+verified: true
+source:
+  project: "PT-depiler"
+  file: "definitions/aither.ts"
+  version: 1
+  license: "MIT"

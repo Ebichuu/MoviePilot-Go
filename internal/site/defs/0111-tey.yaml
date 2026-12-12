@@ -1,0 +1,16 @@
+id: 111
+key: tey
+name: "Tey"
+chinese_name: "太乙"
+founded_at: "2025-05-10"
+urls:
+  - https://pt.tey.cc/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/tey.ts"
+  version: 1
+  license: "MIT"

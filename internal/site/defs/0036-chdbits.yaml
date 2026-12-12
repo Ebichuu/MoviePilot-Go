@@ -1,0 +1,20 @@
+id: 36
+key: chdbits
+name: "CHDBits"
+chinese_name: "彩虹岛"
+aka:
+  - "CHD"
+founded_at: "2016-08-26"
+urls:
+  - https://ptchdbits.co/
+legacy_urls:
+  - https://chdbits.co/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/chdbits.ts"
+  version: 1
+  license: "MIT"

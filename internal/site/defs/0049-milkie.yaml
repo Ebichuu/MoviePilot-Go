@@ -1,0 +1,22 @@
+id: 49
+key: milkie
+name: "Milkie"
+chinese_name: "奶昔"
+aka:
+  - "ME"
+founded_at: "2019-08-20"
+urls:
+  - https://milkie.cc/
+public: false
+schema: AbstractPrivateSite
+timezone_offset: "+0200"
+search:
+  path: "/api/v1/torrents"
+  keyword_param: "query"
+  rows_selector: "torrents"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/milkie.ts"
+  version: 1
+  license: "MIT"

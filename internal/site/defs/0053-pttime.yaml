@@ -1,0 +1,28 @@
+id: 53
+key: pttime
+name: "PTTime"
+chinese_name: "时间"
+aka:
+  - "PT时间"
+founded_at: "2019-12-11"
+urls:
+  - https://www.pttime.org/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "搜索入口"
+    key: "#url"
+    options:
+      - id: "/torrents.php"
+        name: "综合"
+      - id: "/adults.php"
+        name: "9kg"
+search:
+  path: "/torrents.php"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/pttime.ts"
+  version: 1
+  license: "MIT"

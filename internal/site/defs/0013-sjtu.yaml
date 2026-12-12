@@ -1,0 +1,40 @@
+id: 13
+key: sjtu
+name: "SJTU"
+chinese_name: "葡萄"
+aka:
+  - "PuTao"
+founded_at: "2009-05-05"
+urls:
+  - https://pt.sjtu.edu.cn/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "编码"
+    key: "codec"
+    options:
+      - id: "1"
+        name: "H.264"
+      - id: "2"
+        name: "VC-1"
+      - id: "3"
+        name: "Xvid"
+      - id: "4"
+        name: "MPEG-2"
+      - id: "5"
+        name: "FLAC"
+      - id: "6"
+        name: "APE"
+      - id: "7"
+        name: "DTS"
+      - id: "8"
+        name: "AC-3"
+      - id: "9"
+        name: "其他"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/sjtu.ts"
+  version: 1
+  license: "MIT"

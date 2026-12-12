@@ -1,0 +1,21 @@
+id: 16
+key: jpopsuki
+name: "Jpopsuki"
+aka:
+  - "JPS"
+  - "JPOP"
+founded_at: "2009-08-26"
+urls:
+  - https://jpopsuki.eu/
+public: false
+schema: Gazelle
+timezone_offset: "+0000"
+search:
+  path: "/ajax.php"
+  keyword_param: "torrentname"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/jpopsuki.ts"
+  version: 3
+  license: "MIT"

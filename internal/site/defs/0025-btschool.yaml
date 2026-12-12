@@ -1,0 +1,18 @@
+id: 25
+key: btschool
+name: "BTSchool"
+chinese_name: "学校"
+founded_at: "2012-07-31"
+urls:
+  - https://pt.btschool.club/
+legacy_urls:
+  - https://pt.btschool.net/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/btschool.ts"
+  version: 1
+  license: "MIT"

@@ -1,0 +1,46 @@
+id: 38
+key: ourbits
+name: "OurBits"
+chinese_name: "我堡"
+aka:
+  - "OB"
+founded_at: "2016-11-20"
+urls:
+  - https://ourbits.club/
+  - https://www.ourbits.club/
+  - https://pt.ourhelp.club/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "类型"
+    key: "cat"
+    options:
+      - id: "401"
+        name: "Movies"
+      - id: "402"
+        name: "Movies-3D"
+      - id: "419"
+        name: "Concert"
+      - id: "412"
+        name: "TV-Episode"
+      - id: "405"
+        name: "TV-Pack"
+      - id: "413"
+        name: "TV-Show"
+      - id: "410"
+        name: "Documentary"
+      - id: "411"
+        name: "Animation"
+      - id: "415"
+        name: "Sports"
+      - id: "414"
+        name: "Music-Video"
+      - id: "416"
+        name: "Music"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/ourbits.ts"
+  version: 1
+  license: "MIT"

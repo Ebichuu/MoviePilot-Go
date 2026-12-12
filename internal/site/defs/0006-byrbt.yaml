@@ -1,0 +1,19 @@
+id: 6
+key: byrbt
+name: "BYR"
+chinese_name: "北邮人"
+founded_at: "2008-03-31"
+urls:
+  - https://bt.byr.cn/
+  - https://byr.pt/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+search:
+  path: "/mybonus.php"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/byrbt.ts"
+  version: 1
+  license: "MIT"

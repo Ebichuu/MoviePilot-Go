@@ -1,0 +1,26 @@
+id: 119
+key: siqi
+name: "SiQi"
+chinese_name: "思齐"
+founded_at: "2025-06-22"
+urls:
+  - https://si-qi.xyz/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "分类"
+    key: "cat"
+    options:
+      - id: "411"
+        name: "图书"
+      - id: "409"
+        name: "其他"
+      - id: "401"
+        name: "电影"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/siqi.ts"
+  version: 1
+  license: "MIT"

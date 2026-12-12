@@ -1,0 +1,19 @@
+id: 40
+key: anthelion
+name: "Anthelion"
+aka:
+  - "ANT"
+founded_at: "2018-06-08"
+urls:
+  - https://anthelion.me/
+public: false
+schema: Gazelle
+timezone_offset: "+0000"
+search:
+  path: "/torrents.php"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/anthelion.ts"
+  version: 5
+  license: "MIT"

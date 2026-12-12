@@ -1,0 +1,44 @@
+id: 63
+key: ptgtk
+name: "GTK"
+founded_at: "2021-12-20"
+urls:
+  - https://pt.gtkpw.xyz/
+  - https://pt.gtk.pw/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "分类"
+    key: "cat"
+    options:
+      - id: "401"
+        name: "Movies(电影)"
+      - id: "404"
+        name: "TV/Documentary(纪录片)"
+      - id: "405"
+        name: "TV/Anime(动画)"
+      - id: "402"
+        name: "TV Series(剧集)"
+      - id: "403"
+        name: "TV Shows(综艺)"
+      - id: "406"
+        name: "Audio/Video/MV(音乐视频)"
+      - id: "407"
+        name: "TV/Sport(运动题材)"
+      - id: "409"
+        name: "Other(其他)"
+      - id: "408"
+        name: "Audio(HQ Audio)"
+      - id: "410"
+        name: "Books(图书)"
+      - id: "411"
+        name: "Music Album(音乐专辑)"
+      - id: "412"
+        name: "Education(资料)"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/ptgtk.ts"
+  version: 1
+  license: "MIT"

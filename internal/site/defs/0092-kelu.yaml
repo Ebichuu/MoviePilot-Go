@@ -1,0 +1,15 @@
+id: 92
+key: kelu
+name: "Kelu"
+founded_at: "2023-09-29"
+urls:
+  - https://our.kelu.one/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/kelu.ts"
+  version: 1
+  license: "MIT"

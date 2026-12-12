@@ -1,0 +1,33 @@
+id: 44
+key: 52pt
+name: "52PT"
+aka:
+  - "我爱PT"
+founded_at: "2019-05-11"
+urls:
+  - https://52pt.site/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "类型"
+    key: "cat"
+    options:
+      - id: "401"
+        name: "Movies/电影"
+      - id: "404"
+        name: "Documentaries/纪录片"
+      - id: "405"
+        name: "Animations/动漫(画)"
+      - id: "402"
+        name: "TV Series/剧集"
+      - id: "403"
+        name: "TV Shows/综艺"
+      - id: "406"
+        name: "Music Videos/音乐MV(演唱会)"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/52pt.ts"
+  version: 1
+  license: "MIT"

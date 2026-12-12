@@ -1,0 +1,17 @@
+id: 29
+key: alpharatio
+name: "AlphaRatio"
+aka:
+  - "AR"
+founded_at: "2014-02-08"
+urls:
+  - https://alpharatio.cc/
+public: false
+schema: GazelleJSONAPI
+timezone_offset: "+0000"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/alpharatio.ts"
+  version: 1
+  license: "MIT"

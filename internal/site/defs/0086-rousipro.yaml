@@ -1,0 +1,53 @@
+id: 86
+key: rousipro
+name: "Rousi"
+chinese_name: "肉丝"
+founded_at: "2023-06-15"
+urls:
+  - https://rousi.pro/
+public: false
+schema: RousiPro
+custom_handler: rousi
+timezone_offset: "+0800"
+categories:
+  - name: "分类"
+    key: "category"
+    options:
+      - id: "movie"
+        name: "电影"
+      - id: "tv"
+        name: "电视剧"
+      - id: "documentary"
+        name: "纪录片"
+      - id: "anime"
+        name: "动漫"
+      - id: "music"
+        name: "音乐"
+      - id: "variety"
+        name: "综艺"
+      - id: "sports"
+        name: "体育"
+      - id: "software"
+        name: "软件"
+      - id: "ebooks"
+        name: "电子书"
+      - id: "9kg"
+        name: "9KG"
+      - id: "other"
+        name: "其它"
+search:
+  path: "/api/v1/torrents"
+  keyword_param: "keyword"
+  rows_selector: "data.torrents"
+user_inputs:
+  - name: passkey
+    label: "Passkey / API Key"
+    hint: "在 Rousi 个人设置页获取 Passkey"
+    required: true
+    secret: true
+verified: true
+source:
+  project: "PT-depiler"
+  file: "definitions/rousipro.ts"
+  version: 4
+  license: "MIT"

@@ -1,0 +1,24 @@
+id: 35
+key: hdarea
+name: "HDArea"
+chinese_name: "好大"
+aka:
+  - "高清视界"
+founded_at: "2015-01-27"
+urls:
+  - https://hdarea.club/
+legacy_urls:
+  - https://www.hdarea.co/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+search:
+  path: "/torznab.php"
+  keyword_param: "q"
+  rows_selector: "rss > channel > item"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/hdarea.ts"
+  version: 2
+  license: "MIT"

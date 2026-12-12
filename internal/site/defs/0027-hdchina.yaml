@@ -1,0 +1,24 @@
+id: 27
+key: hdchina
+name: "HDWinG"
+chinese_name: "瓷器"
+aka:
+  - "HDW"
+founded_at: "2013-03-22"
+urls:
+  - https://hdwing.org/
+legacy_urls:
+  - https://hdchina.org/
+  - https://hdchina.club/
+public: false
+schema: NexusPHP
+custom_handler: hdwing
+timezone_offset: "+0800"
+search:
+  rows_selector: "table.torrent_list > tbody > tr:not(.tab_header)"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/hdchina.ts"
+  version: 1
+  license: "MIT"

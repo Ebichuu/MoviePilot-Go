@@ -1,0 +1,28 @@
+id: 112
+key: ptskit
+name: "PTSkit"
+chinese_name: "拾刻"
+founded_at: "2025-05-15"
+urls:
+  - https://www.ptskit.org/
+  - https://www.ptskit.com/
+legacy_urls:
+  - https://www.ptskit.net/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "搜索入口"
+    key: "#url"
+    options:
+      - id: "/torrents.php"
+        name: "综合"
+      - id: "/special.php"
+        name: "十八禁"
+warning: "病危"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/ptskit.ts"
+  version: 1
+  license: "MIT"

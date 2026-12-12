@@ -1,0 +1,48 @@
+id: 60
+key: happyfappy
+name: "HappyFappy"
+aka:
+  - "HF"
+founded_at: "2021-04-25"
+urls:
+  - https://happyfappy.net/
+  - https://www.happyfappy.net/
+legacy_urls:
+  - https://www.happyfappy.org/
+public: false
+schema: Luminance
+timezone_offset: "+0800"
+categories:
+  - name: "类别"
+    key: "filter_cat"
+    options:
+      - id: "6"
+        name: "Fansite"
+      - id: "11"
+        name: "Asian"
+      - id: "13"
+        name: "Games"
+      - id: "3"
+        name: "Gay / Bi"
+      - id: "4"
+        name: "Interracial"
+      - id: "5"
+        name: "Lesbian"
+      - id: "9"
+        name: "Packs"
+      - id: "10"
+        name: "Pics"
+      - id: "1"
+        name: "Pron"
+      - id: "8"
+        name: "Retro"
+      - id: "12"
+        name: "Transexual"
+      - id: "7"
+        name: "VR"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/happyfappy.ts"
+  version: 2
+  license: "MIT"

@@ -1,0 +1,16 @@
+id: 50
+key: soulvoice
+name: "SoulVoice"
+chinese_name: "聆音"
+founded_at: "2019-09-26"
+urls:
+  - https://pt.soulvoice.club/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/soulvoice.ts"
+  version: 1
+  license: "MIT"

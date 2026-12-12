@@ -1,0 +1,23 @@
+id: 45
+key: dicmusic
+name: "DicMusic"
+chinese_name: "海豚"
+aka:
+  - "DIC"
+founded_at: "2019-06-01"
+urls:
+  - https://dicmusic.com/
+legacy_urls:
+  - https://dicmusic.club/
+public: false
+schema: GazelleJSONAPI
+timezone_offset: "+0800"
+search:
+  path: "/ajax.php"
+  keyword_param: "searchstr"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/dicmusic.ts"
+  version: 1
+  license: "MIT"

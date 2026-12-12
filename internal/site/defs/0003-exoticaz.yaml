@@ -1,0 +1,28 @@
+id: 3
+key: exoticaz
+name: "ExoticaZ"
+aka:
+  - "Exo"
+  - "YourExotic"
+founded_at: "2007-07-06"
+urls:
+  - https://exoticaz.to/
+legacy_urls:
+  - https://torrents.yourexotic.com/
+public: false
+schema: AvistazNetwork
+timezone_offset: "+0100"
+categories:
+  - name: "搜索入口"
+    key: "entry"
+    options:
+      - id: "adult"
+        name: "成人"
+search:
+  rows_selector: "#content-area > div.card.mt-2 > div.card-body.p-2 > div.table-responsive > table > tbody > tr"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/exoticaz.ts"
+  version: 1
+  license: "MIT"

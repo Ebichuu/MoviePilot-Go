@@ -1,0 +1,48 @@
+id: 139
+key: yinghuapt
+name: "YingHuaPT"
+chinese_name: "樱花"
+aka:
+  - "YingUSKG"
+  - "ying.us.kg"
+  - "Ying"
+founded_at: "2026-11-30"
+urls:
+  - https://pt.yinghuapt.top/
+legacy_urls:
+  - https://pt.ying.us.kg/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "分类"
+    key: "cat"
+    options:
+      - id: "401"
+        name: "电影"
+      - id: "402"
+        name: "电视剧"
+      - id: "403"
+        name: "综艺"
+      - id: "404"
+        name: "动漫"
+      - id: "405"
+        name: "纪录片"
+      - id: "406"
+        name: "体育"
+      - id: "407"
+        name: "MV"
+      - id: "408"
+        name: "音轨"
+      - id: "409"
+        name: "软件"
+      - id: "410"
+        name: "游戏"
+      - id: "411"
+        name: "其他"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/yinguskg.ts"
+  version: 1
+  license: "MIT"

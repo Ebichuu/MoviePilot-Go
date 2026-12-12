@@ -1,0 +1,22 @@
+id: 7
+key: hdtorrents
+name: "HD-Torrents"
+aka:
+  - "HDT"
+founded_at: "2008-04-12"
+urls:
+  - https://hd-torrents.org/
+  - https://hd-torrents.net/
+  - https://hd-torrents.me/
+  - https://hdts.ru/
+public: false
+schema: NexusPHP
+timezone_offset: "+0000"
+search:
+  path: "/torrents.php"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/hdtorrents.ts"
+  version: 1
+  license: "MIT"

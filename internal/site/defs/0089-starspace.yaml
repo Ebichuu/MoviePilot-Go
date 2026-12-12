@@ -1,0 +1,32 @@
+id: 89
+key: starspace
+name: "StarSpace"
+chinese_name: "星空"
+aka:
+  - "影"
+founded_at: "2023-07-10"
+urls:
+  - https://star-space.net/
+legacy_urls:
+  - https://shadowflow.org/
+public: false
+schema: AbstractPrivateSite
+timezone_offset: "+0800"
+categories:
+  - name: "搜索入口"
+    key: "#url"
+    options:
+      - id: "/p_torrent/video_list_t.php"
+        name: "影视区"
+      - id: "/p_music/music_list_t.php"
+        name: "音乐区"
+search:
+  path: "/p_torrent/video_list_t.php"
+  keyword_param: "search"
+  rows_selector: "tr[class*="
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/starspace.ts"
+  version: 2
+  license: "MIT"

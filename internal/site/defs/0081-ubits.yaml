@@ -1,0 +1,18 @@
+id: 81
+key: ubits
+name: "UBits"
+chinese_name: "U堡"
+aka:
+  - "UB"
+founded_at: "2023-03-29"
+urls:
+  - https://ubits.club/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/ubits.ts"
+  version: 1
+  license: "MIT"

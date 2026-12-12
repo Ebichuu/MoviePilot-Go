@@ -1,0 +1,21 @@
+id: 78
+key: zhuque
+name: "Zhuque"
+chinese_name: "朱雀"
+founded_at: "2022-12-18"
+urls:
+  - https://zhuque.in/
+public: false
+schema: TNode
+custom_handler: zhuque
+timezone_offset: "+0800"
+search:
+  path: "/api/torrent/advancedSearch"
+  response_type: "json"
+  rows_json_path: "data.torrents"
+verified: true
+source:
+  project: "PT-depiler"
+  file: "definitions/zhuque.ts"
+  version: 1
+  license: "MIT"

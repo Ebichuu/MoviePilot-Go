@@ -1,0 +1,43 @@
+id: 90
+key: hdclone
+name: "HDClone"
+founded_at: "2023-07-29"
+urls:
+  - https://pt.hdclone.top/
+legacy_urls:
+  - https://pt.hdclone.org/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "分类"
+    key: "cat"
+    options:
+      - id: "407"
+        name: "Sports/赛事"
+      - id: "401"
+        name: "Movies/电影"
+      - id: "402"
+        name: "TV Series/电视剧"
+      - id: "404"
+        name: "Documentaries/纪录片"
+      - id: "403"
+        name: "TV Shows/综艺"
+      - id: "409"
+        name: "Misc/音乐"
+      - id: "408"
+        name: "Concert/演唱会"
+      - id: "406"
+        name: "Music Videos/音乐MV"
+      - id: "405"
+        name: "Animations/动漫&动画"
+      - id: "410"
+        name: "Tutorial/教程"
+      - id: "411"
+        name: "Others/其他"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/hdclone.ts"
+  version: 1
+  license: "MIT"

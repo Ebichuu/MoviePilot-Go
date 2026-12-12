@@ -1,0 +1,40 @@
+id: 74
+key: monikadesign
+name: "MonikaDesign"
+chinese_name: "莫妮卡"
+aka:
+  - "MDU"
+founded_at: "2022-09-10"
+urls:
+  - https://monikadesign.uk/
+public: false
+schema: Unit3D
+timezone_offset: "+0800"
+categories:
+  - name: "类别"
+    key: "categories"
+    options:
+      - id: "8"
+        name: "Anime TV"
+      - id: "6"
+        name: "Anime Movie"
+      - id: "2"
+        name: "TV"
+      - id: "1"
+        name: "Movie"
+      - id: "9"
+        name: "Music of TV"
+      - id: "3"
+        name: "Music of Movie"
+      - id: "7"
+        name: "Anime Live"
+      - id: "5"
+        name: "Action Live"
+      - id: "4"
+        name: "Game"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/monikadesign.ts"
+  version: 1
+  license: "MIT"

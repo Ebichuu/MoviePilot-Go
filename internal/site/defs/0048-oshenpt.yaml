@@ -1,0 +1,41 @@
+id: 48
+key: oshenpt
+name: "OShen"
+chinese_name: "奥申"
+founded_at: "2019-07-25"
+urls:
+  - https://www.oshen.win/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "分类"
+    key: "cat"
+    options:
+      - id: "401"
+        name: "Movies/电影"
+      - id: "404"
+        name: "Documentary/纪录片"
+      - id: "405"
+        name: "Anime/动漫"
+      - id: "402"
+        name: "TV Series/剧集"
+      - id: "403"
+        name: "TV Shows/综艺"
+      - id: "406"
+        name: "MusicVideo/音乐MV"
+      - id: "407"
+        name: "Sport/运体"
+      - id: "409"
+        name: "Misc/音乐"
+      - id: "408"
+        name: "HQ Audio/无损音乐"
+      - id: "410"
+        name: "Games/游戏"
+warning: "病危"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/oshenpt.ts"
+  version: 1
+  license: "MIT"

@@ -1,0 +1,36 @@
+id: 114
+key: alingpt
+name: "alingPT"
+founded_at: "2025-05-22"
+urls:
+  - https://pt.aling.de/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "分类"
+    key: "cat"
+    options:
+      - id: "401"
+        name: "Movies/电影"
+      - id: "406"
+        name: "Music Videos/音乐视频"
+      - id: "407"
+        name: "Sports/体育"
+      - id: "404"
+        name: "Documentaries/纪录片"
+      - id: "405"
+        name: "Animations/动漫"
+      - id: "402"
+        name: "TV Series/连续剧"
+      - id: "403"
+        name: "TV Shows/综艺"
+      - id: "412"
+        name: "Short Play/短剧"
+warning: "病危"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/alingpt.ts"
+  version: 1
+  license: "MIT"

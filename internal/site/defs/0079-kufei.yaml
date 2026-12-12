@@ -1,0 +1,16 @@
+id: 79
+key: kufei
+name: "Kufei"
+chinese_name: "库非"
+founded_at: "2023-01-06"
+urls:
+  - https://kufei.org/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/kufei.ts"
+  version: 1
+  license: "MIT"

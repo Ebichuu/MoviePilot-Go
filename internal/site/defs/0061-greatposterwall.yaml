@@ -1,0 +1,24 @@
+id: 61
+key: greatposterwall
+name: "GreatPosterWall"
+chinese_name: "海豹"
+aka:
+  - "GPW"
+founded_at: "2021-05-19"
+urls:
+  - https://greatposterwall.com/
+public: false
+schema: GazelleJSONAPI
+timezone_offset: "+0800"
+categories:
+  - name: "国语配音"
+    key: "chinesedubbed"
+    options:
+      - id: "1"
+        name: "是"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/greatposterwall.ts"
+  version: 2
+  license: "MIT"

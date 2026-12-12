@@ -1,0 +1,15 @@
+id: 135
+key: vclib
+name: "VC-Lib"
+founded_at: "2026-06-01"
+urls:
+  - https://pt.vclib.online/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/vclib.ts"
+  version: 1
+  license: "MIT"

@@ -1,0 +1,36 @@
+id: 67
+key: carpt
+name: "CarPT"
+chinese_name: "车站"
+aka:
+  - "车PT"
+founded_at: "2022-05-04"
+urls:
+  - https://carpt.net/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "分类"
+    key: "cat"
+    options:
+      - id: "401"
+        name: "电影/Movies"
+      - id: "402"
+        name: "连续剧/TV-Series"
+      - id: "403"
+        name: "动漫/Animation"
+      - id: "404"
+        name: "纪录片/Documentary"
+      - id: "405"
+        name: "综艺/TV-Show"
+      - id: "406"
+        name: "音乐/Music"
+      - id: "407"
+        name: "其他/Other"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/carpt.ts"
+  version: 1
+  license: "MIT"

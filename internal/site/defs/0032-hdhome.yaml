@@ -1,0 +1,26 @@
+id: 32
+key: hdhome
+name: "HDHome"
+chinese_name: "家园"
+founded_at: "2014-11-24"
+urls:
+  - https://hdhome.org/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "搜索入口"
+    key: "#url"
+    options:
+      - id: "/torrents.php"
+        name: "种子区"
+      - id: "/live.php"
+        name: "LIVE区"
+search:
+  path: "/torrents.php"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/hdhome.ts"
+  version: 1
+  license: "MIT"

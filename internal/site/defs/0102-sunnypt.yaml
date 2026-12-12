@@ -1,0 +1,29 @@
+id: 102
+key: sunnypt
+name: "SunnyPT"
+chinese_name: "阳光"
+founded_at: "2024-10-17"
+urls:
+  - https://sunnypt.top/
+api_url: https://api.sunnypt.top/api/v1/mp
+public: false
+schema: SunnyPT
+custom_handler: sunnypt
+timezone_offset: "+0800"
+search:
+  path: "/torrents"
+  keyword_param: "keyword"
+  response_type: "json"
+  rows_json_path: "data.items"
+user_inputs:
+  - name: apikey
+    label: "API Key"
+    hint: "在 SunnyPT 控制台获取 MoviePilot API Key"
+    required: true
+    secret: true
+verified: true
+source:
+  project: "PT-depiler"
+  file: "definitions/sunnypt.ts"
+  version: 2
+  license: "MIT"

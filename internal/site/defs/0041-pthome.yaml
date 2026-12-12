@@ -1,0 +1,18 @@
+id: 41
+key: pthome
+name: "PTHome"
+chinese_name: "铂金家"
+aka:
+  - "PT之家"
+founded_at: "2018-11-15"
+urls:
+  - https://pthome.net/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/pthome.ts"
+  version: 1
+  license: "MIT"

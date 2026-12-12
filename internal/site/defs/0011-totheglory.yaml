@@ -1,0 +1,32 @@
+id: 11
+key: totheglory
+name: "ToTheGlory TTG"
+aka:
+  - "TTG"
+  - "套套哥"
+  - "听听歌"
+founded_at: "2009-02-27"
+urls:
+  - https://totheglory.im/
+public: false
+schema: TBSource
+custom_handler: totheglory
+timezone_offset: "+0800"
+categories:
+  - name: "分类入口"
+    key: "c"
+    options:
+      - id: "M"
+        name: "影视&音乐 Media"
+      - id: "G"
+        name: "游戏&软件 Gamez&Warez"
+search:
+  path: "/browse.php"
+  keyword_param: "search_field"
+  rows_selector: "table#torrent_table > tbody > tr[id]"
+verified: true
+source:
+  project: "PT-depiler"
+  file: "definitions/totheglory.ts"
+  version: 1
+  license: "MIT"

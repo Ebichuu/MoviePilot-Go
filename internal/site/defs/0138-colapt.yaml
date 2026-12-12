@@ -1,0 +1,30 @@
+id: 138
+key: colapt
+name: "ColaPT"
+chinese_name: "可乐"
+aka:
+  - "Cola"
+founded_at: "2026-10-11"
+urls:
+  - https://www.colapt.com/
+public: false
+schema: mTorrent
+custom_handler: colapt
+timezone_offset: "+0800"
+search:
+  path: "/api/v1/media"
+  keyword_param: "q"
+  response_type: "json"
+  rows_json_path: "items"
+user_inputs:
+  - name: apikey
+    label: "API Key"
+    hint: "在 ColaPT 控制台生成 mTorrent API Key"
+    required: true
+    secret: true
+verified: true
+source:
+  project: "PT-depiler"
+  file: "definitions/colapt.ts"
+  version: 2
+  license: "MIT"

@@ -1,0 +1,20 @@
+id: 95
+key: qingwa
+name: "QingWaPT"
+chinese_name: "青蛙"
+aka:
+  - "青蛙PT"
+founded_at: "2024-02-27"
+urls:
+  - https://www.qingwapt.com/
+  - https://www.qingwapt.org/
+  - https://www.qingwa.pro/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/qingwa.ts"
+  version: 1
+  license: "MIT"

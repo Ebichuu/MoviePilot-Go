@@ -1,0 +1,18 @@
+id: 93
+key: hdkylin
+name: "HDKylin"
+chinese_name: "麒麟"
+founded_at: "2023-10-24"
+urls:
+  - https://www.hdkyl.in/
+  - https://na.hdkylin.com/
+  - https://cf.hdkylin.com/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/hdkylin.ts"
+  version: 1
+  license: "MIT"

@@ -1,0 +1,33 @@
+id: 110
+key: tokyopt
+name: "Tokyo"
+founded_at: "2025-04-19"
+urls:
+  - https://www.tokyo-manga.top/
+legacy_urls:
+  - https://www.tokyopt.xyz/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "分类"
+    key: "cat"
+    options:
+      - id: "408"
+        name: "音乐"
+      - id: "409"
+        name: "其他"
+      - id: "406"
+        name: "MV"
+      - id: "402"
+        name: "电视剧"
+      - id: "405"
+        name: "动漫"
+      - id: "401"
+        name: "电影"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/tokyopt.ts"
+  version: 1
+  license: "MIT"

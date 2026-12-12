@@ -1,0 +1,19 @@
+id: 8
+key: brokenstones
+name: "BrokenStones"
+aka:
+  - "BRKs"
+founded_at: "2008-08-10"
+urls:
+  - https://brokenstones.is/
+public: false
+schema: GazelleJSONAPI
+timezone_offset: "-0100"
+search:
+  path: "/torrents.php"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/brokenstones.ts"
+  version: 1
+  license: "MIT"

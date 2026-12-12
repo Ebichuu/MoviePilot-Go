@@ -1,0 +1,20 @@
+id: 85
+key: fappaizuri
+name: "Fappaizuri"
+founded_at: "2023-05-29"
+urls:
+  - https://fappaizuri.me/
+  - https://www.fappaizuri.me/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+search:
+  path: "/torrents-search.php"
+  keyword_param: "search"
+  rows_selector: "tr.t-row"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/fappaizuri.ts"
+  version: 1
+  license: "MIT"

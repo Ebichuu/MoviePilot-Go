@@ -1,0 +1,17 @@
+id: 34
+key: hdupt
+name: "HDUPT"
+chinese_name: "好多油"
+founded_at: "2014-12-27"
+urls:
+  - https://pt.hdupt.com/
+  - https://pt.upxin.net/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/hdupt.ts"
+  version: 1
+  license: "MIT"

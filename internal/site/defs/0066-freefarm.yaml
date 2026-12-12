@@ -1,0 +1,38 @@
+id: 66
+key: freefarm
+name: "Farmm"
+chinese_name: "自由农场"
+aka:
+  - "FreeFarm"
+founded_at: "2022-04-23"
+urls:
+  - https://pt.0ff.cc/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "分类"
+    key: "cat"
+    options:
+      - id: "401"
+        name: "Movies|电影"
+      - id: "402"
+        name: "TV Series|电视剧"
+      - id: "403"
+        name: "Documentaries|纪录片"
+      - id: "404"
+        name: "TV Shows|综艺"
+      - id: "405"
+        name: "Animations|动漫"
+      - id: "406"
+        name: "Music Videos|音乐视频"
+      - id: "407"
+        name: "HD Music|无损音乐"
+      - id: "408"
+        name: "Sports|体育"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/freefarm.ts"
+  version: 1
+  license: "MIT"

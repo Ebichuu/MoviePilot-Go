@@ -1,0 +1,16 @@
+id: 77
+key: cyanbug
+name: "Cyanbug"
+chinese_name: "大青虫"
+founded_at: "2022-12-08"
+urls:
+  - https://cyanbug.net/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/cyanbug.ts"
+  version: 1
+  license: "MIT"

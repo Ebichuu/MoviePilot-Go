@@ -1,0 +1,26 @@
+id: 124
+key: ptfans
+name: "PTFans"
+founded_at: "2025-07-14"
+urls:
+  - https://ptfans.cc/
+  - https://cusat.win/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "搜索入口"
+    key: "#url"
+    options:
+      - id: "/torrents.php"
+        name: "种子区"
+      - id: "/special.php"
+        name: "9KG区"
+search:
+  path: "/torrents.php"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/ptfans.ts"
+  version: 1
+  license: "MIT"

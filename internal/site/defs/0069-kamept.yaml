@@ -1,0 +1,24 @@
+id: 69
+key: kamept
+name: "KamePT"
+chinese_name: "龟站"
+founded_at: "2022-06-26"
+urls:
+  - https://kamept.com/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "搜索入口"
+    key: "#url"
+    options:
+      - id: "/torrents.php"
+        name: "种子区"
+      - id: "/special.php"
+        name: "特别区"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/kamept.ts"
+  version: 1
+  license: "MIT"

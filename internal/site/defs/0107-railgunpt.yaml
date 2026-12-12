@@ -1,0 +1,25 @@
+id: 107
+key: railgunpt
+name: "Railgun"
+aka:
+  - "BILIBILI"
+founded_at: "2025-03-26"
+urls:
+  - https://bilibili.download/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "搜索入口"
+    key: "#url"
+    options:
+      - id: "/torrents.php"
+        name: "种子"
+      - id: "/special.php"
+        name: "9KG"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/railgunpt.ts"
+  version: 1
+  license: "MIT"

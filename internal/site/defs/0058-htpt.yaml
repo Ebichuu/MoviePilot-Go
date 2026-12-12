@@ -1,0 +1,40 @@
+id: 58
+key: htpt
+name: "HTPT"
+chinese_name: "海棠"
+aka:
+  - "海棠曲艺园"
+founded_at: "2020-10-06"
+urls:
+  - https://www.htpt.cc/
+public: false
+schema: NexusPHP
+timezone_offset: "+0800"
+categories:
+  - name: "类型"
+    key: "cat"
+    options:
+      - id: "1"
+        name: "相声"
+      - id: "4091"
+        name: "评书"
+      - id: "4097"
+        name: "戏曲"
+      - id: "4098"
+        name: "鼓/琴"
+      - id: "4099"
+        name: "小曲"
+      - id: "4101"
+        name: "小品"
+      - id: "4104"
+        name: "二人转"
+      - id: "4105"
+        name: "小剧种"
+search:
+  path: "/mybonus_new.php"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/htpt.ts"
+  version: 1
+  license: "MIT"

@@ -1,0 +1,39 @@
+id: 71
+key: lst
+name: "LST"
+founded_at: "2022-07-23"
+urls:
+  - https://lst.gg/
+public: false
+schema: Unit3D
+timezone_offset: "+0000"
+categories:
+  - name: "类别"
+    key: "categoryIds"
+    options:
+      - id: "1"
+        name: "Movie"
+      - id: "2"
+        name: "TV"
+      - id: "3"
+        name: "Music"
+      - id: "4"
+        name: "Game"
+      - id: "5"
+        name: "Application"
+      - id: "8"
+        name: "XXX"
+      - id: "9"
+        name: "Ebook/Manga"
+      - id: "10"
+        name: "Education"
+      - id: "11"
+        name: "FANRES"
+search:
+  rows_selector: ".torrent-results__list > .torrent-search-row"
+verified: false
+source:
+  project: "PT-depiler"
+  file: "definitions/lst.ts"
+  version: 2
+  license: "MIT"
