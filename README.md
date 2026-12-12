@@ -75,6 +75,9 @@ services:
       MOVIEPILOT_BOOTSTRAP_USERNAME: admin
       MOVIEPILOT_BOOTSTRAP_PASSWORD: replace-with-admin-password
       MOVIEPILOT_TIMEZONE: Asia/Shanghai
+      # 若通过 Nginx / Caddy / Cloudflare Tunnel 等反向代理访问，请配置可信代理 IP/CIDR，
+      # 否则登录限流会把所有访客记作代理 IP，他人连续输错密码可能连带锁定管理员。
+      # MOVIEPILOT_TRUSTED_PROXIES: 127.0.0.1,172.16.0.0/12
     volumes:
       - ./config:/config
       - ./media:/media
@@ -128,6 +131,7 @@ docker compose run --rm -v /path/to/v2/user.db:/tmp/moviepilot.db:ro moviepilot-
 | `MOVIEPILOT_RESOURCE_SECRET` | 是 | 资源访问令牌签名密钥 |
 | `MOVIEPILOT_BOOTSTRAP_PASSWORD` | 是 | 首次初始化管理员密码（默认用户名 `admin`，可用 `MOVIEPILOT_BOOTSTRAP_USERNAME` 修改） |
 | `MOVIEPILOT_HTTP_ADDR` | 否 | HTTP 监听地址，默认 `:3000` |
+| `MOVIEPILOT_TRUSTED_PROXIES` | 否 | 反向代理可信 IP/CIDR 列表（逗号分隔，如 `127.0.0.1,172.16.0.0/12`）。**使用 Nginx / Caddy / Cloudflare Tunnel 等反代部署时务必配置**，否则登录防爆破会把所有请求算作代理 IP，他人连续输错 5 次密码将连带锁定管理员 |
 | `MOVIEPILOT_REDIS_URL` | 否 | 可选 Redis 缓存地址（如 `redis://redis:6379/0`） |
 | `MOVIEPILOT_TIMEZONE` | 否 | 时区，默认 `Asia/Shanghai` |
 | `MOVIEPILOT_PROXY_HOST` / `HTTP_PROXY` | 否 | 元数据及启用代理的站点出口代理（支持在 Web 端热更新） |

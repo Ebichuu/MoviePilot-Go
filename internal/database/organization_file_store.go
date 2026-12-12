@@ -8,8 +8,51 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const listCompletedIntentTargetPathsSQL = `
+	SELECT target_path
+	FROM (
+		SELECT f.target_path
+		FROM organization_batches AS b
+		JOIN organization_files AS f ON f.batch_id = b.id
+		WHERE b.intent_id = $1
+		  AND f.state = 'completed'
+		UNION
+		SELECT f.target_path
+		FROM download_intent_success_inputs AS disi
+		JOIN organization_success_snapshots AS oss
+		  ON LOWER(oss.media_source) = LOWER(disi.media_source)
+		 AND oss.media_id = disi.media_id
+		 AND (
+		     disi.media_type = ''
+		     OR oss.media_type = ''
+		     OR LOWER(oss.media_type) = LOWER(disi.media_type)
+		 )
+		JOIN organization_files AS f
+		  ON f.batch_id = oss.batch_id
+		 AND f.state = 'completed'
+		WHERE disi.intent_id = $1
+		  AND disi.media_source <> ''
+		  AND disi.media_id <> ''
+		  AND (
+		      jsonb_array_length(disi.episodes) = 0
+		      OR jsonb_array_length(oss.file_facts) = 0
+		      OR EXISTS (
+		          SELECT 1
+		          FROM jsonb_array_elements(oss.file_facts) AS ff
+		          WHERE COALESCE((ff->>'ordinal')::int, -1) = f.ordinal
+		            AND EXISTS (
+		                SELECT 1
+		                FROM jsonb_array_elements(disi.episodes) AS de
+		                WHERE (de->>'season')::int = (ff->>'season')::int
+		            )
+		      )
+		  )
+	) AS matched_targets`
+
 // ListCompletedIntentTargetPathsTx 返回指定下载意图已整理完成的文件目标路径列表，
 // 供订阅重复下载提交阶段判断历史产物是否仍在磁盘上（若已被用户删除则允许重新下载）。
+// 跨意图检索时按 (media_source, media_id, media_type) 精确匹配以区分电影与剧集同号，
+// 剧集按目标季号匹配，避免仅因其他季仍存在而阻止已删季重新下载。
 func (s *Store) ListCompletedIntentTargetPathsTx(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -18,24 +61,7 @@ func (s *Store) ListCompletedIntentTargetPathsTx(
 	if s == nil || tx == nil || ctx == nil || intentID == uuid.Nil {
 		return nil, ErrInvalidOrganizationInput
 	}
-	rows, err := tx.Query(ctx, `
-		SELECT DISTINCT f.target_path
-		FROM organization_files AS f
-		JOIN organization_batches AS b ON b.id=f.batch_id
-		LEFT JOIN organization_success_snapshots AS oss ON oss.batch_id=b.id
-		WHERE f.state='completed'
-		  AND (
-		      b.intent_id=$1
-		      OR EXISTS (
-		          SELECT 1
-		          FROM download_intent_success_inputs AS disi
-		          WHERE disi.intent_id=$1
-		            AND disi.media_source <> ''
-		            AND disi.media_id <> ''
-		            AND LOWER(COALESCE(oss.media_source, '')) = LOWER(disi.media_source)
-		            AND COALESCE(oss.media_id, '') = disi.media_id
-		      )
-		  )`, intentID)
+	rows, err := tx.Query(ctx, listCompletedIntentTargetPathsSQL, intentID)
 	if err != nil {
 		return nil, organizationPersistenceError(ctx)
 	}

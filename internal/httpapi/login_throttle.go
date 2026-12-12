@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
@@ -24,14 +25,49 @@ type directRemoteAddrKey struct{}
 
 // captureDirectRemoteAddr 在 middleware.RealIP 改写 r.RemoteAddr 之前保存直连对端地址。
 func captureDirectRemoteAddr(next http.Handler) http.Handler {
-	return captureDirectRemoteAddrWithTrustedProxies(nil)(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), directRemoteAddrKey{}, r.RemoteAddr)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
-func captureDirectRemoteAddrWithTrustedProxies(_ []string) func(http.Handler) http.Handler {
+func isInternalProxyIP(host string) bool {
+	ip := net.ParseIP(strings.TrimSpace(host))
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+}
+
+// warnUntrustedForwardedProxy 在未配置 MOVIEPILOT_TRUSTED_PROXIES 且收到来自内网对端的
+// X-Forwarded-For / X-Real-IP 请求时，启动后仅提醒一次，提示管理员配置可信反代网段，
+// 避免所有经反向代理进入的登录请求被归为同一代理 IP 触发误锁。
+func warnUntrustedForwardedProxy(trustedProxies []string, logger *slog.Logger) func(http.Handler) http.Handler {
+	matcher := parseTrustedProxies(trustedProxies)
+	if len(matcher.ips) > 0 || len(matcher.nets) > 0 {
+		return func(next http.Handler) http.Handler { return next }
+	}
+	var once sync.Once
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ctx := context.WithValue(r.Context(), directRemoteAddrKey{}, r.RemoteAddr)
-			next.ServeHTTP(w, r.WithContext(ctx))
+			if strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "" ||
+				strings.TrimSpace(r.Header.Get("X-Real-IP")) != "" {
+				if directHost := directClientHost(r); isInternalProxyIP(directHost) {
+					once.Do(func() {
+						log := logger
+						if log == nil {
+							log = slog.Default()
+						}
+						log.Warn(
+							"检测到来自内网代理的 X-Forwarded-For/X-Real-IP 请求头，但未配置 MOVIEPILOT_TRUSTED_PROXIES；"+
+								"登录限流会将所有经反代进入的用户记作同一代理 IP，连续输错密码可能连带锁定管理员。"+
+								"建议按实际反代网段配置，例如 MOVIEPILOT_TRUSTED_PROXIES=127.0.0.1,172.16.0.0/12",
+							"peer_ip", directHost,
+						)
+					})
+				}
+			}
+			next.ServeHTTP(w, r)
 		})
 	}
 }

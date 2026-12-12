@@ -153,3 +153,30 @@ func TestOrganizationFileMutationGuards(t *testing.T) {
 		})
 	}
 }
+
+func TestListCompletedIntentTargetPathsGuardsAndSQLContract(t *testing.T) {
+	ctx := context.Background()
+	store := organizationFileGuardStore(t)
+	if _, err := store.ListCompletedIntentTargetPathsTx(ctx, nil, uuid.New()); !errors.Is(err, ErrInvalidOrganizationInput) {
+		t.Fatalf("nil tx error = %v", err)
+	}
+	if _, err := (&Store{}).ListCompletedIntentTargetPathsTx(ctx, nil, uuid.Nil); !errors.Is(err, ErrInvalidOrganizationInput) {
+		t.Fatalf("nil intentID error = %v", err)
+	}
+
+	// Ensure media_type and TV season filtering are enforced in SQL, and UNION avoids scanning all completed files.
+	for _, want := range []string{
+		"UNION",
+		"LOWER(oss.media_type) = LOWER(disi.media_type)",
+		"jsonb_array_length(disi.episodes) = 0",
+		"(de->>'season')::int = (ff->>'season')::int",
+		"COALESCE((ff->>'ordinal')::int, -1) = f.ordinal",
+	} {
+		if !strings.Contains(listCompletedIntentTargetPathsSQL, want) {
+			t.Fatalf("listCompletedIntentTargetPathsSQL missing %q", want)
+		}
+	}
+	if strings.Contains(listCompletedIntentTargetPathsSQL, "LEFT JOIN organization_success_snapshots") {
+		t.Fatalf("listCompletedIntentTargetPathsSQL must not use full-scan LEFT JOIN")
+	}
+}
