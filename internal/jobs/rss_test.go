@@ -343,11 +343,12 @@ func TestNormalizeRSSSweepInterval(t *testing.T) {
 		configured time.Duration
 		want       time.Duration
 	}{
-		{name: "negative uses default", configured: -time.Minute, want: 30 * time.Minute},
-		{name: "zero uses default", want: 30 * time.Minute},
-		{name: "below minimum", configured: time.Minute, want: 5 * time.Minute},
-		{name: "minimum", configured: 5 * time.Minute, want: 5 * time.Minute},
-		{name: "configured", configured: 45 * time.Minute, want: 45 * time.Minute},
+		{name: "negative uses fixed 1m check", configured: -time.Minute, want: RSSSweepCheckInterval},
+		{name: "zero uses fixed 1m check", want: RSSSweepCheckInterval},
+		{name: "one minute uses fixed 1m check", configured: time.Minute, want: RSSSweepCheckInterval},
+		{name: "five minutes uses fixed 1m check", configured: 5 * time.Minute, want: RSSSweepCheckInterval},
+		{name: "default 30m uses fixed 1m check", configured: 30 * time.Minute, want: RSSSweepCheckInterval},
+		{name: "configured 45m uses fixed 1m check", configured: 45 * time.Minute, want: RSSSweepCheckInterval},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

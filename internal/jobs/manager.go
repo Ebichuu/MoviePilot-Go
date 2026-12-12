@@ -429,7 +429,7 @@ func (m *Manager) SetRSSSweepInterval(interval time.Duration) error {
 // SetSubscribeRefreshSchedule 按 V2 `SUBSCRIBE_MODE`（spider / rss）初始化或重建订阅刷新调度：
 //   - spider：按 V2 `TimerUtils.random_scheduler(num_executions=32)` 生成一次固定时/分列表并每日沿用，
 //     仅在启动或 V2 `CONFIG_WATCH` 配置项变更调用本方法时重新生成；
-//   - rss：按 `SUBSCRIBE_RSS_INTERVAL`（最低 5 分钟）固定周期轮询。
+//   - rss：固定每 1 分钟检查到期站点游标，单站拉取间隔由站点 rss_interval（默认 30 分钟、最短 1 分钟）决定。
 func (m *Manager) SetSubscribeRefreshSchedule(mode string, interval time.Duration, loc *time.Location) error {
 	if m == nil || !m.rssSweepEnabled {
 		return ErrRSSSweepHandlerUnavailable

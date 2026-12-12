@@ -249,3 +249,23 @@ func TestManagerEnsureRSSSweepScheduleRejectsDisabledManager(t *testing.T) {
 		t.Fatalf("注册失败后 active periodic jobs = %d, want 1（保留原句柄）", len(active))
 	}
 }
+
+func TestSetSubscribeRefreshScheduleRSSModeUsesFixedOneMinuteTick(t *testing.T) {
+	t.Parallel()
+
+	bundle := newFakePeriodicJobBundle(0)
+	manager := newRSSScheduleTestManager(bundle, 0)
+
+	if err := manager.SetSubscribeRefreshSchedule(SubscribeModeRSS, 30*time.Minute, time.UTC); err != nil {
+		t.Fatalf("SetSubscribeRefreshSchedule(rss) error = %v", err)
+	}
+	if manager.rssPeriodicInterval != RSSSweepCheckInterval {
+		t.Fatalf("rssPeriodicInterval = %s, want %s", manager.rssPeriodicInterval, RSSSweepCheckInterval)
+	}
+	if err := manager.SetRSSSweepInterval(45 * time.Minute); err != nil {
+		t.Fatalf("SetRSSSweepInterval(45m) error = %v", err)
+	}
+	if manager.rssPeriodicInterval != RSSSweepCheckInterval {
+		t.Fatalf("rssPeriodicInterval after SetRSSSweepInterval = %s, want %s", manager.rssPeriodicInterval, RSSSweepCheckInterval)
+	}
+}

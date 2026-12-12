@@ -76,7 +76,7 @@ func (m *Manager) ScheduledJobs(now time.Time) []ScheduledJob {
 			})
 		} else {
 			if interval <= 0 {
-				interval = rssSweepInterval
+				interval = RSSSweepCheckInterval
 			}
 			add("subscribe_refresh", "RSS订阅刷新", "系统", interval)
 		}

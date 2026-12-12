@@ -391,7 +391,7 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		RSSSweepHandler:            rssBinder,
 		RSSPollHandler:             rssBinder,
 		RSSMatchHandler:            rssBinder,
-		RSSSweepInterval:           cfg.SubscribeRSSInterval,
+		RSSSweepInterval:           jobs.RSSSweepCheckInterval,
 		SubscribeMode:              jobs.SubscribeModeSpider,
 		ScheduleLocation:           cfg.Location,
 		OrganizationMaxWorkers:     cfg.OrganizeWorkers,
@@ -573,7 +573,6 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		subscriptionSearchHandler,
 		subSiteBridge,
 		jobManager,
-		cfg.SubscribeRSSInterval,
 	)
 	if err != nil {
 		return fmt.Errorf("RSS handler init: %w", err)
@@ -597,21 +596,17 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 			return
 		}
 		mode := jobs.NormalizeSubscribeMode(env.GetString("SUBSCRIBE_MODE", jobs.SubscribeModeSpider))
-		rssInterval := cfg.SubscribeRSSInterval
-		if rssMin := env.GetInt("SUBSCRIBE_RSS_INTERVAL", 0); rssMin > 0 {
-			rssInterval = time.Duration(rssMin) * time.Minute
-		}
-		if rssInterval < 5*time.Minute {
-			rssInterval = 5 * time.Minute
-		}
-		if err := jobManager.SetSubscribeRefreshSchedule(mode, rssInterval, cfg.Location); err != nil {
+		// RSS 模式下全局定时任务固定每 1 分钟检查一次到期游标，每个站点的拉取频率完全由该站的 rss_interval（默认 30 分钟、最短 1 分钟）决定；
+		// 全局 SUBSCRIBE_RSS_INTERVAL 设置项与接口保留，不再决定拉取频率。
+		if err := jobManager.SetSubscribeRefreshSchedule(mode, jobs.RSSSweepCheckInterval, cfg.Location); err != nil {
 			logger.Warn("更新订阅刷新调度策略失败", "mode", mode, "error", err)
 		}
 		if mode == jobs.SubscribeModeSpider {
 			// 爬虫模式触发间隔为 20–40 分钟随机时刻；将游标最小间隔设为 5 分钟，确保每次随机触发均可正常拉取站点。
 			_ = rssHandler.SetPollInterval(5 * time.Minute)
 		} else {
-			_ = rssHandler.SetPollInterval(rssInterval)
+			// RSS 模式未单独配置间隔的站点兜底默认 30 分钟；具体站点以各自 rss_interval 为准。
+			_ = rssHandler.SetPollInterval(30 * time.Minute)
 		}
 	}
 	envSnap := environmentSettings.Snapshot()

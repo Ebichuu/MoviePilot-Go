@@ -29,8 +29,13 @@ const (
 	rssSweepKey        = "due"
 	rssMatchKey        = "global"
 
+	// RSSSweepCheckInterval is the fixed 1-minute tick for checking due site
+	// RSS cursors in RSS mode. Each site's fetch cadence is governed solely by
+	// its own rss_interval (default 30m, minimum 1m).
+	RSSSweepCheckInterval = time.Minute
+
 	rssSweepInterval    = 30 * time.Minute
-	rssSweepMinInterval = 5 * time.Minute
+	rssSweepMinInterval = RSSSweepCheckInterval
 	rssSweepJobTimeout  = 15 * time.Minute
 	rssPollJobTimeout   = 15 * time.Minute
 	rssMatchJobTimeout  = 15 * time.Minute
@@ -412,17 +417,8 @@ func rssSweepSpiderRuntimePeriodicJob(sched *SpiderRandomSchedule) *river.Period
 	)
 }
 
-func normalizeRSSSweepInterval(configured time.Duration) time.Duration {
-	if configured < 0 {
-		return rssSweepInterval
-	}
-	if configured == 0 {
-		return rssSweepInterval
-	}
-	if configured < rssSweepMinInterval {
-		return rssSweepMinInterval
-	}
-	return configured
+func normalizeRSSSweepInterval(_ time.Duration) time.Duration {
+	return RSSSweepCheckInterval
 }
 
 func rssSweepPeriodicJobOptions() *river.PeriodicJobOpts {
