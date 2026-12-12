@@ -9,7 +9,7 @@
 ### 支持的能力
 
 - **订阅与洗版**：电影/电视剧订阅、按集与整季包匹配、缺集补齐、自动洗版梯度、热门分享订阅与 Overseerr / Jellyseerr Webhook。
-- **站点与搜索**：内置站点与通用 NexusPHP 适配器、Torznab / Jackett / Prowlarr 聚合搜索、CookieCloud 同步、站点用户数据与种子缓存、`spider` 随机调度与 `rss` 轮询。
+- **站点与搜索**：统一站点服务与单一访问出口，内置 139 个主流 PT 站定义（基于 PT-depiler 转换，MIT 许可）及 NexusPHP / mTorrent / Unit3D / Gazelle / Torznab / RSS 架构模板，支持 `<CONFIG_DIR>/sites/` 外部 YAML 覆盖与自定义扩展、CookieCloud 同步、站点用户数据、签到与种子缓存、`spider` 随机调度与按站点独立 RSS 间隔轮询。
 - **下载管理**：qBittorrent、Transmission、rTorrent 任务提交、进度追踪与整理后删记录联动删种/删源。
 - **媒体整理与存储**：手动/自动整理（`move`/`copy`/`link`/`softlink`）、4 种覆盖模式（`never`/`size`/`always`/`latest`）、目录监控、本地存储以及 115 网盘 / 阿里云盘 / SMB / Alist / Rclone 存储接入。
 - **媒体库、刮削与字幕**：Emby / Jellyfin / Plex 媒体库同步、按目录刷新、首页卡片、Webhook 与辅助认证登录；TMDB / 豆瓣 / TheTVDB / Fanart.tv / Bangumi / AniList 元数据与探索；OpenSubtitles / Assrt 字幕下载。
@@ -134,6 +134,7 @@ docker compose run --rm -v /path/to/v2/user.db:/tmp/moviepilot.db:ro moviepilot-
 | `MOVIEPILOT_TRUSTED_PROXIES` | 否 | 反向代理可信 IP/CIDR 列表（逗号分隔，如 `127.0.0.1,172.16.0.0/12`）。**使用 Nginx / Caddy / Cloudflare Tunnel 等反代部署时务必配置**，否则登录防爆破会把所有请求算作代理 IP，他人连续输错 5 次密码将连带锁定管理员 |
 | `MOVIEPILOT_REDIS_URL` | 否 | 可选 Redis 缓存地址（如 `redis://redis:6379/0`） |
 | `MOVIEPILOT_TIMEZONE` | 否 | 时区，默认 `Asia/Shanghai` |
+| `MOVIEPILOT_SEARCH_WORKERS` / `SEARCH_WORKERS` | 否 | 跨站同时搜索的最大站点数，默认 `20`（单站始终串行请求并遵守流控） |
 | `MOVIEPILOT_PROXY_HOST` / `HTTP_PROXY` | 否 | 元数据及启用代理的站点出口代理（支持在 Web 端热更新） |
 | `MOVIEPILOT_API_TOKEN` | 否 | V2 `*2` 只读令牌接口鉴权密钥；置空时对应接口返回 403 |
 | `MOVIEPILOT_TMDB_TOKEN` | 否 | TMDB API 令牌（也支持内置默认与 Web 端配置） |
@@ -142,6 +143,23 @@ docker compose run --rm -v /path/to/v2/user.db:/tmp/moviepilot.db:ro moviepilot-
 | `MOVIEPILOT_OPENSUBTITLES_API_KEY` / `MOVIEPILOT_ASSRT_TOKEN` | 否 | 字幕搜索与下载源凭据 |
 | `MOVIEPILOT_STORAGE_SMB_*` / `MOVIEPILOT_STORAGE_ALIPAN_*` / `MOVIEPILOT_STORAGE_U115_*` | 否 | SMB / 阿里云盘 / 115 网盘配置（亦可在 Web 端「设定 → 存储」在线配置或扫码） |
 | `MOVIEPILOT_BACKUP_TEMP_DIR` | 否 | 备份临时目录，默认使用系统临时目录 |
+
+### 站点定义与外部覆盖目录
+
+站点定义以内置 139 个站点（编号 `1`–`139`，`1`–`10000` 保留给内置站点）为基线，并支持在 `<CONFIG_DIR>/sites/`（Docker 容器内默认 `/config/sites/`）放入 YAML 文件进行局部覆盖或新增站点，修改后无需重新编译二进制：
+
+- **局部覆盖内置站点**：按相同 `id`（例如 `0023-mteam.yaml`）编写，只需写需要修改的字段（如站点换了新域名），未写字段沿用内置定义。
+- **新增自定义站点**：放一个不带 `id` 的 `.yaml` 文件，程序首次加载时自动从 `10001` 起分配唯一编号并写回文件。
+- **错误隔离**：单个 YAML 语法或字段有误时仅影响该站点，不会阻止程序启动或其他站点正常工作。
+
+覆盖域名示例（`/config/sites/0023-mteam.yaml`）：
+
+```yaml
+id: 23
+urls:
+  - https://kp.m-team.cc/
+  - https://zp.m-team.io/
+```
 
 ## 组件验证状态
 
@@ -182,6 +200,8 @@ curl -X POST -H "Authorization: Bearer <token>" --data-binary "@backup.tar.gz" \
 ```
 
 ### 升级与回滚步骤
+
+> **v0.0.50 重要升级说明**：**站点模块已重建，升级后需要重新添加站点**。升级时数据库迁移（`049_site_rebuild`）会清空旧站点记录、站点图标缓存、RSS 游标与缓存条目、站点用户数据与统计，以及 `IndexerSites` / `RssSites` 和订阅/工作流中的旧站点勾选；**已完成的下载与整理历史、整理成功快照、订阅与工作流本身以及站点认证参数（`UserSiteAuthParams`）均完整保留**（站点认证需重新验证一次）；尚未拿到种子文件的下载计划会标成失败并提示“站点模块已重建，请重新搜索”。
 
 1. **先备份**：通过上述接口导出整库备份包，或直接备份 PostgreSQL 数据卷。
 2. **更新镜像**：修改 `.env` 或 `docker-compose.yml` 中的镜像 tag / digest，执行 `docker compose pull && docker compose up -d`。启动时数据库迁移若失败会直接退出，不会半启动。
