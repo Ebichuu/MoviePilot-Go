@@ -505,6 +505,7 @@ func (d Dependencies) readableSiteView(r *http.Request, site database.Site) map[
 	if d.SiteService != nil {
 		st := d.SiteService.SiteState(site.ID)
 		view["status"] = string(st.Status)
+		view["status_label"] = st.Status.Label()
 		if st.Reason != "" {
 			view["status_message"] = st.Reason
 		}

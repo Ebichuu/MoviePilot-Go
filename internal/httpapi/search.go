@@ -419,6 +419,7 @@ func (d Dependencies) streamSearchWithTarget(w http.ResponseWriter, r *http.Requ
 	parseOpts := d.mediaParseOptions(ctx, nil)
 	filterCtx := d.loadSearchFilterContext(ctx, target, parseOpts)
 	finished, totalItems, totalRaw := 0, 0, 0
+	siteStatuses := make([]map[string]any, 0, len(siteIDs))
 	imdbID := ""
 	if target != nil {
 		imdbID = strings.TrimSpace(target.imdbID)
@@ -431,6 +432,17 @@ func (d Dependencies) streamSearchWithTarget(w http.ResponseWriter, r *http.Requ
 		}
 		finished++
 		totalRaw += len(res.Resources)
+		siteStatusEntry := map[string]any{
+			"site_id":      res.SiteID,
+			"site":         res.Site,
+			"status":       string(res.Status),
+			"status_label": res.Status.Label(),
+		}
+		if res.Message != "" {
+			siteStatusEntry["message"] = res.Message
+		}
+		siteStatuses = append(siteStatuses, siteStatusEntry)
+
 		filteredResources := filterCtx.filterResources(res.Resources, d.Logger)
 		items := searchContextsWithTargetAndOptions(filteredResources, d.Config.Location, target, parseOpts)
 		totalItems += len(items)
@@ -438,6 +450,7 @@ func (d Dependencies) streamSearchWithTarget(w http.ResponseWriter, r *http.Requ
 			payload := searchAppendEvent(res.Site, nil, finished, len(siteIDs), totalItems)
 			payload["site_id"] = res.SiteID
 			payload["status"] = string(res.Status)
+			payload["status_label"] = res.Status.Label()
 			if res.Status.IsFailure() {
 				errMsg := res.Message
 				if errMsg == "" {
@@ -457,6 +470,7 @@ func (d Dependencies) streamSearchWithTarget(w http.ResponseWriter, r *http.Requ
 			payload := searchAppendEvent(res.Site, items[start:end], finished, len(siteIDs), totalItems)
 			payload["site_id"] = res.SiteID
 			payload["status"] = string(res.Status)
+			payload["status_label"] = res.Status.Label()
 			if !writeEvent(payload) {
 				return
 			}
@@ -473,7 +487,9 @@ func (d Dependencies) streamSearchWithTarget(w http.ResponseWriter, r *http.Requ
 	if len(filterCtx.requestedGroups) > 0 {
 		doneCount = totalItems
 	}
-	writeEvent(searchDoneEvent(doneCount))
+	doneEvent := searchDoneEvent(doneCount)
+	doneEvent["site_statuses"] = siteStatuses
+	writeEvent(doneEvent)
 }
 
 func (d Dependencies) searchJSON(w http.ResponseWriter, r *http.Request, keyword string) {
@@ -549,7 +565,16 @@ func (d Dependencies) searchJSONWithTarget(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusOK, msg)
 		return
 	}
-	writeSuccess(w, searchContextsWithTargetAndOptions(resources, d.Config.Location, target, parseOpts))
+	contexts := searchContextsWithTargetAndOptions(resources, d.Config.Location, target, parseOpts)
+	if len(statusNotes) > 0 {
+		writeJSON(w, http.StatusOK, Response{
+			Success: true,
+			Message: strings.Join(statusNotes, "；"),
+			Data:    contexts,
+		})
+		return
+	}
+	writeSuccess(w, contexts)
 }
 
 func (d Dependencies) selectSearchSiteIDs(sitesParam string) ([]int, error) {
