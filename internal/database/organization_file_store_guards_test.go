@@ -164,12 +164,13 @@ func TestListCompletedIntentTargetPathsGuardsAndSQLContract(t *testing.T) {
 		t.Fatalf("nil intentID error = %v", err)
 	}
 
-	// Ensure media_type and TV season filtering are enforced in SQL, and UNION avoids scanning all completed files.
+	// Ensure media_type and TV season/episode filtering are enforced in SQL, and UNION avoids scanning all completed files.
 	for _, want := range []string{
 		"UNION",
 		"LOWER(oss.media_type) = LOWER(disi.media_type)",
 		"jsonb_array_length(disi.episodes) = 0",
 		"(de->>'season')::int = (ff->>'season')::int",
+		"ffe.ep::int = (de->>'episode')::int",
 		"COALESCE((ff->>'ordinal')::int, -1) = f.ordinal",
 	} {
 		if !strings.Contains(listCompletedIntentTargetPathsSQL, want) {

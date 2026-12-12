@@ -31,17 +31,10 @@ func captureDirectRemoteAddr(next http.Handler) http.Handler {
 	})
 }
 
-func isInternalProxyIP(host string) bool {
-	ip := net.ParseIP(strings.TrimSpace(host))
-	if ip == nil {
-		return false
-	}
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
-}
-
-// warnUntrustedForwardedProxy 在未配置 MOVIEPILOT_TRUSTED_PROXIES 且收到来自内网对端的
-// X-Forwarded-For / X-Real-IP 请求时，启动后仅提醒一次，提示管理员配置可信反代网段，
-// 避免所有经反向代理进入的登录请求被归为同一代理 IP 触发误锁。
+// warnUntrustedForwardedProxy 在未配置 MOVIEPILOT_TRUSTED_PROXIES 且收到带
+// X-Forwarded-For / X-Real-IP 的请求时（无论代理位于内网还是公网），启动后仅提醒一次，
+// 提示管理员在反向代理部署场景下配置可信反代网段，避免登录限流把所有访客归为同一代理 IP 触发误锁；
+// 若服务直接暴露公网、未经过反向代理，可忽略该提示（转发头默认不会被信任）。
 func warnUntrustedForwardedProxy(trustedProxies []string, logger *slog.Logger) func(http.Handler) http.Handler {
 	matcher := parseTrustedProxies(trustedProxies)
 	if len(matcher.ips) > 0 || len(matcher.nets) > 0 {
@@ -52,16 +45,17 @@ func warnUntrustedForwardedProxy(trustedProxies []string, logger *slog.Logger) f
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "" ||
 				strings.TrimSpace(r.Header.Get("X-Real-IP")) != "" {
-				if directHost := directClientHost(r); isInternalProxyIP(directHost) {
+				if directHost := directClientHost(r); directHost != "" {
 					once.Do(func() {
 						log := logger
 						if log == nil {
 							log = slog.Default()
 						}
 						log.Warn(
-							"检测到来自内网代理的 X-Forwarded-For/X-Real-IP 请求头，但未配置 MOVIEPILOT_TRUSTED_PROXIES；"+
-								"登录限流会将所有经反代进入的用户记作同一代理 IP，连续输错密码可能连带锁定管理员。"+
-								"建议按实际反代网段配置，例如 MOVIEPILOT_TRUSTED_PROXIES=127.0.0.1,172.16.0.0/12",
+							"检测到请求携带 X-Forwarded-For/X-Real-IP 请求头，但未配置 MOVIEPILOT_TRUSTED_PROXIES；"+
+								"若服务部署在反向代理后方，登录限流会将所有经该代理进入的用户记作同一代理 IP，连续输错密码可能连带锁定管理员。"+
+								"请按实际反代地址配置（例如 MOVIEPILOT_TRUSTED_PROXIES=127.0.0.1,172.16.0.0/12 或公网反代 IP/CIDR）；"+
+								"若未经过反向代理直连公网可忽略本提示",
 							"peer_ip", directHost,
 						)
 					})

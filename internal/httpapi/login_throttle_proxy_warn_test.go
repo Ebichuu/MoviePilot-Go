@@ -62,7 +62,7 @@ func TestWarnUntrustedForwardedProxyLogsOnceOnlyForInternalProxy(t *testing.T) {
 		}
 	})
 
-	t.Run("public peer spoofing X-Forwarded-For produces no warning", func(t *testing.T) {
+	t.Run("public proxy peer with X-Forwarded-For and empty TrustedProxies also logs once", func(t *testing.T) {
 		var buf bytes.Buffer
 		logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
@@ -72,13 +72,19 @@ func TestWarnUntrustedForwardedProxyLogsOnceOnlyForInternalProxy(t *testing.T) {
 			})),
 		)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/login/access-token", nil)
-		req.RemoteAddr = "198.51.100.25:55555"
-		req.Header.Set("X-Forwarded-For", "203.0.113.10")
-		handler.ServeHTTP(httptest.NewRecorder(), req)
+		for range 2 {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/login/access-token", nil)
+			req.RemoteAddr = "198.51.100.25:55555"
+			req.Header.Set("X-Forwarded-For", "203.0.113.10")
+			handler.ServeHTTP(httptest.NewRecorder(), req)
+		}
 
-		if buf.Len() != 0 {
-			t.Fatalf("expected no warning for public peer, got: %s", buf.String())
+		out := buf.String()
+		if count := strings.Count(out, "level=WARN"); count != 1 {
+			t.Fatalf("warning count=%d, want 1; log=%s", count, out)
+		}
+		if !strings.Contains(out, "MOVIEPILOT_TRUSTED_PROXIES") || !strings.Contains(out, "peer_ip=198.51.100.25") {
+			t.Fatalf("expected MOVIEPILOT_TRUSTED_PROXIES and peer_ip in log, got: %s", out)
 		}
 	})
 

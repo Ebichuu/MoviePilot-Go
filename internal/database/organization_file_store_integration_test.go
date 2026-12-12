@@ -50,15 +50,17 @@ func TestListCompletedIntentTargetPathsTxFiltersMediaTypeAndTVSeason(t *testing.
 		Background:   true,
 		Media:        tvMedia,
 		ResourceTerm: "1080p",
-		Episodes:     []organization.Episode{{Season: 1, Episode: 1}, {Season: 2, Episode: 1}},
+		Episodes:     []organization.Episode{{Season: 1, Episode: 1}, {Season: 1, Episode: 2}, {Season: 2, Episode: 1}},
 	}
 	createDownloadSuccessInputIntegration(t, store, owner, tvInput)
 
 	root := t.TempDir()
-	s1Target := filepath.Join(root, "library", "Season 1", "S01E01.mkv")
+	s1e1Target := filepath.Join(root, "library", "Season 1", "S01E01.mkv")
+	s1e2Target := filepath.Join(root, "library", "Season 1", "S01E02.mkv")
 	s2Target := filepath.Join(root, "library", "Season 2", "S02E01.mkv")
 	orgPlan, err := organizer.BuildPlan(filepath.Join(root, "library"), []organizer.Operation{
-		organizationTestOperation(filepath.Join(root, "downloads", "s01e01.mkv"), s1Target, organizer.Copy),
+		organizationTestOperation(filepath.Join(root, "downloads", "s01e01.mkv"), s1e1Target, organizer.Copy),
+		organizationTestOperation(filepath.Join(root, "downloads", "s01e02.mkv"), s1e2Target, organizer.Copy),
 		organizationTestOperation(filepath.Join(root, "downloads", "s02e01.mkv"), s2Target, organizer.Copy),
 	})
 	if err != nil {
@@ -77,16 +79,22 @@ func TestListCompletedIntentTargetPathsTxFiltersMediaTypeAndTVSeason(t *testing.
 		{
 			BatchID: batchID, IntentID: tvIntent.ID, GroupKey: groupOne,
 			Version: 1, Username: owner, NeedNotify: true, Background: true, Media: tvMedia,
-			Files: []organization.FileFact{{
-				Ordinal: 0, Role: "video", SizeBytes: orgPlan.Operations[0].ExpectedSize,
-				Season: 1, Episodes: []int{1}, ResourceTerm: "1080p",
-			}},
+			Files: []organization.FileFact{
+				{
+					Ordinal: 0, Role: "video", SizeBytes: orgPlan.Operations[0].ExpectedSize,
+					Season: 1, Episodes: []int{1}, ResourceTerm: "1080p",
+				},
+				{
+					Ordinal: 1, Role: "video", SizeBytes: orgPlan.Operations[1].ExpectedSize,
+					Season: 1, Episodes: []int{2}, ResourceTerm: "1080p",
+				},
+			},
 		},
 		{
 			BatchID: batchID, IntentID: tvIntent.ID, GroupKey: groupTwo,
 			Version: 1, Username: owner, NeedNotify: true, Background: true, Media: tvMedia,
 			Files: []organization.FileFact{{
-				Ordinal: 1, Role: "video", SizeBytes: orgPlan.Operations[1].ExpectedSize,
+				Ordinal: 2, Role: "video", SizeBytes: orgPlan.Operations[2].ExpectedSize,
 				Season: 2, Episodes: []int{1}, ResourceTerm: "1080p",
 			}},
 		},
@@ -132,8 +140,9 @@ func TestListCompletedIntentTargetPathsTxFiltersMediaTypeAndTVSeason(t *testing.
 		ResourceTerm: "1080p",
 	})
 
-	// 3. New TV intent targeting ONLY Season 1 of TMDB "77777".
-	// Must ONLY return Season 1's target path (NOT Season 2), so deleting Season 1 allows re-downloading Season 1.
+	// 3. New TV intent targeting ONLY S01E01 of TMDB "77777".
+	// Must ONLY return S01E01's target path (NOT S01E02 in same season and NOT Season 2),
+	// so deleting only S01E01 allows re-downloading S01E01 even when S01E02 & S02 remain on disk.
 	tvS1Intent := mustDatabaseDownloadIntent(t, owner, "tv-77777-s1-resub")
 	if _, err := store.CreateDownloadIntent(ctx, owner, tvS1Intent); err != nil {
 		t.Fatalf("CreateDownloadIntent(tvS1): %v", err)
@@ -188,9 +197,9 @@ func TestListCompletedIntentTargetPathsTxFiltersMediaTypeAndTVSeason(t *testing.
 	if err != nil {
 		t.Fatalf("ListCompletedIntentTargetPathsTx(tv S1): %v", err)
 	}
-	wantS1 := []string{s1Target}
+	wantS1 := []string{s1e1Target}
 	if !slices.Equal(tvS1Targets, wantS1) {
-		t.Fatalf("tv S1 targets = %v, want %v (must not include Season 2)", tvS1Targets, wantS1)
+		t.Fatalf("tv S01E01 targets = %v, want %v (must not include S01E02 or Season 2)", tvS1Targets, wantS1)
 	}
 
 	tvS3Targets, err := store.ListCompletedIntentTargetPathsTx(ctx, tx, tvS3Intent.ID)

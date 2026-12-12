@@ -44,6 +44,15 @@ const listCompletedIntentTargetPathsSQL = `
 		                SELECT 1
 		                FROM jsonb_array_elements(disi.episodes) AS de
 		                WHERE (de->>'season')::int = (ff->>'season')::int
+		                  AND (
+		                      jsonb_typeof(ff->'episodes') <> 'array'
+		                      OR jsonb_array_length(ff->'episodes') = 0
+		                      OR EXISTS (
+		                          SELECT 1
+		                          FROM jsonb_array_elements_text(ff->'episodes') AS ffe(ep)
+		                          WHERE ffe.ep::int = (de->>'episode')::int
+		                      )
+		                  )
 		            )
 		      )
 		  )
@@ -52,7 +61,7 @@ const listCompletedIntentTargetPathsSQL = `
 // ListCompletedIntentTargetPathsTx 返回指定下载意图已整理完成的文件目标路径列表，
 // 供订阅重复下载提交阶段判断历史产物是否仍在磁盘上（若已被用户删除则允许重新下载）。
 // 跨意图检索时按 (media_source, media_id, media_type) 精确匹配以区分电影与剧集同号，
-// 剧集按目标季号匹配，避免仅因其他季仍存在而阻止已删季重新下载。
+// 剧集按目标季号与集号交集匹配，避免同季其他集或其他季仍存在时阻止已删剧集重新下载。
 func (s *Store) ListCompletedIntentTargetPathsTx(
 	ctx context.Context,
 	tx pgx.Tx,
