@@ -33,6 +33,12 @@ func TestAllSchemasAndCustomDriversUnifiedContract(t *testing.T) {
 			emptyCT:   "application/json",
 		},
 		{
+			name:      "ColaPT",
+			def:       site.Definition{ID: 138, Key: "colapt", Name: "ColaPT", Schema: "mTorrent", CustomHandler: "colapt", URLs: []string{"https://www.colapt.com/"}},
+			emptyBody: []byte(`{"items":[],"page":1,"page_size":50,"total":0,"total_pages":0}`),
+			emptyCT:   "application/json",
+		},
+		{
 			name:      "Unit3D",
 			def:       site.Definition{ID: 54, Key: "aither", Name: "Aither", Schema: "Unit3D", URLs: []string{"https://aither.cc/"}},
 			emptyBody: []byte(`{"data":[]}`),

@@ -18,15 +18,6 @@ func (d *MTeamDriver) ResolverKind(ms site.MergedSite) string {
 	return schemas.CustomResolverKind(ms, "mtorrent")
 }
 
-// ColaDriver 继承 mTorrent 模板，覆写 ColaPT (138) 专属 resolver_kind。
-type ColaDriver struct {
-	schemas.MTorrentDriver
-}
-
-func (d *ColaDriver) ResolverKind(ms site.MergedSite) string {
-	return schemas.CustomResolverKind(ms, "mtorrent")
-}
-
 // HDWinGDriver 继承 NexusPHP 模板，覆写 HDWinG/瓷器 (27) 专属 resolver_kind 与下载路径处理。
 type HDWinGDriver struct {
 	schemas.NexusPHPDriver

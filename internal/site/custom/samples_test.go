@@ -90,7 +90,7 @@ func TestSanitizedPageSampleReplay(t *testing.T) {
 				"/api/torrent/search": {
 					StatusCode: 200,
 					Headers:    http.Header{"Content-Type": []string{"application/json"}},
-					Body: []byte(`{"code":"0","message":"SUCCESS","data":{"data":[{"id":"88001","name":"Dune.Part.Two.2024.2160p","smallDescr":"沙丘2","category":"419","size":"21474836480","createdDate":"2026-12-10 08:00:00","imdb":"https://www.imdb.com/title/tt15239678/","status":{"seeders":"250","leechers":"12","timesCompleted":"999","discount":"FREE"}}]}}`),
+					Body:       []byte(`{"code":"0","message":"SUCCESS","data":{"data":[{"id":"88001","name":"Dune.Part.Two.2024.2160p","smallDescr":"沙丘2","category":"419","size":"21474836480","createdDate":"2026-12-10 08:00:00","imdb":"https://www.imdb.com/title/tt15239678/","status":{"seeders":"250","leechers":"12","timesCompleted":"999","discount":"FREE"}}]}}`),
 				},
 				"/api/member/profile": {
 					StatusCode: 200,
@@ -249,6 +249,49 @@ func TestSanitizedPageSampleReplay(t *testing.T) {
 				},
 			},
 			wantTitle: "Tenet.2020.2160p.UHD",
+		},
+		{
+			siteID: 138, // ColaPT (Open API /api/v1/*)
+			setting: site.UserSetting{
+				SiteID: 138, URL: "https://www.colapt.com/", APIKey: "mock-cola-key",
+				RSSURL: "https://www.colapt.com/rss/feed.xml", Enabled: true, Searchable: true,
+			},
+			responses: map[string]transport.RawResponse{
+				"/api/v1/media": {
+					StatusCode: 200,
+					Headers:    http.Header{"Content-Type": []string{"application/json"}},
+					Body:       []byte(`{"items":[{"best_promotion":{"type":"FREE"},"media":{"title":"沙丘2","year":2024,"category":"movie","imdb_id":"tt15239678"},"versions":[{"id":13801,"release_name":"Dune.Part.Two.2024.2160p.ColaPT","size_bytes":"21474836480","seeders":88,"leechers":4,"completions":210,"published_at":"2026-12-12T08:00:00Z","tags":["4K","HDR"]}]}],"page":1,"page_size":50,"total":1,"total_pages":1}`),
+				},
+				"/api/v1/me/stats": {
+					StatusCode: 200,
+					Headers:    http.Header{"Content-Type": []string{"application/json"}},
+					Body:       []byte(`{"user":{"id":1,"username":"cola_user"},"class_name":"Power User","billed_uploaded_bytes":"1099511627776","billed_downloaded_bytes":"1073741824","ratio":1024,"points_balance":"500.5","seeding":10,"seeding_bytes":"53687091200","leeching":0,"unread_messages":0}`),
+				},
+				"/api/v1/me/seeding": {
+					StatusCode: 200,
+					Headers:    http.Header{"Content-Type": []string{"application/json"}},
+					Body:       []byte(`{"items":[{"id":13801,"seeders":88,"size_bytes":"21474836480"}],"page":1,"page_size":100,"total":1,"total_pages":1}`),
+				},
+				"/api/v1/torrents/13801/download-links": {
+					StatusCode: 200,
+					Headers:    http.Header{"Content-Type": []string{"application/json"}},
+					Body:       []byte(`{"download_url":"https://www.colapt.com/downloads/signed/13801.torrent"}`),
+				},
+				"/downloads/signed/13801.torrent": {
+					StatusCode: 200,
+					Headers:    http.Header{"Content-Type": []string{"application/x-bittorrent"}},
+					Body:       []byte("d8:announce10:http://a/ae"),
+				},
+				"/rss/feed.xml": {
+					StatusCode: 200,
+					Headers:    http.Header{"Content-Type": []string{"application/rss+xml"}},
+					Body:       []byte(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>ColaPT</title><item><title>Dune.Part.Two.2024.2160p.ColaPT</title><link>https://www.colapt.com/torrents/13801</link><enclosure url="https://www.colapt.com/downloads/signed/13801.torrent" length="21474836480" type="application/x-bittorrent"/></item></channel></rss>`),
+				},
+			},
+			wantTitle: "Dune.Part.Two.2024.2160p.ColaPT",
+			checkRSS:  true,
+			checkUser: true,
+			checkDL:   true,
 		},
 	}
 

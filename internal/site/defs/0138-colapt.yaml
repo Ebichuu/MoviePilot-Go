@@ -19,7 +19,7 @@ search:
 user_inputs:
   - name: apikey
     label: "API Key"
-    hint: "在 ColaPT 控制台生成 mTorrent API Key"
+    hint: "在可乐「Key 管理 → API Key」生成 API Key（勾选读取与下载权限）"
     required: true
     secret: true
 verified: true
