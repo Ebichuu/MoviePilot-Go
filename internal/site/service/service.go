@@ -1230,6 +1230,12 @@ func missingRequiredInputs(ms site.MergedSite) []string {
 			val = ms.Setting.Token
 		case "passkey":
 			val = ms.Setting.Passkey
+			if strings.TrimSpace(val) == "" {
+				val = ms.Setting.APIKey
+			}
+			if strings.TrimSpace(val) == "" {
+				val = ms.Setting.Token
+			}
 		case "ua", "user_agent":
 			val = ms.Setting.UserAgent
 		default:

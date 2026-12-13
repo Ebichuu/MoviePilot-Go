@@ -16,6 +16,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/auth"
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
+	"github.com/moviepilot-go/moviepilot-go/internal/site/defs"
 )
 
 type fakeSiteStore struct {
@@ -186,8 +187,8 @@ func TestSiteManagementUpdatesAndDeletesByRouteID(t *testing.T) {
 func TestSiteRequestAcceptsV2FieldsAndInfersAdapter(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/site/", strings.NewReader(`{
 		"id":99,
-		"url":"https://sunnypt.example/",
-		"rss":"https://sunnypt.example/rss",
+		"url":"https://sunnypt.top/",
+		"rss":"https://sunnypt.top/rss",
 		"cookie":"session=fixture",
 		"ua":"MoviePilot-Test",
 		"apikey":"api-secret",
@@ -207,11 +208,15 @@ func TestSiteRequestAcceptsV2FieldsAndInfersAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	site, err := input.toSite(true, database.Site{}, nil)
+	cat, err := defs.Load("", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if site.ID != 0 || site.Name != "sunnypt.example" || site.Adapter != "SunnyPT" || site.Enabled {
+	site, err := input.toSite(true, database.Site{}, cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if site.ID != 102 || site.Adapter != "SunnyPT" || site.Enabled {
 		t.Fatalf("V2 payload mapping failed: %#v", site)
 	}
 	if site.Config["pri"] != 3 || site.Config["timeout"] != 20 || site.Config["token"] != "token-secret" {

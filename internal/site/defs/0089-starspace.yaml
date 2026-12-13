@@ -23,7 +23,7 @@ categories:
 search:
   path: "/p_torrent/video_list_t.php"
   keyword_param: "search"
-  rows_selector: "tr[class*="
+  rows_selector: "table.torrents > tbody > tr, tr[class*='torrent']"
 verified: false
 source:
   project: "PT-depiler"

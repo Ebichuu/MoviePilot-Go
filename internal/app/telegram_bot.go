@@ -54,6 +54,9 @@ func (s *telegramServices) SearchTitles(
 		Limit:   limit,
 	}, nil)
 	if err != nil {
+		if errors.Is(err, siteservice.ErrAllSitesFailed) {
+			return []telegrambot.SearchResult{}, nil
+		}
 		return nil, err
 	}
 	var resources []sitesvc.Resource

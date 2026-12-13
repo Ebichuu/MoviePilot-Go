@@ -318,7 +318,7 @@ func completeSiteUserDataPostFixture() sitesvc.UserDataResult {
 	errMessage := ""
 	updatedTime := "12:34:56"
 	return sitesvc.UserDataResult{
-		Domain: "parser.example", Username: &username, UserID: userID, UserLevel: &userLevel, JoinAt: &joinAt,
+		SiteID: 7, Domain: "parser.example", Username: &username, UserID: userID, UserLevel: &userLevel, JoinAt: &joinAt,
 		Bonus: 12.5, Upload: 4096, Download: 1024, Ratio: 4,
 		Seeding: 12, Leeching: 3, SeedingSize: 8192, LeechingSize: 256,
 		SeedingInfo: [][]int64{{7, 8192}}, MessageUnread: 2,

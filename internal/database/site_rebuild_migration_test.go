@@ -41,11 +41,20 @@ func TestSiteRebuildMigrationOrdersFKDropBeforeSitePurge(t *testing.T) {
 			t.Fatalf("049 Up 缺少必需片段: %q", fragment)
 		}
 	}
-	if strings.Contains(up, "DELETE FROM download_intent_plans") ||
-		strings.Contains(up, "DELETE FROM organization_success_snapshots") ||
-		strings.Contains(up, "DELETE FROM subscriptions") ||
-		strings.Contains(up, "DELETE FROM workflow") ||
-		strings.Contains(up, "UserSiteAuthParams") {
+	var upExecutableLines []string
+	for _, line := range strings.Split(up, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "--") {
+			continue
+		}
+		upExecutableLines = append(upExecutableLines, trimmed)
+	}
+	upSQL := strings.Join(upExecutableLines, "\n")
+	if strings.Contains(upSQL, "DELETE FROM download_intent_plans") ||
+		strings.Contains(upSQL, "DELETE FROM organization_success_snapshots") ||
+		strings.Contains(upSQL, "DELETE FROM subscriptions") ||
+		strings.Contains(upSQL, "DELETE FROM workflow") ||
+		strings.Contains(upSQL, "UserSiteAuthParams") {
 		t.Fatal("049 Up 不得删除历史下载/整理快照、订阅、工作流或 UserSiteAuthParams")
 	}
 	if !strings.Contains(down, "SiteRebuildNoticePending") {

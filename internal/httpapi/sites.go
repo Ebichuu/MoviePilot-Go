@@ -334,9 +334,6 @@ func (input siteRequest) toSite(create bool, current database.Site, cat sitesvc.
 	if !create && input.ID.Value > 0 {
 		site.ID = input.ID.Value
 	}
-	if create && input.ID.Value > 0 {
-		site.ID = input.ID.Value
-	}
 	if input.Name != "" {
 		site.Name = strings.TrimSpace(input.Name)
 	}
@@ -350,14 +347,14 @@ func (input siteRequest) toSite(create bool, current database.Site, cat sitesvc.
 	var matchedDef sitesvc.Definition
 	hasDef := false
 	if cat != nil {
-		if site.ID > 0 {
-			matchedDef, hasDef = cat.ByID(site.ID)
-		}
-		if !hasDef && strings.TrimSpace(targetURL) != "" {
+		if strings.TrimSpace(targetURL) != "" {
 			matchedDef, hasDef = cat.ByDomain(targetURL)
 		}
 		if !hasDef && strings.TrimSpace(input.Domain) != "" {
 			matchedDef, hasDef = cat.ByDomain(input.Domain)
+		}
+		if !hasDef && site.ID > 0 {
+			matchedDef, hasDef = cat.ByID(site.ID)
 		}
 	}
 	if create && hasDef && matchedDef.ID > 0 {
@@ -380,6 +377,11 @@ func (input siteRequest) toSite(create bool, current database.Site, cat sitesvc.
 		} else if normalizedSiteDomain(targetURL) != "" {
 			adapter = "NexusPHP"
 		}
+	} else if !create && hasDef && strings.TrimSpace(matchedDef.Schema) != "" &&
+		!strings.EqualFold(matchedDef.Schema, "nexusphp") &&
+		(adapter == "" || strings.EqualFold(adapter, "nexusphp")) &&
+		strings.EqualFold(strings.TrimSpace(site.Adapter), "nexusphp") {
+		adapter = matchedDef.Schema
 	}
 	if adapter != "" {
 		site.Adapter = adapter

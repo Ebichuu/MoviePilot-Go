@@ -186,12 +186,16 @@ func TestSiteUpdateUpgradesLegacyNexusPHPAdapterForDedicatedSite(t *testing.T) {
 		Parser: "nexusphp",
 		APIKey: &apiKey,
 	}
-	updated, err := req.toSite(false, current, nil)
+	cat, err := defs.Load("", nil)
+	if err != nil {
+		t.Fatalf("defs.Load: %v", err)
+	}
+	updated, err := req.toSite(false, current, cat)
 	if err != nil {
 		t.Fatalf("toSite() error = %v", err)
 	}
-	if updated.Adapter != "Cola" {
-		t.Fatalf("updated.Adapter = %q, want Cola", updated.Adapter)
+	if updated.Adapter != "mTorrent" {
+		t.Fatalf("updated.Adapter = %q, want mTorrent", updated.Adapter)
 	}
 }
 

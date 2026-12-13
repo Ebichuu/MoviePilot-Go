@@ -368,9 +368,10 @@ func (d Dependencies) verifySiteUserAuth(ctx context.Context, siteKey string, de
 			siteURL = def.baseURL
 		}
 		res, err := d.SiteService.VerifyCredential(ctx, def.siteID, sitesvc.Credentials{
-			UID:     userVal,
-			Passkey: passkey,
-			SiteURL: siteURL,
+			UID:      userVal,
+			Username: userVal,
+			Passkey:  passkey,
+			SiteURL:  siteURL,
 		})
 		if err != nil || !res.Success {
 			msg := res.Message

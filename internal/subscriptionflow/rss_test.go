@@ -159,7 +159,7 @@ func TestNewRSSHandlerRejectsInvalidPollInterval(t *testing.T) {
 	}{
 		{name: "zero"},
 		{name: "negative", interval: -time.Minute},
-		{name: "below V2 minimum", interval: 4 * time.Minute},
+		{name: "below minimum", interval: 30 * time.Second},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -203,7 +203,7 @@ func TestRSSHandlerSetPollInterval(t *testing.T) {
 	if got := time.Duration(handler.pollInterval.Load()); got != 5*time.Minute {
 		t.Fatalf("poll interval = %s, want %s", got, 5*time.Minute)
 	}
-	if err := handler.SetPollInterval(4 * time.Minute); !errors.Is(err, ErrInvalidRSSHandler) {
+	if err := handler.SetPollInterval(30 * time.Second); !errors.Is(err, ErrInvalidRSSHandler) {
 		t.Fatalf("SetPollInterval() error = %v, want ErrInvalidRSSHandler", err)
 	}
 	if got := time.Duration(handler.pollInterval.Load()); got != 5*time.Minute {

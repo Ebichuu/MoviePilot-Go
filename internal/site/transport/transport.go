@@ -684,10 +684,13 @@ func isUnauthenticatedResponse(raw RawResponse, rule *site.AuthCheckRule) bool {
 			}
 		}
 	}
+	hasPasswordInput := strings.Contains(lower, `type="password"`) || strings.Contains(lower, `type='password'`)
+	hasLoginHint := strings.Contains(lower, "login") || strings.Contains(lower, "sign in") ||
+		strings.Contains(lower, "signin") || strings.Contains(lower, "登录") || strings.Contains(lower, "登入") ||
+		(strings.Contains(lower, "<form") && (strings.Contains(lower, `name="username"`) || strings.Contains(lower, `name='username'`)))
 	if strings.Contains(lower, `action="takelogin.php"`) ||
 		strings.Contains(lower, `action='takelogin.php'`) ||
-		(strings.Contains(lower, `type="password"`) && (strings.Contains(lower, "login") || strings.Contains(lower, "登录") || strings.Contains(lower, "登入"))) ||
-		(strings.Contains(lower, `type='password'`) && (strings.Contains(lower, "login") || strings.Contains(lower, "登录") || strings.Contains(lower, "登入"))) {
+		(hasPasswordInput && hasLoginHint) {
 		return true
 	}
 	return false

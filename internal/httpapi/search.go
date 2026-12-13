@@ -420,12 +420,20 @@ func (d Dependencies) streamSearchWithTarget(w http.ResponseWriter, r *http.Requ
 	filterCtx := d.loadSearchFilterContext(ctx, target, parseOpts)
 	finished, totalItems, totalRaw := 0, 0, 0
 	siteStatuses := make([]map[string]any, 0, len(siteIDs))
+	maxPages := d.envIntSetting("SEARCH_RESOURCE_PAGES", 1)
+	if maxPages < 1 {
+		maxPages = 1
+	}
+	if maxPages > 5 {
+		maxPages = 5
+	}
+	keywords := d.expandSearchKeywords(keyword, target)
 	imdbID := ""
 	if target != nil {
 		imdbID = strings.TrimSpace(target.imdbID)
 	}
 	_, searchErr := d.SiteService.Search(ctx, sitesvc.SearchRequest{
-		Keyword: keyword, IMDBID: imdbID, SiteIDs: siteIDs, Page: page, MaxPages: 1, Limit: 100,
+		Keyword: keyword, Keywords: keywords, IMDBID: imdbID, SiteIDs: siteIDs, Page: page, MaxPages: maxPages, Limit: 100,
 	}, func(res sitesvc.SiteResult) {
 		if ctx.Err() != nil {
 			return

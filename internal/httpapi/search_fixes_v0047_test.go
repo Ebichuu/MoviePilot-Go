@@ -81,7 +81,7 @@ func TestSiteResourcesCategoryFilterMatchesMTeamCatalogAndPassesCategories(t *te
 		SettingsLoader: func(context.Context) ([]sitesvc.UserSetting, error) {
 			return []sitesvc.UserSetting{{
 				SiteID: 23, Name: "M-Team - TP", Domain: "kp.m-team.cc", URL: "https://kp.m-team.cc",
-				Enabled: true, Searchable: true,
+				APIKey: "test-apikey", Enabled: true, Searchable: true,
 			}}, nil
 		},
 		Drivers: httpapiDriverMap{"*": drv},

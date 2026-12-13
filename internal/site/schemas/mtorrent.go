@@ -24,7 +24,7 @@ var _ service.Driver = (*MTorrentDriver)(nil)
 
 func (d *MTorrentDriver) ResolverKind(ms site.MergedSite) string { return "mtorrent" }
 
-// DeriveMTorrentAPIURL 从站点根地址派生标准 mTorrent API 域（如 kp.m-team.cc → api.m-team.cc）。
+// DeriveMTorrentAPIURL 从站点根地址派生标准 mTorrent API 域（如 kp.m-team.cc → api.m-team.cc、zp.m-team.io → api.m-team.io）。
 func DeriveMTorrentAPIURL(ms site.MergedSite) string {
 	if ms.Setting.Custom != nil {
 		if raw, ok := ms.Setting.Custom["api_url"]; ok {
@@ -33,11 +33,19 @@ func DeriveMTorrentAPIURL(ms site.MergedSite) string {
 			}
 		}
 	}
-	if strings.TrimSpace(ms.Def.APIURL) != "" {
+	// 用户显式填写了站点地址时，优先按用户所选域名派生 api.<root_domain>（支持 .cc / .io 等镜像切换）。
+	targetURL := strings.TrimSpace(ms.Setting.URL)
+	if targetURL == "" && strings.TrimSpace(ms.Def.APIURL) != "" {
 		return strings.TrimSpace(ms.Def.APIURL)
 	}
-	u, err := url.Parse(ms.EffectiveURL())
+	if targetURL == "" {
+		targetURL = ms.EffectiveURL()
+	}
+	u, err := url.Parse(targetURL)
 	if err != nil || u.Host == "" {
+		if strings.TrimSpace(ms.Def.APIURL) != "" {
+			return strings.TrimSpace(ms.Def.APIURL)
+		}
 		return ms.EffectiveURL()
 	}
 	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")

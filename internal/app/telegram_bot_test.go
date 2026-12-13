@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"sync"
@@ -192,7 +193,7 @@ func TestTelegramServicesSearchTitlesClampsLimit(t *testing.T) {
 
 	var resources []sitesvc.Resource
 	for i := 0; i < telegramSearchLimit+5; i++ {
-		resources = append(resources, sitesvc.Resource{Title: "片名", DetailURL: "https://a/1"})
+		resources = append(resources, sitesvc.Resource{Title: "片名", DetailURL: fmt.Sprintf("https://a/%d", i)})
 	}
 	drv := &telegramFakeDriver{resources: resources}
 	services := newTelegramServicesTest(t, drv)
