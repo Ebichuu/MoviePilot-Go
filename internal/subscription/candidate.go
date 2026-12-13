@@ -13,8 +13,8 @@ import (
 
 	"github.com/dlclark/regexp2"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 )
 
 const (
@@ -662,7 +662,7 @@ func candidateKey(resource site.Resource) (string, bool) {
 func candidateTieKey(resource site.Resource) string {
 	payload, err := json.Marshal(struct {
 		Resource   site.Resource `json:"resource"`
-		DownloadID string           `json:"download_id"`
+		DownloadID string        `json:"download_id"`
 	}{Resource: resource, DownloadID: resource.DownloadID})
 	if err != nil {
 		payload = []byte(resource.DownloadID + "\x00" + resource.Title)

@@ -20,10 +20,10 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
+	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
 	"github.com/moviepilot-go/moviepilot-go/internal/site/transport"
-	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 )
 
 const (

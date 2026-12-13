@@ -114,19 +114,19 @@ func TestRefreshSiteUserDataMatchesV2156PostContract(t *testing.T) {
 		},
 		{
 			name: "v2 parser success persists once and returns all data", path: "/api/v2/site/userdata/7",
-			sites: map[int]database.Site{site.ID: site},
+			sites:    map[int]database.Site{site.ID: site},
 			userData: completeData, wantStatus: http.StatusOK, wantSuccess: true,
 			wantData: &completeData, wantParseCalls: 1, wantSaveCalls: 1,
 		},
 		{
 			name: "v1 parser error returns empty success without persistence", path: "/api/v1/site/userdata/7",
-			sites: map[int]database.Site{site.ID: site},
+			sites:       map[int]database.Site{site.ID: site},
 			userDataErr: errors.New("parser credentials expired"), wantStatus: http.StatusOK, wantSuccess: true,
 			wantEmptyData: true, wantParseCalls: 1,
 		},
 		{
 			name: "v2 persistence failure remains 500", path: "/api/v2/site/userdata/7",
-			sites: map[int]database.Site{site.ID: site},
+			sites:    map[int]database.Site{site.ID: site},
 			userData: completeData, saveErr: errors.New("postgres unavailable"),
 			wantStatus: http.StatusInternalServerError, wantParseCalls: 1, wantSaveCalls: 1,
 		},

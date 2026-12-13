@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 )
 
 func TestFilterV2CandidatesUsesPersistedGroupOrderAndLastPriority(t *testing.T) {

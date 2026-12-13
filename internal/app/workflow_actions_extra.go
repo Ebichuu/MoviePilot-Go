@@ -685,7 +685,6 @@ func parseWorkflowIntSlice(raw any) []int {
 	return out
 }
 
-
 func anyToInt64(raw any) (int64, bool) {
 	switch v := raw.(type) {
 	case int:

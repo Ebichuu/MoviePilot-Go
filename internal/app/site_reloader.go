@@ -71,17 +71,17 @@ func databaseSiteToUserSetting(rec database.Site) sitesvc.UserSetting {
 		rssEnabled = configBoolValue(cfg, "rss_enabled")
 	}
 	return sitesvc.UserSetting{
-		SiteID:      rec.ID,
-		Name:        rec.Name,
-		Domain:      rec.Domain,
-		URL:         rec.URL,
-		Cookie:      stringConfigValue(cfg, "cookie"),
-		APIKey:      apiKey,
-		Token:       stringConfigValue(cfg, "token"),
-		Passkey:     stringConfigValue(cfg, "passkey"),
-		UserAgent:   ua,
-		Proxy:       configBoolValue(cfg, "proxy"),
-		Timeout:     intConfigValue(cfg, "timeout", 0),
+		SiteID:    rec.ID,
+		Name:      rec.Name,
+		Domain:    rec.Domain,
+		URL:       rec.URL,
+		Cookie:    stringConfigValue(cfg, "cookie"),
+		APIKey:    apiKey,
+		Token:     stringConfigValue(cfg, "token"),
+		Passkey:   stringConfigValue(cfg, "passkey"),
+		UserAgent: ua,
+		Proxy:     configBoolValue(cfg, "proxy"),
+		Timeout:   intConfigValue(cfg, "timeout", 0),
 		RateLimit: sitesvc.RateLimit{
 			IntervalSeconds: intConfigValue(cfg, "limit_interval", 0),
 			Count:           intConfigValue(cfg, "limit_count", 0),

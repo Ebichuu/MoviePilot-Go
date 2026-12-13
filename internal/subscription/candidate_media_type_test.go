@@ -3,8 +3,8 @@ package subscription
 import (
 	"testing"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 )
 
 func TestMatchRecognizedMediaIdentityRejectsMovieTVCollision(t *testing.T) {

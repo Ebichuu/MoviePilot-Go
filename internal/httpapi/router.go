@@ -48,17 +48,17 @@ func backendVersion() string {
 
 // Dependencies 汇总 HTTP 边界所需的显式依赖。
 type Dependencies struct {
-	Config         config.Config
-	DB             *database.DB
-	Cache          *cache.Redis
-	Store          *database.Store
-	Doctor         *doctor.Runner
-	Users          UserLookup
-	Auth           *auth.Service
+	Config      config.Config
+	DB          *database.DB
+	Cache       *cache.Redis
+	Store       *database.Store
+	Doctor      *doctor.Runner
+	Users       UserLookup
+	Auth        *auth.Service
 	Logger      *slog.Logger
 	SiteService *siteservice.DefaultService
 	Metadata    *metadata.Coordinator
-	Discover       *metadata.Discover
+	Discover    *metadata.Discover
 	// ReloadMetadata 在系统设置里的媒体源密钥（TMDB_API_KEY 等）变化后重建客户端，
 	// 对齐 V2 的 CONFIG_WATCH：不重启就生效。为 nil 表示本部署不支持热加载。
 	ReloadMetadata              func(context.Context) error

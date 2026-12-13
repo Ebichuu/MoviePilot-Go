@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 )
 
 func TestSortV2CandidatesMatchesDefaultPriorityOrder(t *testing.T) {

@@ -59,10 +59,10 @@ type TableReport struct {
 
 // Report 是整次迁移的结果。
 type Report struct {
-	StartedAt   time.Time     `json:"started_at"`
-	FinishedAt  time.Time     `json:"finished_at"`
-	DryRun      bool          `json:"dry_run"`
-	Tables      []TableReport `json:"tables"`
+	StartedAt    time.Time     `json:"started_at"`
+	FinishedAt   time.Time     `json:"finished_at"`
+	DryRun       bool          `json:"dry_run"`
+	Tables       []TableReport `json:"tables"`
 	Warnings     []string      `json:"warnings,omitempty"`
 	SitePreview  []string      `json:"site_preview,omitempty"`
 	SkippedSites []string      `json:"skipped_sites,omitempty"`

@@ -15,10 +15,10 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/config"
 	"github.com/moviepilot-go/moviepilot-go/internal/doctor"
 	"github.com/moviepilot-go/moviepilot-go/internal/downloadflow"
-	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/notification"
 	"github.com/moviepilot-go/moviepilot-go/internal/notificationconfig"
+	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
 )
 
 func discardDoctorLogger() *slog.Logger {

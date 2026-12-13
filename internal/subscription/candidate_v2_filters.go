@@ -6,8 +6,8 @@ import (
 
 	"github.com/dlclark/regexp2"
 
-	"github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
+	"github.com/moviepilot-go/moviepilot-go/internal/site"
 )
 
 const maxCandidatePatternLength = 512
