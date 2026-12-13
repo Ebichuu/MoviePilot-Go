@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
+	"golang.org/x/net/html"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/site/engine"
@@ -20,14 +21,27 @@ import (
 )
 
 var (
-	reNexusUID      = regexp.MustCompile(`userdetails\.php\?(?:id|uuid)=([0-9A-Za-z_-]+)`)
-	reNexusUpload   = regexp.MustCompile(`(?i)(?:上[传傳]量?|uploaded)\s*[:：]?\s*([0-9,]+(?:\.[0-9]+)?\s*(?:[KMGTPE]i?B|B))`)
-	reNexusDownload = regexp.MustCompile(`(?i)(?:下[载載]量?|downloaded)\s*[:：]?\s*([0-9,]+(?:\.[0-9]+)?\s*(?:[KMGTPE]i?B|B))`)
-	reNexusRatio    = regexp.MustCompile(`(?i)(?:分享率|ratio)\s*[:：]?\s*([0-9,]+(?:\.[0-9]+)?|∞|inf|无限)`)
-	reNexusBonus    = regexp.MustCompile(`(?i)(?:魔力值|魔力|积分|做种积分|bonus|karma)\s*[:：]?\s*([0-9,]+(?:\.[0-9]+)?)`)
-	reNexusJoinAt   = regexp.MustCompile(`(?i)(?:加入日期|注册时间|join\s*date)\s*[:：]?\s*(\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}:\d{2})?)`)
-	reNexusDateTime = regexp.MustCompile(`\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?`)
-	reNexusSizeCell = regexp.MustCompile(`(?i)^\s*[0-9]+(?:\.[0-9]+)?\s*(?:[KMGTPE]i?B|B)\s*$`)
+	reNexusUID           = regexp.MustCompile(`userdetails\.php\?(?:id|uuid)=([0-9A-Za-z_-]+)`)
+	reNexusUUID          = regexp.MustCompile(`^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
+	reNexusUpload        = regexp.MustCompile(`(?i)(?:^|[^总總])(?:上[传傳]量?|uploaded)\s*[:：]?\s*([0-9,]+(?:\.[0-9]+)?\s*(?:[KMGTPE]i?B|B))`)
+	reNexusDownload      = regexp.MustCompile(`(?i)(?:^|[^总總子影力])(?:下[载載]量?|downloaded)\s*[:：]?\s*([0-9,]+(?:\.[0-9]+)?\s*(?:[KMGTPE]i?B|B))`)
+	reNexusRatio         = regexp.MustCompile(`(?i)(?:分享率|ratio)\s*[:：]?\s*([0-9,]+(?:\.[0-9]+)?|∞|inf|无限|無限)`)
+	reNexusBonus         = regexp.MustCompile(`(?i)(?:魔力值|魔力|做[种種][积積]分|[电電]力|猫粮|貓糧|bonus|karma)(?:\s*[\[（(][^\]）)]*[\]）)])*\s*[:：]?\s*([0-9,]+(?:\.[0-9]+)?)`)
+	reNexusBonusNumber   = regexp.MustCompile(`([\d,]+(?:\.\d+)?)`)
+	reNexusBonusPure     = regexp.MustCompile(`^[\s\[(（【]*([\d][\d,]*(?:\.\d+)?)[\s\])）】]*$`)
+	reNexusBonusTail     = regexp.MustCompile(`^[\s\])）】]*[:：]?\s*([\d,]+(?:\.\d+)?)`)
+	reNexusJoinAt        = regexp.MustCompile(`(?i)(?:加入日期|注[册冊](?:日期|时间|時間)|join\s*date)\s*[:：]?\s*(\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}:\d{2})?)`)
+	reNexusDateTime      = regexp.MustCompile(`\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}(?::\d{2})?)?`)
+	reNexusSizeCell      = regexp.MustCompile(`(?i)^\s*[0-9]+(?:\.[0-9]+)?\s*(?:[KMGTPE]i?B|B)\s*$`)
+	reNexusArrowUpHTML   = regexp.MustCompile(`(?is)<img[^>]*\b(?:class\s*=\s*["'][^"']*arrowup[^"']*["']|alt\s*=\s*["'][^"']*seeding[^"']*["']|title\s*=\s*["'][^"']*(?:做[种種]|当前上传)[^"']*["'])[^>]*>\s*(?:</?(?:a|span|b|strong|font)[^>]*>\s*)*(\d[\d,]*)`)
+	reNexusArrowDownHTML = regexp.MustCompile(`(?is)<img[^>]*\b(?:class\s*=\s*["'][^"']*arrowdown[^"']*["']|alt\s*=\s*["'][^"']*leeching[^"']*["']|title\s*=\s*["'][^"']*(?:下[载載]|当前下载)[^"']*["'])[^>]*>\s*(?:</?(?:a|span|b|strong|font)[^>]*>\s*)*(\d[\d,]*)`)
+	reNexusSeedingText   = regexp.MustCompile(`(?i)(?:当前做[种種]|做[种種]数|做[种種]數|torrents\s+seeding)\s*[:：]?\s*(\d[\d,]*)`)
+	reNexusLeechingText  = regexp.MustCompile(`(?i)(?:当前下[载載]|下[载載]中|torrents\s+leeching)\s*[:：]?\s*(\d[\d,]*)`)
+	reNexusSeedStatCnt   = regexp.MustCompile(`(?i)总做[种種]数\s*[:：]?\s*(\d[\d,]*)`)
+	reNexusSeedStatSize  = regexp.MustCompile(`(?i)总做[种種]体[积積]\s*[:：]?\s*([0-9,]+(?:\.[0-9]+)?\s*(?:[KMGTPE]i?B|B))`)
+	reNexusSeedSummary   = regexp.MustCompile(`(?is)(?:<b>\s*)?(\d[\d,]*)(?:\s*</b>)?\s*(?:条记录|條記錄|个种子|個種子|records?)\s*[|｜,，/]\s*(?:总大小|總大小|总体积|总容量|共|total\s*size)\s*[:：]?\s*([0-9,]+(?:\.[0-9]+)?\s*(?:[KMGTPE]i?B|B))`)
+	reNexusFirstInt      = regexp.MustCompile(`^\s*[:：]?\s*(\d[\d,]*)`)
+	reNexusMsgUnread     = regexp.MustCompile(`(?:信息箱\s*|\(|你有[\s\x{00a0}]*)(\d+)(\s*[:：])?`)
 )
 
 // NexusPHPDriver 实现通用 NexusPHP 架构模板。
@@ -151,30 +165,56 @@ func (d *NexusPHPDriver) UserData(ctx context.Context, tr *transport.Transport, 
 		return data, err
 	}
 
+	infoBlock := findNexusInfoBlock(indexDoc)
+
 	var userID string
 	var detailHref string
-	for _, sel := range []string{
-		"#info_block a[href*='userdetails.php'][href*='id=']",
-		"a[href*='userdetails.php'][class*='Name']",
-		"a[href*='userdetails.php']",
-	} {
-		link := indexDoc.Find(sel).First()
-		if link.Length() > 0 {
-			if name := strings.TrimSpace(link.Text()); name != "" && data.Username == nil {
-				data.Username = StrPtr(name)
+	extractUserLink := func(link *goquery.Selection) bool {
+		if link == nil || link.Length() == 0 {
+			return false
+		}
+		name := strings.TrimSpace(link.Find("b").First().Text())
+		if name == "" {
+			name = strings.TrimSpace(link.Find("strong").First().Text())
+		}
+		if name == "" {
+			name = strings.TrimSpace(link.Text())
+		}
+		if name != "" && data.Username == nil {
+			data.Username = StrPtr(name)
+		}
+		if cls := strings.TrimSpace(link.AttrOr("class", "")); strings.HasSuffix(cls, "_Name") && data.UserLevel == nil {
+			lvl := strings.TrimSuffix(cls, "_Name")
+			data.UserLevel = StrPtr(lvl)
+		}
+		href := strings.TrimSpace(link.AttrOr("href", ""))
+		if href != "" {
+			detailHref = href
+			if m := reNexusUID.FindStringSubmatch(href); len(m) >= 2 {
+				userID = m[1]
 			}
-			if cls := strings.TrimSpace(link.AttrOr("class", "")); strings.HasSuffix(cls, "_Name") && data.UserLevel == nil {
-				lvl := strings.TrimSuffix(cls, "_Name")
-				data.UserLevel = StrPtr(lvl)
+		}
+		return detailHref != "" || data.Username != nil
+	}
+	if infoBlock != nil && infoBlock.Length() > 0 {
+		for _, sel := range []string{
+			"a[href*='userdetails.php'][href*='id=']",
+			"a[href*='userdetails.php']",
+		} {
+			if extractUserLink(infoBlock.Find(sel).First()) {
+				break
 			}
-			href := strings.TrimSpace(link.AttrOr("href", ""))
-			if href != "" {
-				detailHref = href
-				if m := reNexusUID.FindStringSubmatch(href); len(m) >= 2 {
-					userID = m[1]
-				}
+		}
+	}
+	if detailHref == "" {
+		for _, sel := range []string{
+			"a[href*='userdetails.php'][class*='Name']",
+			"a[href*='userdetails.php'][href*='id=']",
+			"a[href*='userdetails.php']",
+		} {
+			if extractUserLink(indexDoc.Find(sel).First()) {
+				break
 			}
-			break
 		}
 	}
 	if userID != "" {
@@ -185,23 +225,47 @@ func (d *NexusPHPDriver) UserData(ctx context.Context, tr *transport.Transport, 
 		}
 	}
 
-	// 从首页信息栏提取基础数据
-	extractNexusUserMetrics(&data, indexHTML, indexDoc)
+	// 1. 严格限定在首页顶部用户信息栏（#info_block 等）提取基础数据，避免匹配到全页动态区/群聊里别人的上传量。
+	if infoBlock != nil && infoBlock.Length() > 0 {
+		extractNexusInfoBlockMetrics(&data, infoBlock)
+	}
 
-	// 若有 userdetails 链接，进一步抓详情页补全注册时间/等级/精确做种数据
+	// 2. 抓取 userdetails.php 详情页，按表格结构补全加入日期、中文等级名称、精确流量与做种统计。
+	var detailHTML string
+	var detailDoc *goquery.Document
 	if detailHref != "" {
 		detailResp := tr.Do(ctx, BaseRequest(ms, detailHref))
 		if !detailResp.Status.IsFailure() && len(detailResp.Body) > 0 {
-			detailHTML := string(detailResp.Body)
-			if detailDoc, parseErr := goquery.NewDocumentFromReader(strings.NewReader(detailHTML)); parseErr == nil {
-				extractNexusUserMetrics(&data, detailHTML, detailDoc)
+			detailHTML = string(detailResp.Body)
+			if parsed, parseErr := goquery.NewDocumentFromReader(strings.NewReader(detailHTML)); parseErr == nil {
+				detailDoc = parsed
+				parseNexusUserDetails(&data, detailDoc)
 				applyCustomUserSelectors(&data, detailDoc, ms.Def.UserInfo)
 			}
 		}
 	}
+
+	// 3. 仅当首页不存在任何标准用户信息栏且详情页也未拿到数据时，才回退扫描去标签后的首页文本。
+	if (infoBlock == nil || infoBlock.Length() == 0) && detailDoc == nil {
+		extractNexusMetricsFromCleanText(&data, normalizeNexusText(indexDoc.Text()))
+	}
+
+	// 4. 若详情页提供标准做种 AJAX 接口且尚缺做种体积或明细，补充拉取做种列表。
+	if userID != "" && strings.Contains(detailHTML, "getusertorrentlistajax") && (data.SeedingSize == 0 || len(data.SeedingInfo) == 0) {
+		seedingParam := "userid"
+		if reNexusUUID.MatchString(userID) {
+			seedingParam = "useruuid"
+		}
+		ajaxReq := BaseRequest(ms, "/getusertorrentlistajax.php?"+seedingParam+"="+url.QueryEscape(userID)+"&type=seeding")
+		ajaxReq.BypassAuthCheck = true
+		if ajaxResp := tr.Do(ctx, ajaxReq); !ajaxResp.Status.IsFailure() && len(ajaxResp.Body) > 0 {
+			parseNexusSeedingTable(&data, string(ajaxResp.Body))
+		}
+	}
+
 	applyCustomUserSelectors(&data, indexDoc, ms.Def.UserInfo)
 
-	if data.Ratio == 0 && data.Download > 0 {
+	if data.Ratio == 0 && !data.RatioNull && data.Download > 0 {
 		data.Ratio = math.Round(float64(data.Upload)/float64(data.Download)*1000) / 1000
 	}
 	return data, nil
@@ -642,41 +706,435 @@ func parseNexusRow(ms site.MergedSite, baseURL string, row *goquery.Selection) (
 	}, true
 }
 
+func findNexusInfoBlock(doc *goquery.Document) *goquery.Selection {
+	if doc == nil {
+		return nil
+	}
+	for _, sel := range []string{
+		"#info_block",
+		"#user-info-panel",
+		"#userinfotop",
+		".site-userbar",
+		".userbar",
+	} {
+		if block := doc.Find(sel).First(); block.Length() > 0 {
+			return block
+		}
+	}
+	return nil
+}
+
+func normalizeNexusText(raw string) string {
+	cleaned := strings.ReplaceAll(raw, "\u00a0", " ")
+	return strings.Join(strings.Fields(cleaned), " ")
+}
+
 func extractNexusUserMetrics(data *site.UserDataResult, rawHTML string, doc *goquery.Document) {
+	if doc != nil {
+		if infoBlock := findNexusInfoBlock(doc); infoBlock != nil && infoBlock.Length() > 0 {
+			extractNexusInfoBlockMetrics(data, infoBlock)
+			return
+		}
+		extractNexusMetricsFromCleanText(data, normalizeNexusText(doc.Text()))
+		extractNexusSeedingLeeching(data, doc.Selection)
+		if data.MessageUnread == 0 {
+			if link := doc.Find("a[href*='messages.php']").First(); link.Length() > 0 {
+				if n := parseNexusUnreadCount(link); n > 0 {
+					data.MessageUnread = n
+				}
+			}
+		}
+		return
+	}
+	extractNexusMetricsFromCleanText(data, normalizeNexusText(rawHTML))
+}
+
+func extractNexusInfoBlockMetrics(data *site.UserDataResult, infoBlock *goquery.Selection) {
+	if infoBlock == nil || infoBlock.Length() == 0 {
+		return
+	}
+	// 优先从 mybonus 链接提取魔力值/积分，兼容各站自定义货币名称（魔力值/电力/猫粮/织梦币等）。
+	if data.Bonus == 0 {
+		extractNexusBonusFromLinks(data, infoBlock)
+	}
+	cleanText := normalizeNexusText(infoBlock.Text())
+	extractNexusMetricsFromCleanText(data, cleanText)
+	extractNexusSeedingLeeching(data, infoBlock)
+	if data.MessageUnread == 0 {
+		if link := infoBlock.Find("a[href*='messages.php']").First(); link.Length() > 0 {
+			if n := parseNexusUnreadCount(link); n > 0 {
+				data.MessageUnread = n
+			}
+		}
+	}
+}
+
+func extractNexusMetricsFromCleanText(data *site.UserDataResult, cleanText string) {
+	if cleanText == "" {
+		return
+	}
 	if data.Upload == 0 {
-		if m := reNexusUpload.FindStringSubmatch(rawHTML); len(m) >= 2 {
+		if m := reNexusUpload.FindStringSubmatch(cleanText); len(m) >= 2 {
 			data.Upload = engine.ParseSize(m[1])
 		}
 	}
 	if data.Download == 0 {
-		if m := reNexusDownload.FindStringSubmatch(rawHTML); len(m) >= 2 {
+		if m := reNexusDownload.FindStringSubmatch(cleanText); len(m) >= 2 {
 			data.Download = engine.ParseSize(m[1])
 		}
 	}
-	if data.Ratio == 0 {
-		if m := reNexusRatio.FindStringSubmatch(rawHTML); len(m) >= 2 {
+	if data.Ratio == 0 && !data.RatioNull {
+		if m := reNexusRatio.FindStringSubmatch(cleanText); len(m) >= 2 {
 			v := strings.ToLower(strings.TrimSpace(m[1]))
-			if v == "∞" || v == "inf" || v == "无限" {
+			if v == "∞" || v == "inf" || v == "无限" || v == "無限" {
 				data.Ratio = 0
+				data.RatioNull = true
 			} else {
 				data.Ratio = engine.ParseNumber(v)
 			}
 		}
 	}
 	if data.Bonus == 0 {
-		if m := reNexusBonus.FindStringSubmatch(rawHTML); len(m) >= 2 {
+		if m := reNexusBonus.FindStringSubmatch(cleanText); len(m) >= 2 {
 			data.Bonus = engine.ParseNumber(m[1])
 		}
 	}
 	if data.JoinAt == nil {
-		if m := reNexusJoinAt.FindStringSubmatch(rawHTML); len(m) >= 2 {
+		if m := reNexusJoinAt.FindStringSubmatch(cleanText); len(m) >= 2 {
 			data.JoinAt = StrPtr(m[1])
 		}
 	}
-	if data.MessageUnread == 0 && doc != nil {
-		msgText := strings.TrimSpace(doc.Find("a[href*='messages.php']").First().Text())
-		if n := engine.ParseInt(msgText); n > 0 {
-			data.MessageUnread = n
+}
+
+func extractNexusBonusFromLinks(data *site.UserDataResult, scope *goquery.Selection) {
+	if scope == nil || scope.Length() == 0 {
+		return
+	}
+	scope.Find("a[href*='mybonus']").EachWithBreak(func(_ int, link *goquery.Selection) bool {
+		if len(link.Nodes) > 0 {
+			for c := link.Nodes[0].FirstChild; c != nil; c = c.NextSibling {
+				if c.Type == html.TextNode {
+					if m := reNexusBonusPure.FindStringSubmatch(strings.TrimSpace(c.Data)); len(m) >= 2 {
+						data.Bonus = engine.ParseNumber(m[1])
+						return false
+					}
+				}
+			}
+		}
+		if inner := strings.TrimSpace(link.Text()); inner != "" {
+			if m := reNexusBonusPure.FindStringSubmatch(inner); len(m) >= 2 {
+				data.Bonus = engine.ParseNumber(m[1])
+				return false
+			}
+		}
+		if len(link.Nodes) > 0 {
+			for sib := link.Nodes[0].NextSibling; sib != nil; sib = sib.NextSibling {
+				if sib.Type == html.TextNode {
+					text := strings.ReplaceAll(sib.Data, "\u00a0", " ")
+					if m := reNexusBonusTail.FindStringSubmatch(text); len(m) >= 2 {
+						data.Bonus = engine.ParseNumber(m[1])
+						return false
+					}
+					if strings.TrimSpace(text) != "" {
+						break
+					}
+				}
+			}
+		}
+		return true
+	})
+}
+
+func extractNexusSeedingLeeching(data *site.UserDataResult, scope *goquery.Selection) {
+	if scope == nil || scope.Length() == 0 {
+		return
+	}
+	if data.Seeding == 0 {
+		if n, ok := extractNumberAfterIcon(scope, "img.arrowup, .arrowup, img[alt*='seeding' i], img[title*='做种'], img[title*='做種'], img[title*='当前上传'], [title*='当前做种'], [title*='当前上传']"); ok {
+			data.Seeding = n
+		}
+	}
+	if data.Leeching == 0 {
+		if n, ok := extractNumberAfterIcon(scope, "img.arrowdown, .arrowdown, img[alt*='leeching' i], img[title*='下载'], img[title*='下載'], [title*='当前下载']"); ok {
+			data.Leeching = n
+		}
+	}
+	if data.Seeding == 0 || data.Leeching == 0 {
+		if rawHTML, err := scope.Html(); err == nil {
+			if data.Seeding == 0 {
+				if m := reNexusArrowUpHTML.FindStringSubmatch(rawHTML); len(m) >= 2 {
+					data.Seeding = int64(engine.ParseInt(m[1]))
+				}
+			}
+			if data.Leeching == 0 {
+				if m := reNexusArrowDownHTML.FindStringSubmatch(rawHTML); len(m) >= 2 {
+					data.Leeching = int64(engine.ParseInt(m[1]))
+				}
+			}
+		}
+	}
+	if data.Seeding == 0 || data.Leeching == 0 {
+		cleanText := normalizeNexusText(scope.Text())
+		if data.Seeding == 0 {
+			if m := reNexusSeedingText.FindStringSubmatch(cleanText); len(m) >= 2 {
+				data.Seeding = int64(engine.ParseInt(m[1]))
+			}
+		}
+		if data.Leeching == 0 {
+			if m := reNexusLeechingText.FindStringSubmatch(cleanText); len(m) >= 2 {
+				data.Leeching = int64(engine.ParseInt(m[1]))
+			}
+		}
+	}
+}
+
+func extractNumberAfterIcon(scope *goquery.Selection, selector string) (int64, bool) {
+	img := scope.Find(selector).First()
+	if img.Length() == 0 || len(img.Nodes) == 0 {
+		return 0, false
+	}
+	parseSiblings := func(start *html.Node) (int64, bool) {
+		for n := start; n != nil; n = n.NextSibling {
+			var txt string
+			switch n.Type {
+			case html.TextNode:
+				txt = strings.ReplaceAll(n.Data, "\u00a0", " ")
+			case html.ElementNode:
+				if strings.EqualFold(n.Data, "img") || strings.EqualFold(n.Data, "br") {
+					return 0, false
+				}
+				txt = normalizeNexusText(goquery.NewDocumentFromNode(n).Text())
+			default:
+				continue
+			}
+			if strings.TrimSpace(txt) == "" {
+				continue
+			}
+			if m := reNexusFirstInt.FindStringSubmatch(txt); len(m) >= 2 {
+				return int64(engine.ParseInt(m[1])), true
+			}
+			return 0, false
+		}
+		return 0, false
+	}
+	if n, ok := parseSiblings(img.Nodes[0].NextSibling); ok {
+		return n, true
+	}
+	if parent := img.Nodes[0].Parent; parent != nil && (strings.EqualFold(parent.Data, "a") || strings.EqualFold(parent.Data, "span")) {
+		if n, ok := parseSiblings(parent.NextSibling); ok {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+func parseNexusUnreadCount(link *goquery.Selection) int {
+	if link == nil || link.Length() == 0 {
+		return 0
+	}
+	if txt := strings.TrimSpace(link.Text()); txt != "" {
+		if m := reNexusBonusPure.FindStringSubmatch(txt); len(m) >= 2 {
+			return engine.ParseInt(m[1])
+		}
+	}
+	if parent := link.Parent(); parent.Length() > 0 {
+		txt := normalizeNexusText(parent.Text())
+		matches := reNexusMsgUnread.FindAllStringSubmatch(txt, -1)
+		for i := len(matches) - 1; i >= 0; i-- {
+			if len(matches[i]) >= 3 && strings.TrimSpace(matches[i][2]) != "" {
+				continue
+			}
+			return engine.ParseInt(matches[i][1])
+		}
+	}
+	return 0
+}
+
+// parseNexusUserDetails 结构化解析 userdetails.php 表格行，补全加入日期、中文等级、流量、魔力值与做种统计。
+func parseNexusUserDetails(data *site.UserDataResult, doc *goquery.Document) {
+	if doc == nil {
+		return
+	}
+	// 详情页顶部也有 #info_block，若首页未命中可顺便补全。
+	if infoBlock := findNexusInfoBlock(doc); infoBlock != nil && infoBlock.Length() > 0 {
+		extractNexusInfoBlockMetrics(data, infoBlock)
+	}
+
+	var seedBonusFallback float64
+	doc.Find("tr").Each(func(_ int, tr *goquery.Selection) {
+		var label string
+		var valCell *goquery.Selection
+		if head := tr.ChildrenFiltered("td.rowhead").First(); head.Length() > 0 {
+			label = normalizeNexusText(head.Text())
+			valCell = tr.ChildrenFiltered("td.rowfollow").First()
+		} else {
+			tds := tr.ChildrenFiltered("td")
+			if tds.Length() != 2 {
+				return
+			}
+			if tds.Eq(0).Find("table").Length() > 0 {
+				return
+			}
+			label = normalizeNexusText(tds.Eq(0).Text())
+			valCell = tds.Eq(1)
+		}
+		if label == "" || valCell == nil || valCell.Length() == 0 {
+			return
+		}
+		valText := normalizeNexusText(valCell.Text())
+		switch {
+		case strings.Contains(label, "等级") || strings.Contains(label, "等級") || strings.EqualFold(label, "Class"):
+			// 详情页等级行优先于 #info_block 的 CSS 类名兜底（如 养老族 覆盖 Retiree）。
+			lvl := valText
+			if lvl == "" {
+				if img := valCell.Find("img").First(); img.Length() > 0 {
+					if title := strings.TrimSpace(img.AttrOr("title", "")); title != "" {
+						lvl = title
+					} else if alt := strings.TrimSpace(img.AttrOr("alt", "")); alt != "" {
+						lvl = alt
+					}
+				}
+			}
+			if lvl != "" {
+				data.UserLevel = StrPtr(lvl)
+			}
+		case strings.Contains(label, "加入日期") || strings.Contains(label, "注册日期") || strings.Contains(label, "注册时间") || strings.Contains(label, "註冊") || strings.Contains(strings.ToLower(label), "join"):
+			if m := reNexusDateTime.FindString(valText); m != "" {
+				data.JoinAt = StrPtr(m)
+			} else if parts := strings.Split(valText, "("); len(parts) > 0 {
+				if j := strings.TrimSpace(parts[0]); j != "" {
+					data.JoinAt = StrPtr(j)
+				}
+			}
+		case strings.Contains(label, "传输") || strings.Contains(label, "傳輸") || strings.Contains(label, "流量") || strings.EqualFold(label, "Traffic"):
+			extractNexusMetricsFromCleanText(data, valText)
+		case label == "上传量" || label == "上傳量" || strings.EqualFold(label, "Uploaded"):
+			if data.Upload == 0 {
+				data.Upload = engine.ParseSize(valText)
+			}
+		case label == "下载量" || label == "下載量" || strings.EqualFold(label, "Downloaded"):
+			if data.Download == 0 {
+				data.Download = engine.ParseSize(valText)
+			}
+		case label == "分享率" || strings.EqualFold(label, "Ratio"):
+			if data.Ratio == 0 && !data.RatioNull {
+				lower := strings.ToLower(valText)
+				if strings.Contains(lower, "∞") || strings.Contains(lower, "inf") || strings.Contains(valText, "无限") || strings.Contains(valText, "無限") {
+					data.Ratio = 0
+					data.RatioNull = true
+				} else if v := engine.ParseNumber(valText); v > 0 {
+					data.Ratio = v
+				}
+			}
+		case label == "魔力值" || label == "魔力" || label == "电力" || label == "電力" || label == "猫粮" || label == "貓糧" || strings.EqualFold(label, "Bonus") || strings.EqualFold(label, "Karma"):
+			if data.Bonus == 0 {
+				if m := reNexusBonusNumber.FindStringSubmatch(valText); len(m) >= 2 {
+					data.Bonus = engine.ParseNumber(m[1])
+				}
+			}
+		case label == "做种积分" || label == "做種積分":
+			if m := reNexusBonusNumber.FindStringSubmatch(valText); len(m) >= 2 {
+				seedBonusFallback = engine.ParseNumber(m[1])
+			}
+		case strings.Contains(label, "当前活动") || strings.Contains(label, "當前活動") || strings.Contains(strings.ToLower(label), "current activity"):
+			extractNexusSeedingLeeching(data, valCell)
+		case strings.Contains(label, "做种统计") || strings.Contains(label, "做種統計"):
+			if data.Seeding == 0 {
+				if m := reNexusSeedStatCnt.FindStringSubmatch(valText); len(m) >= 2 {
+					data.Seeding = int64(engine.ParseInt(m[1]))
+				}
+			}
+			if data.SeedingSize == 0 {
+				if m := reNexusSeedStatSize.FindStringSubmatch(valText); len(m) >= 2 {
+					data.SeedingSize = engine.ParseSize(m[1])
+				}
+			}
+		case (label == "当前上传" || label == "当前做种" || label == "當前上傳" || label == "當前做種") && (data.Seeding == 0 || data.SeedingSize == 0):
+			if subHTML, err := valCell.Html(); err == nil && strings.TrimSpace(subHTML) != "" {
+				parseNexusSeedingTable(data, subHTML)
+			}
+		}
+	})
+
+	if data.Bonus == 0 && seedBonusFallback > 0 {
+		data.Bonus = seedBonusFallback
+	}
+
+	// 补读叶子单元格中的流量（例如 <td>上传量: 336.388 TB</td>）
+	if data.Upload == 0 || data.Download == 0 || (data.Ratio == 0 && !data.RatioNull) {
+		doc.Find("td").Each(func(_ int, td *goquery.Selection) {
+			if td.Find("td").Length() > 0 {
+				return
+			}
+			cellText := normalizeNexusText(td.Text())
+			if len([]rune(cellText)) > 120 {
+				return
+			}
+			extractNexusMetricsFromCleanText(data, cellText)
+		})
+	}
+
+	// 兜底纯文本格式的简单详情页（如仅包含「加入日期: 2020-01-02 03:04:05」）
+	if data.JoinAt == nil {
+		if m := reNexusJoinAt.FindStringSubmatch(normalizeNexusText(doc.Text())); len(m) >= 2 {
+			data.JoinAt = StrPtr(m[1])
+		}
+	}
+}
+
+func parseNexusSeedingTable(data *site.UserDataResult, rawHTML string) {
+	if strings.TrimSpace(rawHTML) == "" {
+		return
+	}
+	if m := reNexusSeedSummary.FindStringSubmatch(rawHTML); len(m) >= 3 {
+		if cnt := int64(engine.ParseInt(m[1])); cnt > 0 && data.Seeding == 0 {
+			data.Seeding = cnt
+		}
+		if sz := engine.ParseSize(m[2]); sz > 0 && data.SeedingSize == 0 {
+			data.SeedingSize = sz
+		}
+	}
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(rawHTML))
+	if err != nil {
+		return
+	}
+	var count, totalSize int64
+	var rows [][]int64
+	doc.Find("tr").Each(func(_ int, tr *goquery.Selection) {
+		if tr.Find("td.colhead, th").Length() > 0 {
+			return
+		}
+		tds := tr.ChildrenFiltered("td")
+		if tds.Length() < 4 {
+			return
+		}
+		var sz int64
+		var seeders int64
+		tds.Each(func(i int, td *goquery.Selection) {
+			txt := normalizeNexusText(td.Text())
+			if sz == 0 && reNexusSizeCell.MatchString(txt) {
+				sz = engine.ParseSize(txt)
+			} else if sz > 0 && seeders == 0 {
+				if n, convErr := strconv.ParseInt(strings.ReplaceAll(txt, ",", ""), 10, 64); convErr == nil && n >= 0 {
+					seeders = n
+				}
+			}
+		})
+		if sz > 0 {
+			count++
+			totalSize += sz
+			rows = append(rows, []int64{seeders, sz})
+		}
+	})
+	if count > 0 {
+		if data.Seeding == 0 {
+			data.Seeding = count
+		}
+		if data.SeedingSize == 0 {
+			data.SeedingSize = totalSize
+		}
+		if len(data.SeedingInfo) == 0 {
+			data.SeedingInfo = rows
 		}
 	}
 }
