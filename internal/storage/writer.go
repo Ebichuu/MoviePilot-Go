@@ -538,14 +538,14 @@ func (p *U115Provider) Write(ctx context.Context, storageName, requested string,
 	}
 	// 兼容直接返回 upload_url 的网关/mock。
 	if strings.TrimSpace(initData.UploadURL) != "" {
-		if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
-			return ErrOperationFailed
-		}
-		putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, strings.TrimSpace(initData.UploadURL), tmpFile)
+		putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, strings.TrimSpace(initData.UploadURL), io.NewSectionReader(tmpFile, 0, totalSize))
 		if err != nil {
 			return ErrOperationFailed
 		}
 		putReq.ContentLength = totalSize
+		putReq.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(io.NewSectionReader(tmpFile, 0, totalSize)), nil
+		}
 		putResp, err := p.client.Do(putReq)
 		if err != nil {
 			return ErrOperationFailed
@@ -630,6 +630,9 @@ func (p *U115Provider) uploadToOSS(
 			return ErrOperationFailed
 		}
 		req.ContentLength = totalSize
+		req.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(io.NewSectionReader(tmpFile, 0, totalSize)), nil
+		}
 		contentType := "application/octet-stream"
 		dateStr := time.Now().UTC().Format(http.TimeFormat)
 		req.Header.Set("Content-Type", contentType)

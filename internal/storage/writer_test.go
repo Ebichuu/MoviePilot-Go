@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -266,6 +267,7 @@ func TestU115MoveCopyAndOSSUpload(t *testing.T) {
 func TestU115UploadRefreshesSTSTokenOnSecurityTokenExpired(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
+	var mu sync.Mutex
 	var tokenCalls, ossCalls int
 	var lastSTSToken string
 	var gotBody []byte
@@ -288,9 +290,12 @@ func TestU115UploadRefreshesSTSTokenOnSecurityTokenExpired(t *testing.T) {
 				},
 			})
 		case "/open/upload/get_token":
+			mu.Lock()
 			tokenCalls++
+			callNum := tokenCalls
+			mu.Unlock()
 			tok := "sts-expired"
-			if tokenCalls >= 2 {
+			if callNum >= 2 {
 				tok = "sts-fresh"
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -303,10 +308,14 @@ func TestU115UploadRefreshesSTSTokenOnSecurityTokenExpired(t *testing.T) {
 				},
 			})
 		case "/oss/retry.mkv":
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
 			ossCalls++
+			callNum := ossCalls
 			lastSTSToken = r.Header.Get("x-oss-security-token")
-			gotBody, _ = io.ReadAll(r.Body)
-			if ossCalls == 1 {
+			gotBody = body
+			mu.Unlock()
+			if callNum == 1 {
 				w.WriteHeader(http.StatusForbidden)
 				_, _ = w.Write([]byte(`<Error><Code>SecurityTokenExpired</Code></Error>`))
 				return
@@ -325,10 +334,13 @@ func TestU115UploadRefreshesSTSTokenOnSecurityTokenExpired(t *testing.T) {
 	if err := u115.Write(ctx, "u115", "/电影/retry.mkv", strings.NewReader("payload-after-refresh"), 21); err != nil {
 		t.Fatalf("Write() error = %v", err)
 	}
-	if tokenCalls != 2 || ossCalls != 2 {
-		t.Fatalf("tokenCalls=%d ossCalls=%d, want 2 each", tokenCalls, ossCalls)
+	mu.Lock()
+	gotTokenCalls, gotOSSCalls, gotToken, bodyStr := tokenCalls, ossCalls, lastSTSToken, string(gotBody)
+	mu.Unlock()
+	if gotTokenCalls != 2 || gotOSSCalls != 2 {
+		t.Fatalf("tokenCalls=%d ossCalls=%d, want 2 each", gotTokenCalls, gotOSSCalls)
 	}
-	if lastSTSToken != "sts-fresh" || string(gotBody) != "payload-after-refresh" {
-		t.Fatalf("lastSTSToken=%q body=%q", lastSTSToken, string(gotBody))
+	if gotToken != "sts-fresh" || bodyStr != "payload-after-refresh" {
+		t.Fatalf("lastSTSToken=%q body=%q", gotToken, bodyStr)
 	}
 }
