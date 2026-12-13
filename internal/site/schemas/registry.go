@@ -2,6 +2,7 @@ package schemas
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 
@@ -79,7 +80,7 @@ func (r *Registry) RegisterCustom(name string, siteID int, drv service.Driver) {
 	r.mu.Unlock()
 }
 
-// HasSchema 检查架构名是否已注册（供静态检查使用）。
+// HasSchema 检查架构名是否已注册（供静态检查与加载期校验使用）。
 func (r *Registry) HasSchema(name string) bool {
 	if r == nil {
 		return false
@@ -88,6 +89,41 @@ func (r *Registry) HasSchema(name string) bool {
 	defer r.mu.RUnlock()
 	_, ok := r.schemas[strings.ToLower(strings.TrimSpace(name))]
 	return ok
+}
+
+// HasCustomHandler 检查专门驱动名或站点编号是否已注册（供加载期校验使用）。
+func (r *Registry) HasCustomHandler(name string, siteID int) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if key := strings.ToLower(strings.TrimSpace(name)); key != "" {
+		if _, ok := r.custom[key]; ok {
+			return true
+		}
+	}
+	if siteID > 0 {
+		if _, ok := r.bySiteID[siteID]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// SchemaNames 返回所有已注册架构模板名（升序），用于错误提示。
+func (r *Registry) SchemaNames() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	names := make([]string, 0, len(r.schemas))
+	for k := range r.schemas {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // Resolve 按专门驱动（CustomHandler / SiteID）优先、架构模板其次的顺序返回驱动。

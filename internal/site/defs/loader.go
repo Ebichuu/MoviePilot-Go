@@ -33,13 +33,25 @@ type Catalog struct {
 
 var _ site.Catalog = (*Catalog)(nil)
 
+// DefinitionValidator 可选的架构与专门驱动校验器（由 schemas.Registry 实现）。
+type DefinitionValidator interface {
+	HasSchema(name string) bool
+	HasCustomHandler(name string, siteID int) bool
+}
+
 // Load 从内置 YAML 与可选外部覆盖目录加载全部站点定义。
 // 单个定义文件出错只会记录到 Invalid() 并写日志，不会阻断程序启动或影响其他站点。
 func Load(overrideDir string, logger *slog.Logger) (*Catalog, error) {
-	return loadFromFS(BuiltinFS, overrideDir, logger)
+	return loadFromFS(BuiltinFS, overrideDir, logger, nil)
 }
 
-func loadFromFS(builtinFS fs.FS, overrideDir string, logger *slog.Logger) (*Catalog, error) {
+// LoadWithValidator 在加载站点定义时同步校验 schema 与 custom_handler 是否已注册，
+// 避免未知架构延迟到搜索请求时才暴露为错误。
+func LoadWithValidator(overrideDir string, logger *slog.Logger, validator DefinitionValidator) (*Catalog, error) {
+	return loadFromFS(BuiltinFS, overrideDir, logger, validator)
+}
+
+func loadFromFS(builtinFS fs.FS, overrideDir string, logger *slog.Logger, validator DefinitionValidator) (*Catalog, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -70,7 +82,7 @@ func loadFromFS(builtinFS fs.FS, overrideDir string, logger *slog.Logger) (*Cata
 			continue
 		}
 		def.FileName = entry.Name()
-		if valErr := validateDefinition(def); valErr != nil {
+		if valErr := validateDefinition(def, validator); valErr != nil {
 			cat.recordInvalid(logger, entry.Name(), def.ID, def.Key, valErr)
 			continue
 		}
@@ -123,8 +135,13 @@ func loadFromFS(builtinFS fs.FS, overrideDir string, logger *slog.Logger) (*Cata
 					merged.ID = baseDef.ID
 					merged.FileName = entry.Name()
 					merged.Overridden = true
-					if valErr := validateDefinition(merged); valErr != nil {
+					if valErr := validateDefinition(merged, validator); valErr != nil {
 						cat.recordInvalid(logger, entry.Name(), baseDef.ID, baseDef.Key, valErr)
+						continue
+					}
+					if conflictHost, conflictDef, hasConflict := findHostConflict(cat.byID, merged); hasConflict {
+						cat.recordInvalid(logger, entry.Name(), baseDef.ID, baseDef.Key,
+							fmt.Errorf("站点域名 %s 与已有站点 %d (%s) 冲突", conflictHost, conflictDef.ID, conflictDef.Name))
 						continue
 					}
 					cat.byID[merged.ID] = merged
@@ -154,8 +171,13 @@ func loadFromFS(builtinFS fs.FS, overrideDir string, logger *slog.Logger) (*Cata
 				}
 				customDef.FileName = entry.Name()
 				customDef.CustomAdded = true
-				if valErr := validateDefinition(customDef); valErr != nil {
+				if valErr := validateDefinition(customDef, validator); valErr != nil {
 					cat.recordInvalid(logger, entry.Name(), customDef.ID, customDef.Key, valErr)
+					continue
+				}
+				if conflictHost, conflictDef, hasConflict := findHostConflict(cat.byID, customDef); hasConflict {
+					cat.recordInvalid(logger, entry.Name(), customDef.ID, customDef.Key,
+						fmt.Errorf("站点域名 %s 与已有站点 %d (%s) 冲突", conflictHost, conflictDef.ID, conflictDef.Name))
 					continue
 				}
 				if assignedNow {
@@ -378,7 +400,7 @@ func writeBackAssignedID(path string, original []byte, id int) error {
 	return os.WriteFile(path, buf.Bytes(), 0o644)
 }
 
-func validateDefinition(def site.Definition) error {
+func validateDefinition(def site.Definition, validator DefinitionValidator) error {
 	if def.ID <= 0 {
 		return errors.New("缺少有效的站点编号 id")
 	}
@@ -388,13 +410,90 @@ func validateDefinition(def site.Definition) error {
 	if strings.TrimSpace(def.Name) == "" {
 		return errors.New("缺少站点名称 name")
 	}
-	if strings.TrimSpace(def.Schema) == "" && strings.TrimSpace(def.CustomHandler) == "" {
+	schema := strings.TrimSpace(def.Schema)
+	handler := strings.TrimSpace(def.CustomHandler)
+	if schema == "" && handler == "" {
 		return errors.New("缺少站点架构 schema")
 	}
 	if len(def.URLs) == 0 || strings.TrimSpace(def.URLs[0]) == "" {
 		return errors.New("缺少站点网址 urls")
 	}
+	if validator != nil {
+		if handler != "" {
+			if !validator.HasCustomHandler(handler, def.ID) {
+				return fmt.Errorf("未注册的专门驱动 custom_handler %q", handler)
+			}
+			if schema != "" && !validator.HasSchema(schema) {
+				return formatUnknownSchemaError(schema, validator)
+			}
+		} else if schema != "" && !validator.HasSchema(schema) {
+			return formatUnknownSchemaError(schema, validator)
+		}
+	}
 	return nil
+}
+
+func formatUnknownSchemaError(schema string, validator DefinitionValidator) error {
+	if namer, ok := validator.(interface{ SchemaNames() []string }); ok {
+		if names := namer.SchemaNames(); len(names) > 0 {
+			return fmt.Errorf("未注册的站点架构 schema %q（可用架构：%s）", schema, strings.Join(names, ", "))
+		}
+	}
+	return fmt.Errorf("未注册的站点架构 schema %q", schema)
+}
+
+func definitionHosts(def site.Definition) []string {
+	seen := make(map[string]struct{}, len(def.URLs)*2+len(def.LegacyURLs)*2)
+	out := make([]string, 0, len(def.URLs)*2+len(def.LegacyURLs)*2)
+	add := func(h string) {
+		if h == "" {
+			return
+		}
+		if _, dup := seen[h]; dup {
+			return
+		}
+		seen[h] = struct{}{}
+		out = append(out, h)
+	}
+	for _, rawURL := range append(append([]string(nil), def.URLs...), def.LegacyURLs...) {
+		host := normalizeHost(rawURL)
+		if host == "" {
+			continue
+		}
+		add(host)
+		if bare := strings.TrimPrefix(host, "www."); bare != host {
+			add(bare)
+		}
+	}
+	return out
+}
+
+func findHostConflict(existing map[int]site.Definition, candidate site.Definition) (string, site.Definition, bool) {
+	candHosts := definitionHosts(candidate)
+	if len(candHosts) == 0 {
+		return "", site.Definition{}, false
+	}
+	candSet := make(map[string]struct{}, len(candHosts))
+	for _, h := range candHosts {
+		candSet[h] = struct{}{}
+	}
+	ids := make([]int, 0, len(existing))
+	for id := range existing {
+		if id == candidate.ID {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+	for _, id := range ids {
+		def := existing[id]
+		for _, h := range definitionHosts(def) {
+			if _, hit := candSet[h]; hit {
+				return h, def, true
+			}
+		}
+	}
+	return "", site.Definition{}, false
 }
 
 func isYAMLFile(name string) bool {

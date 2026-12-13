@@ -175,10 +175,21 @@ func TestTransportClassifiesCloudflareRateLimitAndRedactsSecrets(t *testing.T) {
 		t.Fatalf("secret leaked in transport error message: %q", got)
 	}
 
-	// 验证 StatusEmpty 不触发暂停
+	// 从未探测过的站点返回 StatusUnknown（未验证），不误报 StatusOK
+	if st := tr.SiteState(99); st.Status != site.StatusUnknown || st.Status.Label() != "未验证" {
+		t.Fatalf("unprobed site should report StatusUnknown (未验证), got %+v", st)
+	}
+
+	// 验证 StatusEmpty 不触发暂停，且标记为已探测成功
 	tr.RecordOutcome(99, site.StatusEmpty, "")
 	if st := tr.SiteState(99); st.Status != site.StatusOK {
 		t.Fatalf("StatusEmpty should not mark site failed/paused, got %+v", st)
+	}
+
+	// ResetSiteState 后重新回到未验证状态
+	tr.ResetSiteState(99)
+	if st := tr.SiteState(99); st.Status != site.StatusUnknown {
+		t.Fatalf("reset site should return StatusUnknown, got %+v", st)
 	}
 }
 

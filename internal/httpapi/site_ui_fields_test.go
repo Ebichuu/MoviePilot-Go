@@ -70,16 +70,22 @@ func TestReadableSiteViewExposesRuntimeStatusAndSearchStreamStatuses(t *testing.
 	)
 	deps := Dependencies{SiteService: siteSvc}
 
-	// 站点视图带 status 与 status_label，不破坏已有字段。
+	// 未探测过的新增站点视图返回 unknown / "未验证"，不破坏已有字段。
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/site/", nil)
 	view := deps.readableSiteView(req, database.Site{ID: 23, Name: "M-Team", URL: "https://kp.m-team.cc", Enabled: true})
-	if view["status"] != string(sitesvc.StatusOK) || view["status_label"] != "成功" || view["rss_interval"] != 30 {
-		t.Fatalf("readableSiteView 状态字段异常: %#v", view)
+	if view["status"] != string(sitesvc.StatusUnknown) || view["status_label"] != "未验证" || view["rss_interval"] != 30 {
+		t.Fatalf("readableSiteView 未探测状态字段异常: %#v", view)
 	}
 
 	// 流式搜索 SSE 事件带每站 status / status_label，done 事件带 site_statuses。
 	rec := httptest.NewRecorder()
 	deps.streamSearch(rec, httptest.NewRequest(http.MethodGet, "/search/title/stream?keyword=Dune", nil), "Dune")
+
+	// 搜索成功后站点 23 状态转为 ok / "成功"。
+	verifiedView := deps.readableSiteView(req, database.Site{ID: 23, Name: "M-Team", URL: "https://kp.m-team.cc", Enabled: true})
+	if verifiedView["status"] != string(sitesvc.StatusOK) || verifiedView["status_label"] != "成功" {
+		t.Fatalf("readableSiteView 探测后状态字段异常: %#v", verifiedView)
+	}
 	events := decodeSSEEvents(t, rec.Body.String())
 	if len(events) < 3 {
 		t.Fatalf("SSE 事件过少: %#v", events)
@@ -107,5 +113,31 @@ func TestReadableSiteViewExposesRuntimeStatusAndSearchStreamStatuses(t *testing.
 	}
 	if !resp.Success || !strings.Contains(resp.Message, "HHanClub") || !strings.Contains(resp.Message, "需要登录") {
 		t.Fatalf("部分失败 JSON 响应 = %+v", resp)
+	}
+}
+
+func TestSupportingSitesUsesFirstWinsHostPrecedence(t *testing.T) {
+	t.Parallel()
+
+	siteSvc := newTestHTTPAPISiteService(t,
+		testSiteSpec{ID: 5, Key: "first", Name: "FirstSite", URL: "https://shared.example.org"},
+		testSiteSpec{ID: 10001, Key: "second", Name: "SecondSite", URL: "https://www.shared.example.org"},
+	)
+	deps := Dependencies{SiteService: siteSvc}
+	rec := httptest.NewRecorder()
+	deps.supportingSites(rec, httptest.NewRequest(http.MethodGet, "/api/v1/site/supporting", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("supportingSites status = %d, want 200", rec.Code)
+	}
+	var payload map[string]map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode supportingSites: %v", err)
+	}
+	entry, ok := payload["shared.example.org"]
+	if !ok {
+		t.Fatalf("missing shared.example.org in supportingSites: %#v", payload)
+	}
+	if gotID, _ := entry["id"].(float64); int(gotID) != 5 {
+		t.Fatalf("supportingSites host owner id = %v, want first-loaded 5", entry["id"])
 	}
 }

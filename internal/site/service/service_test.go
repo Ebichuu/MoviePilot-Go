@@ -27,7 +27,9 @@ func (c stubCatalog) ByKey(key string) (site.Definition, bool) {
 	}
 	return site.Definition{}, false
 }
-func (c stubCatalog) ByDomain(domainOrURL string) (site.Definition, bool) { return site.Definition{}, false }
+func (c stubCatalog) ByDomain(domainOrURL string) (site.Definition, bool) {
+	return site.Definition{}, false
+}
 func (c stubCatalog) All() []site.Definition {
 	out := make([]site.Definition, 0, len(c.defs))
 	for _, d := range c.defs {
@@ -35,7 +37,7 @@ func (c stubCatalog) All() []site.Definition {
 	}
 	return out
 }
-func (c stubCatalog) Available() []site.Definition  { return c.All() }
+func (c stubCatalog) Available() []site.Definition      { return c.All() }
 func (c stubCatalog) Invalid() []site.InvalidDefinition { return nil }
 
 type stubDriver struct {
@@ -167,5 +169,38 @@ func TestServiceSearchSkipsPausedAndMissingConfigAndStopsEarlyOnKeywordMatch(t *
 	}
 	if len(svc.LastSearchResults()) != 1 {
 		t.Fatalf("expected 1 cached last search result, got %d", len(svc.LastSearchResults()))
+	}
+}
+
+func TestServiceSiteStateStartsUnknownAndTransitionsToOKAfterTest(t *testing.T) {
+	tr, err := transport.New(4, 5*time.Second, 1<<20)
+	if err != nil {
+		t.Fatalf("New transport failed: %v", err)
+	}
+	cat := stubCatalog{defs: map[int]site.Definition{
+		5: {ID: 5, Key: "ssd", Name: "SpringSunday", Schema: "NexusPHP", URLs: []string{"https://springsunday.net/"}},
+	}}
+	svc, err := New(Config{
+		Transport: tr,
+		Catalog:   cat,
+		Drivers:   stubResolver{drv: &stubDriver{}},
+	})
+	if err != nil {
+		t.Fatalf("New service failed: %v", err)
+	}
+	svc.SetSettings([]site.UserSetting{
+		{SiteID: 5, Name: "SpringSunday", URL: "https://springsunday.net/", Enabled: true, Searchable: true},
+	})
+
+	if st := svc.SiteState(5); st.Status != site.StatusUnknown || st.Status.Label() != "未验证" {
+		t.Fatalf("newly configured site expected StatusUnknown, got %+v", st)
+	}
+
+	res, err := svc.Test(context.Background(), 5)
+	if err != nil || !res.Success {
+		t.Fatalf("Test failed: res=%+v err=%v", res, err)
+	}
+	if st := svc.SiteState(5); st.Status != site.StatusOK || st.Status.Label() != "成功" {
+		t.Fatalf("tested site expected StatusOK, got %+v", st)
 	}
 }

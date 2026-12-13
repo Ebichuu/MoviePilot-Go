@@ -39,7 +39,10 @@ func TestNoLegacyIndexerImportsOrDirectory(t *testing.T) {
 		}
 		if d.IsDir() {
 			name := d.Name()
-			if name == ".git" || name == "vendor" || name == "node_modules" || name == "frontend" {
+			// 跳过版本控制、依赖与本机缓存/证据快照目录：它们不在仓库源码里（.gitignore），
+			// 但可能含有旧代码副本或 Go 工具链自带的非法测试语料，会让守卫误报。
+			if strings.HasPrefix(name, ".") || name == "vendor" || name == "node_modules" ||
+				name == "frontend" || name == "artifacts" {
 				return filepath.SkipDir
 			}
 			return nil

@@ -28,6 +28,7 @@ import (
 	"github.com/moviepilot-go/moviepilot-go/internal/metadata"
 	"github.com/moviepilot-go/moviepilot-go/internal/notification"
 	"github.com/moviepilot-go/moviepilot-go/internal/notificationflow"
+	"github.com/moviepilot-go/moviepilot-go/internal/notificationhistory"
 	"github.com/moviepilot-go/moviepilot-go/internal/organization"
 	"github.com/moviepilot-go/moviepilot-go/internal/organizationflow"
 	"github.com/moviepilot-go/moviepilot-go/internal/scrapeflow"
@@ -115,16 +116,16 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 		return fmt.Errorf("初始化站点代理: %w", err)
 	}
 	siteOverrideDir := filepath.Join(cfg.ConfigDir, "sites")
-	siteCatalog, err := defs.Load(siteOverrideDir, logger)
+	siteDrivers := sitecustom.NewDefaultRegistry()
+	siteCatalog, err := defs.LoadWithValidator(siteOverrideDir, logger, siteDrivers)
 	if err != nil {
 		return fmt.Errorf("加载站点定义目录: %w", err)
 	}
-	siteDrivers := sitecustom.NewDefaultRegistry()
 	siteService, err := siteservice.New(siteservice.Config{
 		Transport: siteTransport,
 		Catalog:   siteCatalog,
 		CatalogLoader: func(context.Context) (sitesvc.Catalog, error) {
-			return defs.Load(siteOverrideDir, logger)
+			return defs.LoadWithValidator(siteOverrideDir, logger, siteDrivers)
 		},
 		SettingsLoader: func(loadCtx context.Context) ([]sitesvc.UserSetting, error) {
 			return loadUserSiteSettings(loadCtx, store)
@@ -740,7 +741,7 @@ func Run(parentCtx context.Context, cfg config.Config, logger *slog.Logger) erro
 				Payload:  payload,
 			})
 		},
-		Doctor: doctorRunner,
+		Doctor:      doctorRunner,
 		SiteService: siteService, Metadata: metadataCoordinator,
 		Discover:          mediaDiscover,
 		Categories:        categoryService,
@@ -1048,15 +1049,24 @@ func workerCountIfEnabled(enabled bool, count int) int {
 	return count
 }
 
-const siteRebuildNoticeSettingKey = "SiteRebuildNoticePending"
+const (
+	siteRebuildNoticeSettingKey = "SiteRebuildNoticePending"
+	siteRebuildNoticeEventKey   = "site-rebuild:049"
+)
+
+type siteRebuildNoticeStore interface {
+	GetSetting(ctx context.Context, key string, target any) (bool, error)
+	SetSetting(ctx context.Context, key string, value any, encrypted bool) error
+	PublishNotificationHistory(ctx context.Context, plan notificationhistory.Plan) (bool, error)
+}
 
 func publishSiteRebuildNoticeIfPending(
 	ctx context.Context,
-	store *database.Store,
+	store siteRebuildNoticeStore,
 	hub *httpapi.SystemMessageHub,
 	logger *slog.Logger,
 ) {
-	if store == nil || hub == nil {
+	if store == nil {
 		return
 	}
 	var notice struct {
@@ -1076,10 +1086,30 @@ func publishSiteRebuildNoticeIfPending(
 	if text == "" {
 		text = "站点已重建，请重新添加站点"
 	}
-	hub.Put("system", title, text, nil)
+	if hub != nil {
+		hub.Put("system", title, text, nil)
+	}
+	now := time.Now().UTC()
+	source := "system"
+	mtype := "系统"
+	plan := notificationhistory.Plan{
+		EventKey:    siteRebuildNoticeEventKey,
+		Channel:     "system",
+		Source:      &source,
+		MType:       &mtype,
+		Title:       &title,
+		Text:        &text,
+		PublishedAt: &now,
+	}
+	_, pubErr := store.PublishNotificationHistory(ctx, plan)
+	if pubErr != nil && logger != nil {
+		logger.Warn("写入站点重建通知历史失败", "error", pubErr)
+	}
 	if logger != nil {
 		logger.Warn(text, "title", title)
 	}
-	notice.Pending = false
-	_ = store.SetSetting(ctx, siteRebuildNoticeSettingKey, notice, false)
+	if pubErr == nil {
+		notice.Pending = false
+		_ = store.SetSetting(ctx, siteRebuildNoticeSettingKey, notice, false)
+	}
 }

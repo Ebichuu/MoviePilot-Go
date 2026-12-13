@@ -14,6 +14,7 @@ var ErrNotSupported = errors.New("该站点不支持此操作")
 type Status string
 
 const (
+	StatusUnknown       Status = "unknown"
 	StatusOK            Status = "ok"
 	StatusEmpty         Status = "empty"
 	StatusNeedLogin     Status = "need_login"
@@ -27,10 +28,10 @@ const (
 )
 
 // IsFailure 仅把连不上、超时、需要登录、被 Cloudflare 拦截、5xx/限流等算作失败。
-// "没结果"（StatusEmpty）和成功（StatusOK）不算失败。
+// 未验证（StatusUnknown）、没结果（StatusEmpty）和成功（StatusOK）不算失败。
 func (s Status) IsFailure() bool {
 	switch s {
-	case StatusOK, StatusEmpty:
+	case StatusUnknown, StatusOK, StatusEmpty:
 		return false
 	default:
 		return true
@@ -40,6 +41,8 @@ func (s Status) IsFailure() bool {
 // Label 返回适合展示给用户的中文状态说明。
 func (s Status) Label() string {
 	switch s {
+	case StatusUnknown:
+		return "未验证"
 	case StatusOK:
 		return "成功"
 	case StatusEmpty:
@@ -598,4 +601,3 @@ type VersionedDownloadResolver interface {
 	ResolverKind() string
 	ResolverVersion() int16
 }
-

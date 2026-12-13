@@ -653,12 +653,14 @@ func (d Dependencies) supportingSites(w http.ResponseWriter, r *http.Request) {
 			if def.ChineseName != "" && def.ChineseName != def.Name {
 				displayName = fmt.Sprintf("%s (%s)", def.ChineseName, def.Name)
 			}
-			result[dom] = map[string]any{
-				"id":     def.ID,
-				"name":   displayName,
-				"url":    def.PrimaryURL(),
-				"public": def.Public,
-				"schema": def.Schema,
+			if _, exists := result[dom]; !exists {
+				result[dom] = map[string]any{
+					"id":     def.ID,
+					"name":   displayName,
+					"url":    def.PrimaryURL(),
+					"public": def.Public,
+					"schema": def.Schema,
+				}
 			}
 		}
 	}

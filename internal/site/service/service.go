@@ -228,10 +228,10 @@ func (s *DefaultService) Reload(ctx context.Context) error {
 	return nil
 }
 
-// SiteState 返回单个站点的运行态（正常/暂停/失败原因）。
+// SiteState 返回单个站点的运行态（未验证/正常/暂停/失败原因）。
 func (s *DefaultService) SiteState(siteID int) site.SiteRuntimeState {
 	if s == nil || s.tr == nil {
-		return site.SiteRuntimeState{SiteID: siteID, Status: site.StatusOK}
+		return site.SiteRuntimeState{SiteID: siteID, Status: site.StatusUnknown}
 	}
 	return s.tr.SiteState(siteID)
 }
@@ -613,6 +613,8 @@ func (s *DefaultService) searchOneSite(ctx context.Context, ms site.MergedSite, 
 	if len(collected) == 0 {
 		status = site.StatusEmpty
 		s.tr.RecordOutcome(siteID, site.StatusEmpty, "")
+	} else {
+		s.tr.RecordOutcome(siteID, site.StatusOK, "")
 	}
 	return site.SiteResult{
 		SiteID:    siteID,
@@ -850,7 +852,7 @@ func (s *DefaultService) Test(ctx context.Context, siteID int) (site.TestResult,
 		res.Site = ms.EffectiveName()
 	}
 	if res.Success {
-		s.tr.ResetSiteState(siteID)
+		s.tr.RecordOutcome(siteID, site.StatusOK, "")
 	}
 	return res, err
 }

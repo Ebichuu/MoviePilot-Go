@@ -250,15 +250,16 @@ func (t *Transport) CloseIdleConnections() {
 }
 
 // SiteState 返回站点当前暂停与失败状态。
+// 从未发起过探测/请求的站点返回 StatusUnknown（未验证），避免误报"成功"。
 func (t *Transport) SiteState(siteID int) site.SiteRuntimeState {
 	if t == nil || siteID <= 0 {
-		return site.SiteRuntimeState{SiteID: siteID, Status: site.StatusOK}
+		return site.SiteRuntimeState{SiteID: siteID, Status: site.StatusUnknown}
 	}
 	t.pauseMu.Lock()
 	defer t.pauseMu.Unlock()
 	entry := t.pauses[siteID]
 	if entry == nil {
-		return site.SiteRuntimeState{SiteID: siteID, Status: site.StatusOK}
+		return site.SiteRuntimeState{SiteID: siteID, Status: site.StatusUnknown}
 	}
 	now := t.now()
 	if !entry.pausedUntil.IsZero() && now.Before(entry.pausedUntil) {
@@ -315,6 +316,10 @@ func (t *Transport) ResetSiteState(siteID int) {
 // RecordOutcome 允许上层（如驱动解析出 JSON 里的"未登录"错误码）上报状态以驱动暂停状态机。
 func (t *Transport) RecordOutcome(siteID int, status site.Status, reason string) {
 	if t == nil || siteID <= 0 {
+		return
+	}
+	if status == site.StatusUnknown {
+		t.ResetSiteState(siteID)
 		return
 	}
 	if !status.IsFailure() {
@@ -576,8 +581,13 @@ func (t *Transport) releaseHalfOpen(siteID int) {
 }
 
 func (t *Transport) recordSuccess(siteID int) {
+	if siteID <= 0 {
+		return
+	}
 	t.pauseMu.Lock()
-	delete(t.pauses, siteID)
+	t.pauses[siteID] = &pauseEntry{
+		status: site.StatusOK,
+	}
 	t.pauseMu.Unlock()
 }
 
