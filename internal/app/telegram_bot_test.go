@@ -2,15 +2,18 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 
 	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	siteservice "github.com/moviepilot-go/moviepilot-go/internal/site/service"
 	"github.com/moviepilot-go/moviepilot-go/internal/site/transport"
+	"github.com/moviepilot-go/moviepilot-go/internal/telegrambot"
 )
 
 type telegramFakeDriver struct {
@@ -113,8 +116,12 @@ func (c telegramFakeCatalog) ByID(id int) (sitesvc.Definition, bool) {
 	d, ok := c.defs[id]
 	return d, ok
 }
-func (c telegramFakeCatalog) ByKey(string) (sitesvc.Definition, bool)    { return sitesvc.Definition{}, false }
-func (c telegramFakeCatalog) ByDomain(string) (sitesvc.Definition, bool) { return sitesvc.Definition{}, false }
+func (c telegramFakeCatalog) ByKey(string) (sitesvc.Definition, bool) {
+	return sitesvc.Definition{}, false
+}
+func (c telegramFakeCatalog) ByDomain(string) (sitesvc.Definition, bool) {
+	return sitesvc.Definition{}, false
+}
 func (c telegramFakeCatalog) Invalid() []sitesvc.InvalidDefinition { return nil }
 
 func newTelegramServicesTest(t *testing.T, drv *telegramFakeDriver) *telegramServices {
@@ -245,17 +252,25 @@ func TestTelegramServicesSearchTitlesBlankOnlyReturnsEmpty(t *testing.T) {
 	}
 }
 
-func TestTelegramServicesSearchTitlesTreatsDriverFailureAsEmpty(t *testing.T) {
+func TestTelegramServicesSearchTitlesReportsAllSitesFailed(t *testing.T) {
 	t.Parallel()
 
 	drv := &telegramFakeDriver{err: context.DeadlineExceeded}
 	services := newTelegramServicesTest(t, drv)
 	results, err := services.SearchTitles(t.Context(), "k", 10)
-	if err != nil {
-		t.Fatalf("SearchTitles() error = %v", err)
+	if err == nil {
+		t.Fatalf("expected error when all sites fail, got results=%#v", results)
 	}
-	if len(results) != 0 {
-		t.Fatalf("结果 = %#v", results)
+	if !errors.Is(err, siteservice.ErrAllSitesFailed) {
+		t.Fatalf("expected ErrAllSitesFailed, got %v", err)
+	}
+	var userErr telegrambot.UserFacingError
+	if !errors.As(err, &userErr) {
+		t.Fatalf("expected telegrambot.UserFacingError, got %T (%v)", err, err)
+	}
+	msg := userErr.UserMessage()
+	if !strings.Contains(msg, "所有站点搜索失败") || !strings.Contains(msg, "fake-site") || !strings.Contains(msg, "连接超时") {
+		t.Fatalf("unexpected user message: %q", msg)
 	}
 }
 

@@ -39,6 +39,20 @@ func TestSiteRebuildMigrationPostgres(t *testing.T) {
 	if err := goose.DownToContext(ctx, migrationDB, "migrations", 48); err != nil {
 		t.Fatalf("回退到迁移 048: %v", err)
 	}
+	// 补回 044 建立、049 即将解除的站点外键，真实复现从 v0.0.47 升级到 v0.0.50 的数据库结构。
+	if _, err := store.db.Pool.Exec(ctx, `
+		DO $$
+		BEGIN
+			IF NOT EXISTS (
+				SELECT 1 FROM pg_constraint WHERE conname = 'download_intent_plans_site_id_fkey'
+			) THEN
+				ALTER TABLE download_intent_plans
+					ADD CONSTRAINT download_intent_plans_site_id_fkey
+					FOREIGN KEY (site_id) REFERENCES sites(id) ON DELETE CASCADE;
+			END IF;
+		END $$`); err != nil {
+		t.Fatalf("恢复升级前站点外键: %v", err)
+	}
 
 	insertSubscriptionIntegrationUsers(t, store, "site-rebuild-owner")
 
@@ -108,9 +122,18 @@ func TestSiteRebuildMigrationPostgres(t *testing.T) {
 		t.Fatalf("写入 success input: %v", err)
 	}
 	if _, err := store.db.Pool.Exec(ctx, `
-		INSERT INTO organization_batches (id, intent_id, state, source_root, target_root)
-		VALUES ($1, $2, 'completed', '/downloads', '/media')`, batchID, completedIntentID); err != nil {
+		INSERT INTO organization_batches (id, intent_id, state, source_root, target_root, plan, completed_at)
+		VALUES (
+			$1, $2, 'completed', '/downloads', '/media',
+			'[{"source":"/downloads/dune.mkv","target":"/media/Dune (2024)/dune.mkv","mode":"copy"}]'::jsonb,
+			now()
+		)`, batchID, completedIntentID); err != nil {
 		t.Fatalf("写入 organization_batches: %v", err)
+	}
+	if _, err := store.db.Pool.Exec(ctx, `
+		INSERT INTO organization_files (batch_id, ordinal, source_path, target_path, mode, state, completed_at)
+		VALUES ($1, 0, '/downloads/dune.mkv', '/media/Dune (2024)/dune.mkv', 'copy', 'completed', now())`, batchID); err != nil {
+		t.Fatalf("写入 organization_files: %v", err)
 	}
 	if _, err := store.db.Pool.Exec(ctx, `
 		INSERT INTO organization_success_snapshots (
@@ -207,6 +230,18 @@ func TestSiteRebuildMigrationPostgres(t *testing.T) {
 	}
 	if snapshotCount != 1 {
 		t.Fatalf("整理成功快照被意外删除: count=%d", snapshotCount)
+	}
+	var batchCount, fileCount int
+	if err := store.db.Pool.QueryRow(ctx, `
+		SELECT count(*) FROM organization_batches WHERE id = $1`, batchID).Scan(&batchCount); err != nil {
+		t.Fatalf("查询整理批次: %v", err)
+	}
+	if err := store.db.Pool.QueryRow(ctx, `
+		SELECT count(*) FROM organization_files WHERE batch_id = $1`, batchID).Scan(&fileCount); err != nil {
+		t.Fatalf("查询整理文件: %v", err)
+	}
+	if batchCount != 1 || fileCount != 1 {
+		t.Fatalf("整理记录被意外删除: batches=%d files=%d", batchCount, fileCount)
 	}
 
 	// 8. 验证 settings。

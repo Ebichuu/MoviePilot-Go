@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -124,7 +125,7 @@ func (c httpapiFakeCatalog) ByID(id int) (sitesvc.Definition, bool) {
 }
 
 func (c httpapiFakeCatalog) ByKey(key string) (sitesvc.Definition, bool) {
-	for _, d := range c.defs {
+	for _, d := range c.All() {
 		if strings.EqualFold(d.Key, key) {
 			return d, true
 		}
@@ -134,7 +135,7 @@ func (c httpapiFakeCatalog) ByKey(key string) (sitesvc.Definition, bool) {
 
 func (c httpapiFakeCatalog) ByDomain(domainOrURL string) (sitesvc.Definition, bool) {
 	host := defs.NormalizeHost(domainOrURL)
-	for _, d := range c.defs {
+	for _, d := range c.All() {
 		for _, u := range append(append([]string(nil), d.URLs...), d.LegacyURLs...) {
 			if defs.NormalizeHost(u) == host && host != "" {
 				return d, true
@@ -149,6 +150,9 @@ func (c httpapiFakeCatalog) All() []sitesvc.Definition {
 	for _, d := range c.defs {
 		out = append(out, d)
 	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].ID < out[j].ID
+	})
 	return out
 }
 

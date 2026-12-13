@@ -35,6 +35,12 @@ type SearchResult struct {
 	DetailURL string
 }
 
+// UserFacingError 表示可直接展示给 Telegram 用户的脱敏错误提示（例如所有站点搜索失败的原因）。
+type UserFacingError interface {
+	error
+	UserMessage() string
+}
+
 // Services is the small slice of the application the bot is allowed to touch.
 // It is deliberately read-only: mutations stay in the Web UI.
 type Services interface {
@@ -261,6 +267,11 @@ func (r *Router) handleSearch(ctx context.Context, api *apiClient, chatID int64,
 	results, err := r.services.SearchTitles(ctx, keyword, searchResultCeiling)
 	if err != nil {
 		r.logger.Warn("telegram 搜索失败", "error", err)
+		var userErr UserFacingError
+		if errors.As(err, &userErr) && strings.TrimSpace(userErr.UserMessage()) != "" {
+			r.reply(ctx, api, chatID, strings.TrimSpace(userErr.UserMessage()), nil)
+			return
+		}
 		r.reply(ctx, api, chatID, "搜索失败，请稍后再试。", nil)
 		return
 	}

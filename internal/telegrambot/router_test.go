@@ -216,6 +216,30 @@ func TestRouterSearchErrorAndEmpty(t *testing.T) {
 	}
 }
 
+type testUserFacingError struct {
+	msg string
+}
+
+func (e testUserFacingError) Error() string       { return e.msg }
+func (e testUserFacingError) UserMessage() string { return e.msg }
+
+func TestRouterSearchShowsUserFacingErrorReason(t *testing.T) {
+	t.Parallel()
+	api := &fakeBotAPI{}
+	client, _ := newFakeClient(t, api)
+	want := "所有站点搜索失败：M-Team 需要登录、ZMPT 连接超时"
+	router := NewRouter(slog.Default(), stubServices{err: testUserFacingError{msg: want}})
+	router.HandleUpdate(context.Background(), client, textMessage(100, "/search 沙丘"))
+
+	sent := api.byMethod("sendMessage")
+	if len(sent) != 1 {
+		t.Fatalf("sendMessage calls = %d, want 1", len(sent))
+	}
+	if text, _ := sent[0].body["text"].(string); text != want {
+		t.Fatalf("reply text = %q, want %q", text, want)
+	}
+}
+
 func TestPollerDispatchesAllowedChatAndAdvancesOffset(t *testing.T) {
 	t.Parallel()
 	api := &fakeBotAPI{updates: [][]Update{

@@ -101,8 +101,8 @@ func TestSiteCategoriesDefaultForNexusPHPAndResourceAbsoluteEnclosure(t *testing
 	if err := json.Unmarshal(catRec.Body.Bytes(), &cats); err != nil {
 		t.Fatalf("decode categories: %v", err)
 	}
-	if len(cats) == 0 || cats[0]["id"] != "movie" {
-		t.Fatalf("expected default nexusphp categories, got %#v", cats)
+	if len(cats) != 0 {
+		t.Fatalf("expected empty categories when site definition defines none, got %#v", cats)
 	}
 
 	resReq := siteParamRequest(http.MethodGet, "http://localhost:3000/api/v1/site/resource/3?cat=movie", "site_id", "3", "")

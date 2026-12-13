@@ -195,35 +195,10 @@ func (d Dependencies) siteCategories(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, fmt.Sprintf("站点 %s 不支持", domain))
 		return
 	}
-	if len(categories) == 0 {
-		categories = defaultSiteCategoriesForAdapter(site.Adapter)
-	}
 	if categories == nil {
 		categories = []map[string]any{}
 	}
 	writeJSON(w, http.StatusOK, categories)
-}
-
-func defaultSiteCategoriesForAdapter(adapter string) []map[string]any {
-	switch strings.ToLower(strings.TrimSpace(adapter)) {
-	case "nexusphp", "nexusphpspider", "nexus", "mtorrent", "mtorrentspider", "mteam",
-		"hddolby", "hddolbyspider", "rousi", "rousispider", "rousipro",
-		"sunnypt", "sunnyptspider", "tnode", "tnodespider",
-		"yema", "yemaspider", "haidan", "haidanspider",
-		"torrentleech", "torrentleechspider", "torznab", "jackett", "prowlarr":
-		return []map[string]any{
-			{"id": "movie", "cat": "电影", "desc": "电影 / Movies"},
-			{"id": "tv", "cat": "电视剧", "desc": "电视剧 / TV Series"},
-			{"id": "anime", "cat": "动漫", "desc": "动漫 / Anime"},
-			{"id": "variety", "cat": "综艺", "desc": "综艺 / TV Shows"},
-			{"id": "doc", "cat": "纪录片", "desc": "纪录片 / Documentary"},
-			{"id": "music", "cat": "音乐", "desc": "音乐 / Music"},
-			{"id": "sport", "cat": "体育", "desc": "体育 / Sports"},
-			{"id": "other", "cat": "其他", "desc": "其他 / Other"},
-		}
-	default:
-		return nil
-	}
 }
 
 type siteIconDiscoverer interface {

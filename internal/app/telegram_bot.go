@@ -55,7 +55,8 @@ func (s *telegramServices) SearchTitles(
 	}, nil)
 	if err != nil {
 		if errors.Is(err, siteservice.ErrAllSitesFailed) {
-			return []telegrambot.SearchResult{}, nil
+			msg := formatTelegramAllSitesFailedMessage(siteResults)
+			return nil, &telegramUserError{msg: msg, err: err}
 		}
 		return nil, err
 	}
@@ -206,4 +207,55 @@ func startTelegramBotsWithMedia(
 		return out
 	})
 	return manager
+}
+
+type telegramUserError struct {
+	msg string
+	err error
+}
+
+func (e *telegramUserError) Error() string       { return e.msg }
+func (e *telegramUserError) UserMessage() string { return e.msg }
+func (e *telegramUserError) Unwrap() error       { return e.err }
+
+func formatTelegramAllSitesFailedMessage(siteResults []sitesvc.SiteResult) string {
+	const maxSites = 5
+	parts := make([]string, 0, min(len(siteResults), maxSites))
+	totalFailed := 0
+	for _, sr := range siteResults {
+		if !sr.Status.IsFailure() {
+			continue
+		}
+		totalFailed++
+		if len(parts) >= maxSites {
+			continue
+		}
+		name := strings.TrimSpace(sr.Site)
+		if name == "" {
+			name = fmt.Sprintf("站点#%d", sr.SiteID)
+		}
+		reason := telegramSiteFailureReason(sr)
+		parts = append(parts, name+" "+reason)
+	}
+	if len(parts) == 0 {
+		return "所有站点搜索失败，请检查站点连接与凭据。"
+	}
+	summary := "所有站点搜索失败：" + strings.Join(parts, "、")
+	if totalFailed > len(parts) {
+		summary += fmt.Sprintf(" 等 %d 个站点", totalFailed)
+	}
+	return summary
+}
+
+func telegramSiteFailureReason(sr sitesvc.SiteResult) string {
+	if sr.Status == sitesvc.StatusNetworkError {
+		lower := strings.ToLower(sr.Message)
+		if strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline exceeded") || strings.Contains(sr.Message, "超时") {
+			return "连接超时"
+		}
+	}
+	if label := strings.TrimSpace(sr.Status.Label()); label != "" {
+		return label
+	}
+	return "请求失败"
 }
