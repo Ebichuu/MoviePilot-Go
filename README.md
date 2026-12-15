@@ -1,14 +1,15 @@
 # MoviePilot Go
 
-用纯 Go 重构的媒体库自动化管理工具，保持与原版 MoviePilot `v2.15.6` 一致的接口契约与业务语义，原样托管官方 Vue3 前端，以更低内存占用与单二进制形态运行。
+用纯 Go 重构的媒体库自动化管理工具，保持与原版 MoviePilot `v2.15.6` 一致的接口契约与业务语义，自 `v1.0.0` 起内置全新原创前端界面「今日入库」（同时保留官方 Vue3 经典界面并支持一键切换），以更低内存占用与单二进制形态运行。
 
-> **来源声明**：本项目源自 [MoviePilot](https://github.com/jxxghp/MoviePilot)（作者 jxxghp，GPL-3.0），对齐原版 `v2.15.6`；内置 Web 前端来自官方 [MoviePilot-Frontend](https://github.com/jxxghp/MoviePilot-Frontend) `v2.15.6`。上游源码仅作为对照基线，**不随本仓库分发**；原项目及其作者的著作权归其所有，合规说明见 [NOTICE](NOTICE)。
+> **来源声明**：本项目源自 [MoviePilot](https://github.com/jxxghp/MoviePilot)（作者 jxxghp，GPL-3.0），对齐原版 `v2.15.6`；新前端（`web/`）为 MoviePilot-Go 原创实现（GPL-3.0），同时在过渡期内置官方 [MoviePilot-Frontend](https://github.com/jxxghp/MoviePilot-Frontend) `v2.15.6` 作为经典界面。上游后端源码仅作为对照基线，**不随本仓库分发**；合规说明见 [NOTICE](NOTICE)。
 
 ## 和原版的区别
 
 ### 支持的能力
 
-- **订阅与洗版**：电影/电视剧订阅、按集与整季包匹配、缺集补齐、自动洗版梯度、热门分享订阅与 Overseerr / Jellyseerr Webhook。
+- **全新界面与双前端切换（`v1.0.0`）**：默认启用围绕「今日入库与待处理」设计的全新界面（深色影院默认 / 暖白浅色可切换，手机端五项底部导航）；同时保留官方 V2 经典界面，可通过登录页、「设置 → 外观」或 `/ui/switch?mode=legacy|next` 无缝切换（环境变量 `MOVIEPILOT_UI_DEFAULT=next|legacy` 可指定默认界面）。
+- **订阅与洗版**：电影/电视剧订阅、同季多版本订阅、按集与整季包匹配、缺集补齐、自动洗版梯度、热门分享订阅与 Overseerr / Jellyseerr Webhook。
 - **站点与搜索**：统一站点服务与单一访问出口，内置 139 个主流 PT 站定义（基于 PT-depiler 转换，MIT 许可）及 NexusPHP / mTorrent / Unit3D / Gazelle / Torznab / RSS 架构模板，支持 `<CONFIG_DIR>/sites/` 外部 YAML 覆盖与自定义扩展、CookieCloud 同步、站点用户数据、签到与种子缓存、`spider` 随机调度与按站点独立 RSS 间隔轮询。
 - **下载管理**：qBittorrent、Transmission、rTorrent 任务提交、进度追踪与整理后删记录联动删种/删源。
 - **媒体整理与存储**：手动/自动整理（`move`/`copy`/`link`/`softlink`）、4 种覆盖模式（`never`/`size`/`always`/`latest`）、目录监控、本地存储以及 115 网盘 / 阿里云盘 / SMB / Alist / Rclone 存储接入。
@@ -29,7 +30,7 @@
 
 ## 快速开始
 
-- **容器镜像**：`ghcr.io/ebichuu/moviepilot-go:v0.0.3`（或 `ghcr.io/ebichuu/moviepilot-go:latest`，支持 `linux/amd64` 与 `linux/arm64`）
+- **容器镜像**：`ghcr.io/ebichuu/moviepilot-go:v1.0.0`（或 `ghcr.io/ebichuu/moviepilot-go:latest`，支持 `linux/amd64` 与 `linux/arm64`）
 - **前置依赖**：需要 **PostgreSQL** 作为唯一数据库（不使用 SQLite）；**Redis** 为可选缓存，不配置也可正常启动。
 
 ### 方式一：直接使用本仓库的 `compose.yaml`（推荐）

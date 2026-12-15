@@ -26,7 +26,11 @@ func (d Dependencies) stopDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d Dependencies) deleteDownload(w http.ResponseWriter, r *http.Request) {
-	d.controlDownloadTask(w, r, downloader.TaskControlDelete)
+	action := downloader.TaskControlDelete
+	if raw := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("delete_files"))); raw == "false" || raw == "0" || raw == "no" {
+		action = downloader.TaskControlDeleteKeepFiles
+	}
+	d.controlDownloadTask(w, r, action)
 }
 
 func (d Dependencies) controlDownloadTask(w http.ResponseWriter, r *http.Request, action downloader.TaskControlAction) {
@@ -62,11 +66,12 @@ func (d Dependencies) controlDownloadTask(w http.ResponseWriter, r *http.Request
 		writeDownloadControlResult(w, false)
 		return
 	}
-	if action == downloader.TaskControlDelete && d.PublishEvent != nil {
+	if (action == downloader.TaskControlDelete || action == downloader.TaskControlDeleteKeepFiles) && d.PublishEvent != nil {
 		d.PublishEvent("download.deleted", claims.Username, map[string]any{
-			"hash":       hash,
-			"downloader": named.Downloader,
-			"title":      named.Task.Title,
+			"hash":         hash,
+			"downloader":   named.Downloader,
+			"title":        named.Task.Title,
+			"delete_files": action == downloader.TaskControlDelete,
 		})
 	}
 	writeDownloadControlResult(w, true)

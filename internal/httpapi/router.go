@@ -200,6 +200,7 @@ func NewRouter(deps Dependencies) http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": backendVersion()})
 	})
 	router.Get("/readyz", deps.ready)
+	router.Get("/ui/switch", deps.handleUISwitch)
 	router.Handle("/metrics", promhttp.HandlerFor(registerer, promhttp.HandlerOpts{}))
 
 	debugRouter := chi.NewRouter()
@@ -220,7 +221,7 @@ func NewRouter(deps Dependencies) http.Handler {
 	router.Mount("/api/v2", deps.v2Router())
 	router.Mount("/api/v3", deps.servarrRouter())
 	router.Mount("/cookiecloud", deps.cookieCloudRouter())
-	router.NotFound(notFoundHandler(deps.Config.FrontendDir).ServeHTTP)
+	router.NotFound(dualNotFoundHandler(deps.Config.FrontendDir, deps.Config.LegacyFrontendDir, deps.Config.UIDefault).ServeHTTP)
 	router.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
 		if isAPIPath(r.URL.Path) {
 			writeError(w, http.StatusMethodNotAllowed, "请求方法不受支持")
@@ -242,6 +243,7 @@ func (d Dependencies) v1Router() http.Handler {
 	router.Get("/auth/sso/remoteEntry.js", d.ssoRemoteEntryJS)
 	router.Get("/auth/sso/{provider_id}/authorize", d.ssoAuthorize)
 	router.Get("/auth/sso/{provider_id}/callback", d.ssoCallback)
+	router.Get("/system/ui", d.handleSystemUI)
 	d.registerPublicCompatibility(router)
 	router.With(d.authenticateResource).Get("/search/title/stream", d.searchTitleStream)
 	router.With(d.authenticateResource).Get("/search/media/{mediaid}/stream", d.searchMediaStream)
@@ -285,6 +287,7 @@ func (d Dependencies) v2Router() http.Handler {
 	router.Get("/auth/sso/remoteEntry.js", d.ssoRemoteEntryJS)
 	router.Get("/auth/sso/{provider_id}/authorize", d.ssoAuthorize)
 	router.Get("/auth/sso/{provider_id}/callback", d.ssoCallback)
+	router.Get("/system/ui", d.handleSystemUI)
 	d.registerPublicCompatibility(router)
 	router.With(d.authenticateResource).Get("/search/title/stream", d.searchTitleStream)
 	router.With(d.authenticateResource).Get("/search/media/{mediaid}/stream", d.searchMediaStream)
@@ -345,20 +348,43 @@ func (d Dependencies) registerProtected(router chi.Router) {
 	router.Get("/download/paths", d.downloadPaths)
 	router.Get("/download", d.listDownloads)
 	router.Get("/download/", d.listDownloads)
+	router.With(d.requireActiveUser).Get("/dashboard/today", d.dashboardToday)
 	router.With(d.requireActiveUser).Post("/download", d.submitDownload)
 	router.With(d.requireActiveUser).Post("/download/", d.submitDownload)
 	router.With(d.requireActiveUser).Post("/download/add", d.submitDownload)
+	router.With(d.requireActiveUser).Post("/download/manual", d.addManualDownload)
+	router.With(d.requireAdmin).Post("/download/clients/test", d.testDownloaderClient)
+	router.With(d.requireAdmin).Post("/mediaserver/clients/test", d.testMediaServerClient)
+	router.With(d.requireAdmin).Post("/storage/test/{name}", d.testStorageConfig)
+	router.With(d.requireAdmin).Get("/storage/rclone/remotes", d.listRcloneRemotes)
+	router.With(d.requireAdmin).Post("/notification/test", d.testTelegramNotification)
+	router.With(d.requireActiveUser).Post("/system/ruletest/batch", d.ruleTestBatch)
+	router.With(d.requireActiveUser).Post("/media/recognize/preview", d.mediaRecognizePreview)
+	router.With(d.requireActiveUser).Post("/storage/list_enriched", d.storageListEnriched)
+	router.With(d.requireAdmin).Get("/dashboard/metrics/history", d.dashboardMetricsHistory)
+	router.With(d.requireAdmin).Post("/plugin/{plugin_id}/state", d.setPluginState)
+	router.With(d.requireAdmin).Get("/plugin/{plugin_id}/logs", d.listPluginLogs)
+	router.With(d.requireWorkflowManage).Get("/workflow/{workflow_id}/runs", d.listWorkflowRuns)
+	router.With(d.requireActiveUser).Put("/user/me", d.updateCurrentUserProfile)
+	router.With(d.requireActiveUser).Post("/user/me/password", d.changeCurrentUserPassword)
 	// V2 的任务控制入口：暂停 / 续传 / 删除，只对带 MoviePilot 标签的任务生效。
 	router.Get("/download/start/{hashString}", d.startDownload)
 	router.Get("/download/stop/{hashString}", d.stopDownload)
 	router.Delete("/download/{hashString}", d.deleteDownload)
 	router.Get("/mediaserver/clients", d.mediaServerClients)
 	router.Get("/mediaserver/exists", d.mediaServerExists)
+	router.With(d.requireActiveUser).Post("/mediaserver/exists_batch", d.mediaServerExistsBatch)
 	router.Post("/mediaserver/exists_remote", d.mediaServerExistsRemote)
 	router.Get("/mediaserver/latest", d.mediaServerLatest)
 	router.Get("/mediaserver/library", d.mediaServerLibrary)
 	router.Post("/mediaserver/notexists", d.mediaServerNotExists)
 	router.Get("/mediaserver/playing", d.mediaServerPlaying)
+	router.With(d.requireActiveUser).Get("/library/items", d.listLibraryItems)
+	router.With(d.requireActiveUser).Get("/library/items/{media_key}", d.getLibraryItemDetail)
+	router.With(d.requireActiveUser).Post("/media/rematch", d.mediaRematch)
+	router.With(d.requireActiveUser).Get("/subscribe/calendar", d.subscribeCalendar)
+	router.With(d.requireActiveUser).Get("/site/{siteid}/checks", d.listSiteChecks)
+	router.With(d.requireActiveUser).Get("/resource/files/{siteid}/{resourceid}", d.resourceTorrentFiles)
 	router.Get("/search/last", d.lastSearch)
 	router.Get("/search/last/context", d.lastSearchContext)
 	router.Get("/search/title", d.searchTitle)
@@ -1272,6 +1298,7 @@ type subscriptionRequest struct {
 	Backdrop        string   `json:"backdrop"`
 	Description     string   `json:"description"`
 	Vote            float64  `json:"vote"`
+	VersionName     string   `json:"version_name"`
 }
 
 type subscriptionUpdateRequest struct {
@@ -1306,6 +1333,7 @@ type subscriptionUpdateRequest struct {
 	MediaCategory   *string  `json:"media_category"`
 	FilterGroups    []string `json:"filter_groups"`
 	EpisodeGroup    *string  `json:"episode_group"`
+	VersionName     *string  `json:"version_name"`
 	presentKeys     map[string]struct{}
 }
 
@@ -1393,6 +1421,8 @@ func (r *subscriptionRequest) UnmarshalJSON(data []byte) error {
 			r.Description, err = parseFlexString(raw)
 		case "vote":
 			r.Vote, err = parseFlexFloat64(raw)
+		case "version_name":
+			r.VersionName, err = parseFlexString(raw)
 		}
 		if err != nil {
 			return err
@@ -1473,6 +1503,8 @@ func (r *subscriptionUpdateRequest) UnmarshalJSON(data []byte) error {
 			r.FilterGroups, err = parseFlexStringSlice(raw)
 		case "episode_group":
 			r.EpisodeGroup, err = parseFlexOptionalString(raw)
+		case "version_name":
+			r.VersionName, err = parseFlexOptionalString(raw)
 		}
 		if err != nil {
 			return err
@@ -1992,7 +2024,7 @@ func validSubscriptionUpdateRequest(input subscriptionUpdateRequest) bool {
 }
 
 func subscriptionUpdateConfig(input subscriptionUpdateRequest) map[string]any {
-	return map[string]any{
+	cfg := map[string]any{
 		"keyword": input.Keyword, "tmdbid": input.TMDBID, "doubanid": input.DoubanID,
 		"bangumiid": input.BangumiID, "anilistid": input.AniListID, "mediaid": input.MediaKey,
 		"filter": input.Filter, "include": input.Include, "exclude": input.Exclude,
@@ -2004,6 +2036,10 @@ func subscriptionUpdateConfig(input subscriptionUpdateRequest) map[string]any {
 		"custom_words": input.CustomWords, "media_category": input.MediaCategory,
 		"filter_groups": input.FilterGroups, "episode_group": input.EpisodeGroup,
 	}
+	if input.VersionName != nil {
+		cfg["version_name"] = input.VersionName
+	}
+	return cfg
 }
 
 func subscriptionUpdateInteger(value *int) int {
@@ -2065,6 +2101,9 @@ func (d Dependencies) createSubscription(w http.ResponseWriter, r *http.Request)
 	}
 	if input.Vote > 0 {
 		configValue["vote"] = input.Vote
+	}
+	if vn := strings.TrimSpace(input.VersionName); vn != "" {
+		configValue["version_name"] = vn
 	}
 	resolvedTotalEp := d.enrichNewSubscriptionConfig(
 		r.Context(), mediaSource, mediaID, input.Type, input.Name, input.Year, input.Season, configValue,

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -461,7 +462,8 @@ func (d Dependencies) listSubscribeShares(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if d.effectiveMPServerBaseURL(r.Context()) != "" {
+	mineOnly := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("mine")), "true") || strings.TrimSpace(r.URL.Query().Get("mine")) == "1"
+	if !mineOnly && d.effectiveMPServerBaseURL(r.Context()) != "" {
 		q := r.URL.Query()
 		page, count := mediaPage(r, 30)
 		params := url.Values{}
@@ -1069,8 +1071,8 @@ func (d Dependencies) subscribeFileList(w http.ResponseWriter, r *http.Request) 
 		}
 		totalEp, _ := anyToInt(subView["total_episode"])
 		if totalEp >= startEp {
-			if totalEp-startEp > 500 {
-				totalEp = startEp + 500
+			if totalEp-startEp > 5000 {
+				totalEp = startEp + 5000
 			}
 			for ep := startEp; ep <= totalEp; ep++ {
 				ensureBucket(ep)
@@ -1153,18 +1155,94 @@ func (d Dependencies) subscribeFileList(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	episodes := make(map[string]any, len(buckets))
-	for ep, b := range buckets {
+	// 支持分段查询 ?start=&limit=（长番如柯南 1180 集不截断），并附带播出日期与四态状态
+	startParam, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("start")))
+	limitParam, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("limit")))
+	epAirDates := map[int]string{}
+	epNames := map[int]string{}
+	nextAirAt := ""
+	loc := d.Config.Location
+	if loc == nil {
+		loc = time.Local
+	}
+	todayStr := time.Now().In(loc).Format("2006-01-02")
+	if subType != "电影" {
+		if tmdbID, ok := anyToInt(subView["tmdbid"]); ok && tmdbID > 0 && subSeason > 0 {
+			if client, hasClient := d.tmdbClient(); hasClient {
+				if raw, rawErr := client.Raw(r.Context(), fmt.Sprintf("tv/%d/season/%d", tmdbID, subSeason), nil); rawErr == nil {
+					if rawEpisodes, ok := raw["episodes"].([]any); ok {
+						for _, te := range normalizeTMDBEpisodeSlice(rawEpisodes, subSeason) {
+							epNum, _ := anyToInt(te["episode_number"])
+							if epNum <= 0 {
+								continue
+							}
+							airDate, _ := te["air_date"].(string)
+							airDate = strings.TrimSpace(airDate)
+							if airDate != "" {
+								epAirDates[epNum] = airDate
+								if airDate >= todayStr && (nextAirAt == "" || airDate < nextAirAt) {
+									nextAirAt = airDate
+								}
+							}
+							if epName, _ := te["name"].(string); strings.TrimSpace(epName) != "" {
+								epNames[epNum] = strings.TrimSpace(epName)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	epNums := make([]int, 0, len(buckets))
+	for ep := range buckets {
+		epNums = append(epNums, ep)
+	}
+	sort.Ints(epNums)
+	totalBuckets := len(epNums)
+	if startParam > 0 {
+		filtered := epNums[:0]
+		for _, ep := range epNums {
+			if ep >= startParam {
+				filtered = append(filtered, ep)
+			}
+		}
+		epNums = filtered
+	}
+	if limitParam > 0 && len(epNums) > limitParam {
+		epNums = epNums[:limitParam]
+	}
+
+	episodes := make(map[string]any, len(epNums))
+	for _, ep := range epNums {
+		b := buckets[ep]
+		airDate := epAirDates[ep]
+		title := b.title
+		if n := epNames[ep]; n != "" {
+			title = n
+		}
+		epStatus := "lack"
+		if len(b.library) > 0 {
+			epStatus = "have"
+		} else if len(b.download) > 0 {
+			epStatus = "loading"
+		} else if airDate != "" && airDate > todayStr {
+			epStatus = "later"
+		}
 		episodes[strconv.Itoa(ep)] = map[string]any{
-			"title":       b.title,
+			"title":       title,
 			"description": b.description,
 			"backdrop":    b.backdrop,
 			"download":    b.download,
 			"library":     b.library,
+			"air_date":    airDate,
+			"status":      epStatus,
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"subscribe": subView,
-		"episodes":  episodes,
+		"subscribe":      subView,
+		"episodes":       episodes,
+		"total_episodes": totalBuckets,
+		"next_air_at":    nextAirAt,
 	})
 }

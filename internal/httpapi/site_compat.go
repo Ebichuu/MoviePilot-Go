@@ -483,10 +483,12 @@ func (d Dependencies) testSite(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	startedAt := time.Now()
 	result, _ := d.SiteService.Test(ctx, siteID)
+	elapsed := time.Since(startedAt)
+	recordSiteCheck(siteID, result.Success, elapsed, result.Message)
 	if result.Recordable {
-		d.recordSiteTestStatistic(r, site, result.Success, time.Since(startedAt))
+		d.recordSiteTestStatistic(r, site, result.Success, elapsed)
 	}
-	writeJSON(w, http.StatusOK, Response{Success: result.Success, Message: result.Message, Data: map[string]any{"status": string(result.Status)}})
+	writeJSON(w, http.StatusOK, Response{Success: result.Success, Message: result.Message, Data: map[string]any{"status": string(result.Status), "latency_ms": elapsed.Milliseconds()}})
 }
 
 func (d Dependencies) recordSiteTestStatistic(r *http.Request, site database.Site, success bool, elapsed time.Duration) {

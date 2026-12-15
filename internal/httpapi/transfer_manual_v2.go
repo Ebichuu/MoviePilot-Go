@@ -122,14 +122,18 @@ type v2ManualTargetPathRequest struct {
 }
 
 type v2PreviewItem struct {
-	Source  string `json:"source"`
-	Target  string `json:"target"`
-	Success bool   `json:"success"`
-	Message string `json:"message"`
-	Type    string `json:"type,omitempty"`
-	Title   string `json:"title,omitempty"`
-	Season  *int   `json:"season,omitempty"`
-	Episode string `json:"episode,omitempty"`
+	Source       string `json:"source"`
+	Target       string `json:"target"`
+	Success      bool   `json:"success"`
+	Message      string `json:"message"`
+	Type         string `json:"type,omitempty"`
+	Title        string `json:"title,omitempty"`
+	Season       *int   `json:"season,omitempty"`
+	Episode      string `json:"episode,omitempty"`
+	TargetExists bool   `json:"target_exists,omitempty"`
+	TargetSize   int64  `json:"target_size,omitempty"`
+	TargetMtime  int64  `json:"target_mtime,omitempty"`
+	TargetMeta   string `json:"target_meta,omitempty"`
 }
 
 type plannedManualItem struct {
@@ -474,7 +478,7 @@ func (d Dependencies) handleV2ManualTransfer(w http.ResponseWriter, r *http.Requ
 				sv := p.season
 				seasonPtr = &sv
 			}
-			previewItems = append(previewItems, v2PreviewItem{
+			item := v2PreviewItem{
 				Source:  p.source,
 				Target:  p.target,
 				Success: ok,
@@ -483,7 +487,27 @@ func (d Dependencies) handleV2ManualTransfer(w http.ResponseWriter, r *http.Requ
 				Title:   p.title,
 				Season:  seasonPtr,
 				Episode: formatPreviewEpisodes(p.episodes),
-			})
+			}
+			if ok && strings.TrimSpace(p.target) != "" && (p.dstStorage == "" || strings.EqualFold(p.dstStorage, "local")) {
+				if st, statErr := os.Stat(p.target); statErr == nil && !st.IsDir() {
+					item.TargetExists = true
+					item.TargetSize = st.Size()
+					item.TargetMtime = st.ModTime().Unix()
+					parsedTarget := media.Parse(filepath.Base(p.target), media.Options{})
+					parts := make([]string, 0, 3)
+					if parsedTarget.Resolution != "" {
+						parts = append(parts, parsedTarget.Resolution)
+					}
+					if parsedTarget.ResourceType != "" {
+						parts = append(parts, parsedTarget.ResourceType)
+					}
+					if parsedTarget.VideoEncode != "" {
+						parts = append(parts, parsedTarget.VideoEncode)
+					}
+					item.TargetMeta = strings.Join(parts, " · ")
+				}
+			}
+			previewItems = append(previewItems, item)
 		}
 		writeJSON(w, http.StatusOK, Response{
 			Success: true,

@@ -122,10 +122,22 @@ func (d Dependencies) transferHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	mediaTypeFilter := strings.TrimSpace(query.Get("type"))
+	periodFilter := strings.ToLower(strings.TrimSpace(query.Get("period")))
+	stateFilter := strings.ToLower(strings.TrimSpace(query.Get("state")))
+	if stateFilter == "success" {
+		ok := true
+		statusFilter = &ok
+	} else if stateFilter == "fail" || stateFilter == "failed" {
+		ok := false
+		statusFilter = &ok
+	}
+
 	hidden := d.loadTransferHistoryHidden(r.Context())
 	hasHiddenFilter := !hidden.ClearedBefore.IsZero() || len(hidden.HiddenIDs) > 0 || len(hidden.HiddenKeys) > 0
+	hasExtraFilter := mediaTypeFilter != "" || periodFilter != "" || stateFilter == "pending"
 
-	if !hasHiddenFilter {
+	if !hasHiddenFilter && !hasExtraFilter {
 		filter := database.TransferHistoryFilter{
 			Title:  title,
 			Status: statusFilter,
@@ -163,27 +175,82 @@ func (d Dependencies) transferHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "查询整理记录失败")
 		return
 	}
+	loc := d.Config.Location
+	if loc == nil {
+		loc = time.Local
+	}
+	now := time.Now().In(loc)
+	todayStr := now.Format("2006-01-02")
+	yesterdayStr := now.AddDate(0, 0, -1).Format("2006-01-02")
+	sevenDaysAgo := now.AddDate(0, 0, -7).Format("2006-01-02")
+	thirtyDaysAgo := now.AddDate(0, 0, -30).Format("2006-01-02")
+
+	summaryTodayOK, summaryFail, summaryPending := 0, 0, 0
 	visible := make([]transferHistoryItem, 0, len(entries))
 	for index, entry := range entries {
 		id := transferHistoryStableID(entry, index+1)
-		item := newTransferHistoryItemInLocation(entry, id, d.Config.Location)
+		item := newTransferHistoryItemInLocation(entry, id, loc)
 		d.enrichTransferHistoryItem(r.Context(), entry, &item)
-		if isTransferEntryHidden(entry, item, hidden) {
+		if hasHiddenFilter && isTransferEntryHidden(entry, item, hidden) {
 			continue
+		}
+		if item.Status && strings.HasPrefix(item.Date, todayStr) {
+			summaryTodayOK++
+		} else if !item.Status {
+			summaryFail++
+		}
+		if item.TMDBID == nil || *item.TMDBID <= 0 {
+			summaryPending++
+		}
+		if mediaTypeFilter != "" && !strings.EqualFold(item.Type, mediaTypeFilter) {
+			continue
+		}
+		if stateFilter == "pending" && item.TMDBID != nil && *item.TMDBID > 0 {
+			continue
+		}
+		if periodFilter != "" && len(item.Date) >= 10 {
+			dStr := item.Date[:10]
+			switch periodFilter {
+			case "today":
+				if dStr != todayStr {
+					continue
+				}
+			case "yesterday":
+				if dStr != yesterdayStr {
+					continue
+				}
+			case "7d":
+				if dStr < sevenDaysAgo {
+					continue
+				}
+			case "30d":
+				if dStr < thirtyDaysAgo {
+					continue
+				}
+			case "older":
+				if dStr >= thirtyDaysAgo {
+					continue
+				}
+			}
 		}
 		visible = append(visible, item)
 	}
 	total := len(visible)
+	summary := map[string]int{
+		"today_success": summaryTodayOK,
+		"fail":          summaryFail,
+		"pending":       summaryPending,
+	}
 	start := (page - 1) * count
 	if start >= total {
-		writeSuccess(w, map[string]any{"list": []transferHistoryItem{}, "total": total})
+		writeSuccess(w, map[string]any{"list": []transferHistoryItem{}, "total": total, "summary": summary})
 		return
 	}
 	end := start + count
 	if end > total {
 		end = total
 	}
-	writeSuccess(w, map[string]any{"list": visible[start:end], "total": total})
+	writeSuccess(w, map[string]any{"list": visible[start:end], "total": total, "summary": summary})
 }
 
 func transferHistoryStableID(entry database.TransferHistoryEntry, fallback int) int {

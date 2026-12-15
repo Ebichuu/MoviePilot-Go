@@ -1,4 +1,4 @@
-# 在本地起一套能用的 MoviePilot-Go：postgres + redis + 应用（本地构建）。
+﻿# 在本地起一套能用的 MoviePilot-Go：postgres + redis + 应用（本地构建）。
 #
 # 定位：开发 / 自用验证。发布路径不受影响，仍只用 compose.yaml + Actions 产出的 digest。
 # 这里给的全部是「开发默认值」，只在环境变量为空时填充，方便直接跑起来。
@@ -54,6 +54,9 @@ try {
     }
     else {
         docker compose @compose up -d --build
+    }
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
     }
 
     if (-not $Logs) {

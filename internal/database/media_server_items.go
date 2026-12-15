@@ -203,5 +203,50 @@ func mediaServerNullText(value string) any {
 	return value
 }
 
+// ListMediaServerItems 返回已同步的媒体服务器作品条目（供新前端媒体库分页浏览与批量存在性查询）。
+func (s *Store) ListMediaServerItems(ctx context.Context) ([]mediaserver.Item, error) {
+	if s == nil || s.db == nil || s.db.Pool == nil {
+		return nil, nil
+	}
+	rows, err := s.db.Pool.Query(ctx, `
+		SELECT server, COALESCE(library, ''), item_id, COALESCE(item_type, ''),
+		       COALESCE(title, ''), COALESCE(original_title, ''), COALESCE(year, ''),
+		       COALESCE(tmdbid, 0), COALESCE(imdbid, ''), COALESCE(tvdbid, ''),
+		       COALESCE(path, ''), COALESCE(seasoninfo, '{}'), COALESCE(lst_mod_date, '')
+		FROM media_server_items
+		ORDER BY updated_at DESC, id DESC
+		LIMIT 5000`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]mediaserver.Item, 0)
+	for rows.Next() {
+		var item mediaserver.Item
+		var rawSeason []byte
+		if err := rows.Scan(
+			&item.Server, &item.Library, &item.ItemID, &item.ItemType,
+			&item.Title, &item.OriginalTitle, &item.Year,
+			&item.TMDBID, &item.IMDBID, &item.TVDBID,
+			&item.Path, &rawSeason, &item.LstModDate,
+		); err != nil {
+			continue
+		}
+		if len(rawSeason) > 0 {
+			var parsed map[string][]int
+			if json.Unmarshal(rawSeason, &parsed) == nil {
+				item.SeasonInfo = make(map[int][]int, len(parsed))
+				for k, eps := range parsed {
+					if sn, convErr := strconv.Atoi(k); convErr == nil {
+						item.SeasonInfo[sn] = eps
+					}
+				}
+			}
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 var _ mediaserver.ItemStore = (*Store)(nil)
 var _ mediaserver.ItemLookup = (*Store)(nil)

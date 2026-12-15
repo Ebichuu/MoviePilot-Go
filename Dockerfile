@@ -15,6 +15,17 @@ RUN set -eu; \
     test "$(tr -d '\r\n' < /frontend/dist/version.txt)" = "${FRONTEND_VERSION}"; \
     rm -f /frontend/dist/nginx.conf /tmp/dist.zip /tmp/frontend-release.env
 
+FROM node:22-alpine AS web-build
+ARG NPM_REGISTRY=
+ARG VERSION=v1.0.0
+WORKDIR /web
+RUN npm install -g pnpm@12
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
+RUN if [ -n "${NPM_REGISTRY}" ]; then pnpm config set registry "${NPM_REGISTRY}"; fi && \
+    pnpm install --frozen-lockfile
+COPY web/ ./
+RUN MOVIEPILOT_WEB_VERSION="${VERSION}" pnpm build
+
 FROM golang:1.26.3-alpine3.22 AS build
 # 版本号由流水线注入（见 .github/workflows）；未传时沿用 internal/version.Version 默认值。
 ARG VERSION=
@@ -37,6 +48,7 @@ RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked \
 FROM gcr.io/distroless/static-debian12:nonroot
 WORKDIR /app
 COPY --from=build /out/moviepilot-go /app/moviepilot-go
+COPY --from=web-build /web/dist-next /app/web/dist-next
 COPY --from=frontend /frontend/dist /app/web/dist
 EXPOSE 3000
 USER nonroot:nonroot

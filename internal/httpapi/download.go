@@ -353,6 +353,12 @@ type downloadTorrentView struct {
 	UserID           string         `json:"userid"`
 	Username         string         `json:"username"`
 	LeftTime         string         `json:"left_time"`
+	Bucket           string         `json:"bucket,omitempty"`
+	ErrorMessage     string         `json:"error_message,omitempty"`
+	ShareRatio       float64        `json:"share_ratio,omitempty"`
+	SeedingTime      int64          `json:"seeding_time,omitempty"`
+	OrganizeStatus   string         `json:"organize_status,omitempty"`
+	SourceKind       string         `json:"source_kind,omitempty"`
 }
 
 func (d Dependencies) listDownloads(w http.ResponseWriter, r *http.Request) {
@@ -534,6 +540,7 @@ func projectDownloadTorrentWithDomain(named NamedDownloadTask, owner database.Do
 		UserID:           strconv.FormatInt(owner.UserID, 10),
 		Username:         owner.Username,
 		LeftTime:         formatDownloadDuration(task.ETASeconds),
+		Bucket:           downloadBucketForState(state, progress),
 	}
 }
 

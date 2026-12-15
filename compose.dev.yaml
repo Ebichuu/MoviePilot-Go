@@ -43,8 +43,8 @@ services:
       # 本地自建/内网测试站点（如入库联调用的 localsite）需要放开私网地址限制。
       ALLOW_PRIVATE_SITE_HOSTS: ${DEV_ALLOW_PRIVATE_SITE_HOSTS:-true}
     volumes:
-      # 直接复用仓库里已经存在的官方前端产物，省掉 Dockerfile 中的下载步骤，
-      # 离线也能启动，并且改前端不需要重建镜像。
+      # 直接复用仓库里的前后端产物，改前端后重新 pnpm build 即可生效无需重建镜像。
+      - ./web/dist-next:/app/web/dist-next:ro
       - ./web/dist:/app/web/dist:ro
 
   # 本地 qBittorrent：与 moviepilot-go 共享同一个 downloads 目录，

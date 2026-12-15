@@ -398,7 +398,10 @@ func (d Dependencies) runWorkflow(w http.ResponseWriter, r *http.Request) {
 			fromBegin = parsed
 		}
 	}
+	startedAt := time.Now()
 	success, errmsg := d.Workflows.RunWorkflow(r.Context(), id, fromBegin)
+	durationMS := time.Since(startedAt).Milliseconds()
+	d.recordWorkflowRun(r.Context(), int64(id), "manual", success, errmsg, startedAt, durationMS)
 	writeJSON(w, http.StatusOK, Response{Success: success, Message: errmsg})
 }
 

@@ -13,9 +13,10 @@ import (
 type TaskControlAction string
 
 const (
-	TaskControlStart  TaskControlAction = "start"
-	TaskControlStop   TaskControlAction = "stop"
-	TaskControlDelete TaskControlAction = "delete"
+	TaskControlStart           TaskControlAction = "start"
+	TaskControlStop            TaskControlAction = "stop"
+	TaskControlDelete          TaskControlAction = "delete"
+	TaskControlDeleteKeepFiles TaskControlAction = "delete_keep_files"
 )
 
 // TaskController 查询指定 Hash 的任务并应用已支持的控制操作。
@@ -75,6 +76,8 @@ func (q *QBittorrent) ControlTask(ctx context.Context, torrentHash string, actio
 			return q.client.PauseCtx(ctx, []string{hash})
 		case TaskControlDelete:
 			return q.client.DeleteTorrentsCtx(ctx, []string{hash}, true)
+		case TaskControlDeleteKeepFiles:
+			return q.client.DeleteTorrentsCtx(ctx, []string{hash}, false)
 		default:
 			return errInvalidControlTask
 		}
@@ -137,6 +140,9 @@ func (t *Transmission) ControlTask(ctx context.Context, torrentHash string, acti
 	case TaskControlDelete:
 		method = "torrent-remove"
 		arguments["delete-local-data"] = true
+	case TaskControlDeleteKeepFiles:
+		method = "torrent-remove"
+		arguments["delete-local-data"] = false
 	default:
 		return errInvalidControlTask
 	}
@@ -176,17 +182,18 @@ func (r *RTorrent) ControlTask(ctx context.Context, torrentHash string, action T
 	if err != nil {
 		return errInvalidControlTask
 	}
-	if action == TaskControlDelete {
-		// 原版 `delete_torrents`：先取 base_path，再 `d.erase`，最后在宿主上删除该路径；
-		// 文件删除失败只告警，不改变“已移除任务”的结果。
+	if action == TaskControlDelete || action == TaskControlDeleteKeepFiles {
+		// 原版 `delete_torrents`：先取 base_path，再 `d.erase`，按选项决定是否删除本地文件。
 		basePath := ""
-		if value, pathErr := r.call(ctx, "d.base_path", []string{hash}); pathErr == nil {
-			basePath = strings.TrimSpace(xmlrpcText(value))
+		if action == TaskControlDelete {
+			if value, pathErr := r.call(ctx, "d.base_path", []string{hash}); pathErr == nil {
+				basePath = strings.TrimSpace(xmlrpcText(value))
+			}
 		}
 		if _, eraseErr := r.call(ctx, "d.erase", []string{hash}); eraseErr != nil {
 			return errors.New("rTorrent 下载任务控制失败")
 		}
-		if basePath != "" {
+		if action == TaskControlDelete && basePath != "" {
 			if info, statErr := os.Stat(basePath); statErr == nil {
 				if info.IsDir() {
 					_ = os.RemoveAll(basePath)

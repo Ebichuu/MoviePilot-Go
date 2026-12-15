@@ -167,10 +167,12 @@ mkdir "${tmp_dir}/rootfs"
 tar --extract --file "${tmp_dir}/rootfs.tar" --directory "${tmp_dir}/rootfs" --no-same-owner --no-same-permissions
 
 frontend_version_file="${tmp_dir}/rootfs/app/web/dist/version.txt"
-[[ -f "${frontend_version_file}" ]] || fail "frontend version file is missing"
+[[ -f "${frontend_version_file}" ]] || fail "legacy frontend version file is missing"
 installed_frontend_version="$(tr -d '\r\n' < "${frontend_version_file}")"
-[[ "${installed_frontend_version}" == "${FRONTEND_VERSION}" ]] || fail "frontend version does not match release metadata"
+[[ "${installed_frontend_version}" == "${FRONTEND_VERSION}" ]] || fail "legacy frontend version does not match release metadata"
 [[ ! -e "${tmp_dir}/rootfs/app/web/dist/nginx.conf" ]] || fail "frontend-only nginx.conf leaked into the runtime image"
+[[ -f "${tmp_dir}/rootfs/app/web/dist-next/index.html" ]] || fail "next frontend index.html is missing"
+[[ -f "${tmp_dir}/rootfs/app/web/dist-next/version.txt" ]] || fail "next frontend version.txt is missing"
 
 for forbidden_path in \
   usr/lib/python usr/local/lib/python usr/local/lib/node_modules \

@@ -1,5 +1,8 @@
 .cache/
 web/dist/
+web/dist-next/
+web/node_modules/
+web/coverage/
 # 运行时目录都锚在仓库根：不加前导 / 会连 internal/config 这类源码目录一起忽略。
 /bin/
 coverage.out

@@ -5,6 +5,9 @@
 .tmp
 artifacts
 web/dist
+web/dist-next
+web/coverage
+交付
 **/.npm-cache
 **/node_modules
 

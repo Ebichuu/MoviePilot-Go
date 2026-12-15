@@ -25,7 +25,9 @@ const (
 	defaultAccessTokenLifetime = 8 * 24 * time.Hour
 	defaultBootstrapUsername   = "admin"
 	defaultBootstrapPassword   = "moviepilot-dev"
-	defaultFrontendDir         = "web/dist"
+	defaultFrontendDir         = "web/dist-next"
+	defaultLegacyFrontendDir   = "web/dist"
+	defaultUIDefault           = "next"
 	defaultConfigDir           = "config"
 	defaultTimezone            = "Asia/Shanghai"
 	defaultRequestTimeout      = 30 * time.Second
@@ -82,6 +84,8 @@ type Config struct {
 	APIToken            string
 
 	FrontendDir              string
+	LegacyFrontendDir        string
+	UIDefault                string
 	ConfigDir                string
 	AppDomain                string
 	Wallpaper                string
@@ -228,6 +232,8 @@ func Load() (Config, error) {
 		APIToken:            lookup("MOVIEPILOT_API_TOKEN", "API_TOKEN"),
 
 		FrontendDir:              defaultString(lookup("MOVIEPILOT_FRONTEND_DIR"), defaultFrontendDir),
+		LegacyFrontendDir:        lookupLegacyFrontendDir(lookup),
+		UIDefault:                normalizeUIDefault(lookup("MOVIEPILOT_UI_DEFAULT")),
 		ConfigDir:                configDir,
 		AppDomain:                lookup("APP_DOMAIN", "MOVIEPILOT_APP_DOMAIN"),
 		Wallpaper:                defaultString(lookup("WALLPAPER", "MOVIEPILOT_WALLPAPER"), "tmdb"),
@@ -612,4 +618,23 @@ func randomHexSecret(nBytes int) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(buf), nil
+}
+
+func lookupLegacyFrontendDir(lookup func(...string) string) string {
+	if raw, ok := os.LookupEnv("MOVIEPILOT_LEGACY_FRONTEND_DIR"); ok {
+		return strings.TrimSpace(raw)
+	}
+	if v := lookup("MOVIEPILOT_LEGACY_FRONTEND_DIR"); v != "" {
+		return v
+	}
+	return defaultLegacyFrontendDir
+}
+
+func normalizeUIDefault(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "legacy", "v2", "classic":
+		return "legacy"
+	default:
+		return defaultUIDefault
+	}
 }

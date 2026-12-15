@@ -263,13 +263,22 @@ func (s *Store) CreateSubscription(ctx context.Context, input NewSubscription) (
 	return id, nil
 }
 
+func subscriptionVersionName(cfg map[string]any) string {
+	if cfg == nil {
+		return ""
+	}
+	raw, _ := cfg["version_name"].(string)
+	return strings.TrimSpace(raw)
+}
+
 func insertSubscription(ctx context.Context, tx pgx.Tx, input NewSubscription, encoded []byte) (int64, error) {
 	var id int64
+	versionName := subscriptionVersionName(input.Config)
 	err := tx.QueryRow(ctx, `
-		INSERT INTO subscriptions (username, media_type, title, media_source, media_id, year, season, internal_state, v2_state, config)
-		VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),$7,$8,$9,$10::jsonb)
+		INSERT INTO subscriptions (username, media_type, title, media_source, media_id, year, season, version_name, internal_state, v2_state, config)
+		VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),$7,$8,$9,$10,$11::jsonb)
 		ON CONFLICT DO NOTHING
-		RETURNING id`, input.Username, input.MediaType, input.Name, input.MediaSource, input.MediaID, input.Year, input.Season, input.State, v2State(input.State), encoded).Scan(&id)
+		RETURNING id`, input.Username, input.MediaType, input.Name, input.MediaSource, input.MediaID, input.Year, input.Season, versionName, input.State, v2State(input.State), encoded).Scan(&id)
 	if err != nil {
 		return 0, err
 	}
@@ -337,6 +346,7 @@ func normalizeNewSubscription(input NewSubscription) (NewSubscription, error) {
 
 func refreshExistingSubscription(ctx context.Context, tx pgx.Tx, input NewSubscription) (int64, error) {
 	var id int64
+	versionName := subscriptionVersionName(input.Config)
 	if input.MediaSource != "" {
 		err := tx.QueryRow(ctx, `
 			UPDATE subscriptions
@@ -347,7 +357,8 @@ func refreshExistingSubscription(ctx context.Context, tx pgx.Tx, input NewSubscr
 			  AND lower(btrim(media_source))=$3
 			  AND btrim(media_id)=$4
 			  AND COALESCE(season, -1)=COALESCE($5::integer, -1)
-			RETURNING id`, input.Username, input.MediaType, input.MediaSource, input.MediaID, input.Season).Scan(&id)
+			  AND lower(btrim(version_name))=lower(btrim($6))
+			RETURNING id`, input.Username, input.MediaType, input.MediaSource, input.MediaID, input.Season, versionName).Scan(&id)
 		return id, err
 	}
 	err := tx.QueryRow(ctx, `
@@ -361,7 +372,8 @@ func refreshExistingSubscription(ctx context.Context, tx pgx.Tx, input NewSubscr
 		  AND lower(btrim(title))=lower(btrim($3))
 		  AND btrim(COALESCE(year, ''))=btrim($4)
 		  AND COALESCE(season, -1)=COALESCE($5::integer, -1)
-		RETURNING id`, input.Username, input.MediaType, input.Name, input.Year, input.Season).Scan(&id)
+		  AND lower(btrim(version_name))=lower(btrim($6))
+		RETURNING id`, input.Username, input.MediaType, input.Name, input.Year, input.Season, versionName).Scan(&id)
 	return id, err
 }
 

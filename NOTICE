@@ -20,19 +20,24 @@ v2.15.6。上游的 Python 源码只作为对照基线，**不随本项目分发
 
 上游同样以 GPL-3.0 发布，因此本项目沿用同一许可证。
 
-二、随本项目分发的第三方产物
-------------------------------
-1. Web 前端静态资源 `web/dist/**`
+二、随本项目分发的前端与第三方产物
+------------------------------------
+1. 原创 Web 前端源码与构建产物 `web/src/**` -> `web/dist-next/**`
+   来源：MoviePilot Go 原创实现（「今日入库」新界面，基于 Vue 3 + TypeScript + Vite）
+   许可：GPL-3.0
+   说明：随本仓库提供完整对应源代码；前端依赖均为 MIT / Apache-2.0 / BSD / ISC 等 GPL-3.0 兼容协议。
+
+2. 经典 Web 前端静态资源 `web/dist/**`（过渡期共存，可一键切换）
    来源：MoviePilot-Frontend v2.15.6（https://github.com/jxxghp/MoviePilot-Frontend）
    许可：GPL-3.0
    说明：由 `Dockerfile` 从上游 Release 下载并按 sha256 校验，构建产物不改动其源码。
         前端为其作者版权作品，本项目不主张其著作权。
 
-2. 内置站点定义数据 `internal/site/defs/*.yaml`
+3. 内置站点定义数据 `internal/site/defs/*.yaml`
    来源：部分站点定义基于 PT-depiler（https://github.com/pt-plugins/PT-depiler）转换生成
    许可：MIT（完整许可证见 `internal/site/defs/LICENSE-PT-DEPILER`）
 
-3. Go 依赖
+4. Go 依赖
    详见 `go.mod` / `go.sum`，各自按其模块声明的许可证分发，主要包括：
    - github.com/jackc/pgx/v5（MIT）
    - github.com/pressly/goose/v3（MIT 之外的条款见模块内 LICENSE）
