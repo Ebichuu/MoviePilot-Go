@@ -23,7 +23,7 @@ var subscriptionPublicConfigKeys = map[string]struct{}{
 	"filter": {}, "include": {}, "exclude": {}, "quality": {}, "resolution": {}, "effect": {},
 	"total_episode": {}, "start_episode": {}, "sites": {}, "downloader": {}, "best_version": {},
 	"best_version_full": {}, "save_path": {}, "search_imdbid": {}, "custom_words": {},
-	"media_category": {}, "filter_groups": {}, "episode_group": {},
+	"media_category": {}, "filter_groups": {}, "episode_group": {}, "version_name": {},
 }
 
 var subscriptionResetConfigKeys = map[string]struct{}{
@@ -43,6 +43,7 @@ const applySubscriptionPublicMutationSQL = `
 		season=CASE WHEN $13 THEN $7 ELSE season END,
 		media_source=CASE WHEN $13 THEN $8 ELSE media_source END,
 		media_id=CASE WHEN $13 THEN $9 ELSE media_id END,
+		version_name=CASE WHEN $10::jsonb ? 'version_name' THEN COALESCE(btrim($10::jsonb->>'version_name'), '') ELSE version_name END,
 		config=config || $10::jsonb,
 		internal_state=CASE
 			WHEN $11 AND current_download_intent_id IS NULL THEN $12

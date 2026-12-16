@@ -10,9 +10,10 @@ import { useAuthStore, type CurrentUser } from '@/stores/auth'
 import { useToastStore } from '@/stores/toast'
 
 interface PasskeyItem {
-  id: string
+  id: number | string
   name: string
   created_at?: string
+  last_used_at?: string
 }
 
 const router = useRouter()
@@ -30,11 +31,19 @@ const confirmPassword = ref('')
 const otpEnabled = ref(false)
 const otpSetupOpen = ref(false)
 const otpSecret = ref('')
+const otpUri = ref('')
 const otpQrDataUrl = ref('')
 const otpCode = ref('')
+const otpDisableOpen = ref(false)
+const otpDisablePassword = ref('')
 
 // 通行密钥 (Passkey)
 const passkeys = ref<PasskeyItem[]>([])
+const passkeyRegOpen = ref(false)
+const passkeyName = ref('')
+const registeringPasskey = ref(false)
+const passkeyDeleteTarget = ref<PasskeyItem | null>(null)
+const passkeyDeletePassword = ref('')
 
 // 管理员用户管理
 const users = ref<CurrentUser[]>([])
@@ -104,11 +113,28 @@ async function submitPasswordChange() {
   }
 }
 
+function base64UrlToBytes(b64url: string): Uint8Array {
+  const pad = '='.repeat((4 - (b64url.length % 4)) % 4)
+  const b64 = (b64url + pad).replace(/-/g, '+').replace(/_/g, '/')
+  const raw = atob(b64)
+  const arr = new Uint8Array(raw.length)
+  for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i)
+  return arr
+}
+
+function bytesToBase64Url(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf)
+  let s = ''
+  for (const b of bytes) s += String.fromCharCode(b)
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
 async function startOtpSetup() {
   try {
-    const res = await apiPost<{ secret?: string; uri?: string; otp_uri?: string }>('/mfa/otp/generate')
+    const res = await apiPost<{ secret?: string; uri?: string; otpauth_url?: string }>('/mfa/otp/generate')
     otpSecret.value = res?.secret || ''
-    const uri = res?.uri || res?.otp_uri || ''
+    const uri = res?.uri || res?.otpauth_url || ''
+    otpUri.value = uri
     otpQrDataUrl.value = uri ? await QRCode.toDataURL(uri, { width: 180, margin: 1 }) : ''
     otpCode.value = ''
     otpSetupOpen.value = true
@@ -118,8 +144,17 @@ async function startOtpSetup() {
 }
 
 async function verifyOtp() {
+  const code = otpCode.value.trim()
+  if (!/^\d{6}$/.test(code)) {
+    toast.show('请输入 6 位数字验证码')
+    return
+  }
   try {
-    await apiPost('/mfa/otp/verify', { secret: otpSecret.value, otp: otpCode.value.trim() })
+    await apiPost('/mfa/otp/verify', {
+      uri: otpUri.value,
+      otpPassword: code,
+      code,
+    })
     otpEnabled.value = true
     otpSetupOpen.value = false
     toast.show('两步验证已开启')
@@ -128,20 +163,117 @@ async function verifyOtp() {
   }
 }
 
-async function disableOtp() {
+function openDisableOtp() {
+  otpDisablePassword.value = ''
+  otpDisableOpen.value = true
+}
+
+async function confirmDisableOtp() {
+  if (!otpDisablePassword.value) {
+    toast.show('请输入当前登录密码以确认停用')
+    return
+  }
   try {
-    await apiPost('/mfa/otp/disable', {})
+    await apiPost('/mfa/otp/disable', { password: otpDisablePassword.value })
     otpEnabled.value = false
+    otpDisableOpen.value = false
     toast.show('已关闭两步验证')
   } catch (err) {
     toast.show(err instanceof Error ? err.message : '关闭失败')
   }
 }
 
-async function deletePasskey(pk: PasskeyItem) {
+async function registerPasskey() {
+  if (!('credentials' in navigator) || !window.PublicKeyCredential) {
+    toast.show('当前浏览器或非安全上下文不支持通行密钥（Passkey）')
+    return
+  }
+  registeringPasskey.value = true
   try {
-    await apiPost('/mfa/passkey/delete', { id: pk.id })
+    const start = await apiPost<{ options?: string | Record<string, unknown>; transaction_token?: string }>(
+      '/mfa/passkey/register/start',
+      {},
+    )
+    const rawOpts = typeof start?.options === 'string' ? JSON.parse(start.options) : start?.options
+    const pk = (rawOpts?.publicKey || rawOpts) as {
+      challenge?: string
+      rp?: PublicKeyCredentialRpEntity
+      user?: { id: string; name: string; displayName: string }
+      pubKeyCredParams?: PublicKeyCredentialParameters[]
+      timeout?: number
+      excludeCredentials?: Array<{ id: string; type?: PublicKeyCredentialType; transports?: AuthenticatorTransport[] }>
+      authenticatorSelection?: AuthenticatorSelectionCriteria
+      attestation?: AttestationConveyancePreference
+    }
+    if (!pk?.challenge || !pk?.user?.id || !start?.transaction_token) {
+      throw new Error('初始化通行密钥注册选项失败')
+    }
+    const cred = (await navigator.credentials.create({
+      publicKey: {
+        challenge: base64UrlToBytes(pk.challenge) as BufferSource,
+        rp: pk.rp || { name: 'MoviePilot' },
+        user: {
+          id: base64UrlToBytes(pk.user.id) as BufferSource,
+          name: pk.user.name,
+          displayName: pk.user.displayName,
+        },
+        pubKeyCredParams: pk.pubKeyCredParams || [{ type: 'public-key', alg: -7 }],
+        timeout: pk.timeout,
+        excludeCredentials: (pk.excludeCredentials || []).map((c) => ({
+          id: base64UrlToBytes(c.id) as BufferSource,
+          type: c.type || 'public-key',
+          transports: c.transports,
+        })),
+        authenticatorSelection: pk.authenticatorSelection,
+        attestation: pk.attestation,
+      },
+    })) as PublicKeyCredential | null
+    if (!cred) throw new Error('已取消绑定')
+    const resp = cred.response as AuthenticatorAttestationResponse
+    const transports = typeof resp.getTransports === 'function' ? resp.getTransports() : undefined
+    await apiPost('/mfa/passkey/register/finish', {
+      transaction_token: start.transaction_token,
+      name: passkeyName.value.trim() || '我的通行密钥',
+      credential: {
+        id: cred.id,
+        rawId: bytesToBase64Url(cred.rawId),
+        type: cred.type,
+        response: {
+          attestationObject: bytesToBase64Url(resp.attestationObject),
+          clientDataJSON: bytesToBase64Url(resp.clientDataJSON),
+          transports,
+        },
+      },
+    })
+    toast.show('通行密钥绑定成功')
+    passkeyRegOpen.value = false
+    passkeyName.value = ''
+    await loadAccount()
+  } catch (err) {
+    toast.show(err instanceof Error ? err.message : '绑定通行密钥失败')
+  } finally {
+    registeringPasskey.value = false
+  }
+}
+
+function openDeletePasskey(pk: PasskeyItem) {
+  passkeyDeleteTarget.value = pk
+  passkeyDeletePassword.value = ''
+}
+
+async function confirmDeletePasskey() {
+  if (!passkeyDeleteTarget.value) return
+  if (!passkeyDeletePassword.value) {
+    toast.show('请输入当前登录密码以确认解绑')
+    return
+  }
+  try {
+    await apiPost('/mfa/passkey/delete', {
+      passkey_id: passkeyDeleteTarget.value.id,
+      password: passkeyDeletePassword.value,
+    })
     toast.show('已移除通行密钥')
+    passkeyDeleteTarget.value = null
     await loadAccount()
   } catch (err) {
     toast.show(err instanceof Error ? err.message : '移除失败')
@@ -250,7 +382,7 @@ onMounted(loadAccount)
         </div>
         <div>
           <button v-if="!otpEnabled" type="button" class="primary" @click="startOtpSetup">开启两步验证</button>
-          <button v-else type="button" class="btn danger" @click="disableOtp">停用两步验证</button>
+          <button v-else type="button" class="btn danger" @click="openDisableOtp">停用两步验证</button>
         </div>
 
         <hr style="border: 0; border-top: 1px solid var(--line)" />
@@ -260,6 +392,10 @@ onMounted(loadAccount)
             <h3>通行密钥（Passkey）</h3>
             <small>使用系统生物识别或安全密钥免密登录</small>
           </div>
+          <button type="button" class="btn" @click="passkeyName = ''; passkeyRegOpen = true">
+            <AppIcon name="plus" :size="15" />
+            添加密钥
+          </button>
         </div>
         <div v-if="passkeys.length === 0" class="sub">尚未绑定通行密钥。</div>
         <div v-for="pk in passkeys" :key="pk.id" class="line">
@@ -267,7 +403,7 @@ onMounted(loadAccount)
             <b>{{ pk.name || 'Passkey' }}</b>
             <small v-if="pk.created_at">{{ pk.created_at }}</small>
           </span>
-          <button type="button" class="btn danger" @click="deletePasskey(pk)">解绑</button>
+          <button type="button" class="btn danger" @click="openDeletePasskey(pk)">解绑</button>
         </div>
       </section>
 
@@ -311,6 +447,53 @@ onMounted(loadAccount)
           <button type="button" class="primary" @click="verifyOtp">确认开启</button>
         </div>
       </div>
+    </AppDialog>
+
+    <!-- 停用 TOTP 密码确认弹窗 -->
+    <AppDialog :open="otpDisableOpen" title="停用两步验证" @close="otpDisableOpen = false">
+      <form class="col" @submit.prevent="confirmDisableOtp">
+        <div class="field">
+          <label for="otp-dis-pw">请输入当前登录密码确认停用</label>
+          <input id="otp-dis-pw" v-model="otpDisablePassword" type="password" autocomplete="current-password" required />
+        </div>
+        <div class="between" style="margin-top: 8px">
+          <button type="button" class="btn" @click="otpDisableOpen = false">取消</button>
+          <button type="submit" class="btn danger">确认停用</button>
+        </div>
+      </form>
+    </AppDialog>
+
+    <!-- 绑定通行密钥弹窗 -->
+    <AppDialog :open="passkeyRegOpen" title="绑定通行密钥（Passkey）" @close="passkeyRegOpen = false">
+      <form class="col" @submit.prevent="registerPasskey">
+        <div class="field">
+          <label for="pk-name">密钥名称</label>
+          <input id="pk-name" v-model="passkeyName" placeholder="例如：本机 Windows Hello / MacBook Touch ID" />
+        </div>
+        <div class="between" style="margin-top: 8px">
+          <button type="button" class="btn" @click="passkeyRegOpen = false">取消</button>
+          <button type="submit" class="primary" :disabled="registeringPasskey">
+            {{ registeringPasskey ? '等待设备验证…' : '开始绑定' }}
+          </button>
+        </div>
+      </form>
+    </AppDialog>
+
+    <!-- 解绑通行密钥密码确认弹窗 -->
+    <AppDialog :open="Boolean(passkeyDeleteTarget)" title="解绑通行密钥" @close="passkeyDeleteTarget = null">
+      <form class="col" @submit.prevent="confirmDeletePasskey">
+        <p style="color: var(--sub)">
+          确定解绑通行密钥 <b style="color: var(--text)">{{ passkeyDeleteTarget?.name }}</b> 吗？
+        </p>
+        <div class="field">
+          <label for="pk-del-pw">请输入当前登录密码确认</label>
+          <input id="pk-del-pw" v-model="passkeyDeletePassword" type="password" autocomplete="current-password" required />
+        </div>
+        <div class="between" style="margin-top: 8px">
+          <button type="button" class="btn" @click="passkeyDeleteTarget = null">取消</button>
+          <button type="submit" class="btn danger">确认解绑</button>
+        </div>
+      </form>
     </AppDialog>
 
     <!-- 新建用户弹窗 -->

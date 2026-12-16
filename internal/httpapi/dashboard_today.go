@@ -122,33 +122,36 @@ func (d Dependencies) dashboardToday(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 3. 下载任务统计
+	// 3. 下载任务统计（与 /api/v1/download 严格对齐，按当前用户归属过滤）
 	downloadingCount := 0
 	downloadErrorCount := 0
 	var downloadSpeed, uploadSpeed int64
 	downloadingItems := make([]map[string]any, 0)
 	if d.DownloadTasks != nil {
 		if tasks, err := d.DownloadTasks.ListDownloading(ctx, ""); err == nil {
-			for _, named := range tasks {
-				t := named.Task
-				downloadSpeed += t.DownSpeedBytes
-				uploadSpeed += t.UpSpeedBytes
-				bucket := downloadBucketForState(t.State, t.ProgressPercent)
-				if bucket == "error" {
-					downloadErrorCount++
-				} else if bucket == "downloading" {
-					downloadingCount++
-					downloadingItems = append(downloadingItems, map[string]any{
-						"hash":       t.Hash,
-						"title":      t.Title,
-						"downloader": named.Downloader,
-						"progress":   t.ProgressPercent,
-						"down_speed": t.DownSpeedBytes,
-						"up_speed":   t.UpSpeedBytes,
-						"left_time":  formatDownloadDuration(t.ETASeconds),
-						"size":       t.SizeBytes,
-						"state":      t.State,
-					})
+			if visible, filterErr := d.filterVisibleDownloadTasks(r, tasks); filterErr == nil {
+				for _, entry := range visible {
+					named := entry.task
+					t := named.Task
+					downloadSpeed += t.DownSpeedBytes
+					uploadSpeed += t.UpSpeedBytes
+					bucket := downloadBucketForState(t.State, t.ProgressPercent)
+					if bucket == "error" {
+						downloadErrorCount++
+					} else if bucket == "downloading" {
+						downloadingCount++
+						downloadingItems = append(downloadingItems, map[string]any{
+							"hash":       t.Hash,
+							"title":      t.Title,
+							"downloader": named.Downloader,
+							"progress":   t.ProgressPercent,
+							"down_speed": t.DownSpeedBytes,
+							"up_speed":   t.UpSpeedBytes,
+							"left_time":  formatDownloadDuration(t.ETASeconds),
+							"size":       t.SizeBytes,
+							"state":      t.State,
+						})
+					}
 				}
 			}
 		}

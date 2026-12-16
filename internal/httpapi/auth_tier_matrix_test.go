@@ -464,7 +464,7 @@ var expectedRouteAuthTiers = map[string]routeAuthTier{
 	"POST /api/v1/storage/save/{name}":                              tierSuperuser,
 	"POST /api/v1/subscribe":                                        tierActiveUser,
 	"POST /api/v1/notification/test":                                tierSuperuser,
-	"POST /api/v1/storage/list_enriched":                            tierActiveUser,
+	"POST /api/v1/storage/list_enriched":                            tierManageUser,
 	"POST /api/v1/storage/test/{name}":                              tierSuperuser,
 	"POST /api/v1/system/ruletest/batch":                            tierActiveUser,
 	"POST /api/v1/subscribe/":                                       tierActiveUser,

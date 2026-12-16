@@ -360,7 +360,7 @@ func (d Dependencies) registerProtected(router chi.Router) {
 	router.With(d.requireAdmin).Post("/notification/test", d.testTelegramNotification)
 	router.With(d.requireActiveUser).Post("/system/ruletest/batch", d.ruleTestBatch)
 	router.With(d.requireActiveUser).Post("/media/recognize/preview", d.mediaRecognizePreview)
-	router.With(d.requireActiveUser).Post("/storage/list_enriched", d.storageListEnriched)
+	router.With(d.requireManage).Post("/storage/list_enriched", d.storageListEnriched)
 	router.With(d.requireAdmin).Get("/dashboard/metrics/history", d.dashboardMetricsHistory)
 	router.With(d.requireAdmin).Post("/plugin/{plugin_id}/state", d.setPluginState)
 	router.With(d.requireAdmin).Get("/plugin/{plugin_id}/logs", d.listPluginLogs)

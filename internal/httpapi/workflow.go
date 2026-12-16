@@ -400,8 +400,11 @@ func (d Dependencies) runWorkflow(w http.ResponseWriter, r *http.Request) {
 	}
 	startedAt := time.Now()
 	success, errmsg := d.Workflows.RunWorkflow(r.Context(), id, fromBegin)
-	durationMS := time.Since(startedAt).Milliseconds()
-	d.recordWorkflowRun(r.Context(), int64(id), "manual", success, errmsg, startedAt, durationMS)
+	// 若底层运行时未持久化 workflow_runs（如单测桩），补写一条内存/回退记录；真实运行时已在 workflowRuntime 按步骤落库。
+	if d.DB == nil || d.DB.Pool == nil {
+		durationMS := time.Since(startedAt).Milliseconds()
+		d.recordWorkflowRun(r.Context(), int64(id), "manual", success, errmsg, startedAt, durationMS)
+	}
 	writeJSON(w, http.StatusOK, Response{Success: success, Message: errmsg})
 }
 

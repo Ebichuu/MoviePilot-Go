@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AppShell from '@/layouts/AppShell.vue'
 import AppDialog from '@/components/AppDialog.vue'
@@ -57,6 +57,8 @@ const missingOnly = ref(false)
 const sortBy = ref('recent')
 const keyword = ref('')
 const page = ref(1)
+const pageSize = 30
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
 
 const selectedWork = ref<LibraryWork | null>(null)
 const detailFiles = ref<LibraryFile[]>([])
@@ -76,7 +78,7 @@ async function loadLibrary() {
       missing_only: missingOnly.value ? true : undefined,
       sort: sortBy.value,
       page: page.value,
-      count: 30,
+      count: pageSize,
     })
     items.value = res?.items || []
     total.value = res?.total || 0
@@ -186,6 +188,12 @@ onMounted(loadLibrary)
           </small>
         </div>
       </article>
+    </div>
+
+    <div v-if="total > pageSize" class="between" style="margin-top: 18px">
+      <button type="button" class="btn" :disabled="page <= 1" @click="page--; loadLibrary()">上一页</button>
+      <span class="sub">第 {{ page }} / {{ totalPages }} 页 · 共 {{ total }} 部</span>
+      <button type="button" class="btn" :disabled="page >= totalPages" @click="page++; loadLibrary()">下一页</button>
     </div>
 
     <AppDialog

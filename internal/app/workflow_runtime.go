@@ -617,10 +617,10 @@ func (r *workflowRuntime) tickTimerWorkflows(ctx context.Context, now time.Time)
 		if r.bus != nil {
 			r.bus.Publish(events.Event{
 				Type:    events.TypeWorkflowExecute,
-				Payload: map[string]any{"workflow_id": wfID, "from_begin": true},
+				Payload: map[string]any{"workflow_id": wfID, "from_begin": true, "trigger": "timer"},
 			})
 		} else {
-			go r.RunWorkflow(context.Background(), wfID, true)
+			go r.RunWorkflowWithTrigger(context.Background(), wfID, true, "timer")
 		}
 	}
 }
@@ -674,7 +674,11 @@ func (r *workflowRuntime) onEvent(ctx context.Context, ev events.Event) {
 				if rawFB, ok := ev.Payload["from_begin"].(bool); ok {
 					fromBegin = rawFB
 				}
-				go r.RunWorkflow(context.Background(), id, fromBegin)
+				trigger := "event"
+				if rawTrig, ok := ev.Payload["trigger"].(string); ok && strings.TrimSpace(rawTrig) != "" {
+					trigger = strings.TrimSpace(rawTrig)
+				}
+				go r.RunWorkflowWithTrigger(context.Background(), id, fromBegin, trigger)
 			}
 		}
 		return
@@ -702,10 +706,10 @@ func (r *workflowRuntime) onEvent(ctx context.Context, ev events.Event) {
 		if r.bus != nil {
 			r.bus.Publish(events.Event{
 				Type:    events.TypeWorkflowExecute,
-				Payload: map[string]any{"workflow_id": id, "from_begin": true},
+				Payload: map[string]any{"workflow_id": id, "from_begin": true, "trigger": "event"},
 			})
 		} else {
-			go r.RunWorkflow(context.Background(), id, true)
+			go r.RunWorkflowWithTrigger(context.Background(), id, true, "event")
 		}
 	}
 }
@@ -808,6 +812,14 @@ func (r *workflowRuntime) ResetWorkflow(ctx context.Context, id int) (bool, stri
 }
 
 func (r *workflowRuntime) RunWorkflow(ctx context.Context, id int, fromBegin bool) (bool, string) {
+	return r.RunWorkflowWithTrigger(ctx, id, fromBegin, "manual")
+}
+
+func (r *workflowRuntime) RunWorkflowWithTrigger(ctx context.Context, id int, fromBegin bool, trigger string) (bool, string) {
+	startedAt := time.Now()
+	if strings.TrimSpace(trigger) == "" {
+		trigger = "manual"
+	}
 	r.setStopped(id, false)
 	if fromBegin {
 		_ = r.store.ResetWorkflow(ctx, id, false)
@@ -848,14 +860,42 @@ func (r *workflowRuntime) RunWorkflow(ctx context.Context, id int, fromBegin boo
 	})
 
 	result := exec.Execute(ctx)
+	durationMS := time.Since(startedAt).Milliseconds()
 	nowStr := time.Now().Format(workflowRuntimeTimeLayout)
+	persistRun := func(status, label, errMsg string) {
+		type runRecorder interface {
+			RecordWorkflowRun(ctx context.Context, run database.WorkflowRunRecord) error
+		}
+		if rec, ok := r.store.(runRecorder); ok {
+			_ = rec.RecordWorkflowRun(context.Background(), database.WorkflowRunRecord{
+				WorkflowID:  int64(id),
+				Trigger:     trigger,
+				Status:      status,
+				StatusLabel: label,
+				StartedAt:   startedAt,
+				DurationMS:  durationMS,
+				Error:       errMsg,
+				Steps:       result.Steps,
+			})
+		}
+	}
 	if result.Stopped {
+		persistRun("failed", "已停止", result.Message)
 		return false, result.Message
 	}
 	if !result.Success || result.HasFailure {
+		status := "failed"
+		label := "执行失败"
+		lowerMsg := strings.ToLower(result.Message)
+		if strings.Contains(lowerMsg, "telegram") || strings.Contains(result.Message, "通知") || strings.Contains(result.Message, "发送消息") {
+			status = "warn"
+			label = "已完成 · 通知未送达"
+		}
+		persistRun(status, label, result.Message)
 		_ = r.store.FailWorkflow(context.Background(), id, result.Message, nowStr)
 		return false, result.Message
 	}
+	persistRun("success", "已完成", "")
 	_ = r.store.SucceedWorkflow(context.Background(), id, "", nowStr)
 	return true, ""
 }

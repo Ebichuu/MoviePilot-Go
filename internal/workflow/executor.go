@@ -34,6 +34,16 @@ const executorIdleLimit = 2000
 // so the callback may serialize them safely.
 type StepCallback func(action Action, actx *ActionContext, state *ExecutionState, completed bool)
 
+// StepTrace 记录工作流单个步骤的执行轨迹（名称、类型、耗时、状态与错误）。
+type StepTrace struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Type       string `json:"type,omitempty"`
+	Status     string `json:"status"`
+	DurationMS int64  `json:"duration_ms"`
+	Error      string `json:"error,omitempty"`
+}
+
 // ExecutionResult is the outcome of one Executor.Execute call.
 type ExecutionResult struct {
 	Success    bool
@@ -42,6 +52,7 @@ type ExecutionResult struct {
 	Message    string
 	Context    *ActionContext
 	State      *ExecutionState
+	Steps      []StepTrace
 }
 
 // execNode is the in-memory scheduling record of one DAG node.
@@ -54,10 +65,11 @@ type execNode struct {
 
 // execResult is what one node worker sends back to the dispatch loop.
 type execResult struct {
-	id     string
-	action Action
-	actx   *ActionContext
-	result ActionResult
+	id         string
+	action     Action
+	actx       *ActionContext
+	result     ActionResult
+	durationMS int64
 }
 
 // WorkflowExecutor runs one Workflow DAG (V2 WorkflowExecutor, §3.2 - §3.5).
@@ -89,6 +101,7 @@ type WorkflowExecutor struct {
 	finished      int
 	running       int
 	completed     []string
+	stepTraces    []StepTrace
 	success       bool
 	stopped       bool
 	hasFailure    bool
@@ -409,6 +422,7 @@ func (e *WorkflowExecutor) Execute(ctx context.Context) *ExecutionResult {
 		Message:    e.errmsg,
 		Context:    e.ctx,
 		State:      e.state,
+		Steps:      append([]StepTrace(nil), e.stepTraces...),
 	}
 }
 
@@ -505,8 +519,15 @@ func (e *WorkflowExecutor) startNode(ctx context.Context, id string, results cha
 	}
 	workflowID := e.workflowID()
 	go func() {
+		started := time.Now()
 		result := e.registry.ExecuteAction(ctx, workflowID, action, snapshot)
-		results <- execResult{id: id, action: action, actx: snapshot, result: result}
+		results <- execResult{
+			id:         id,
+			action:     action,
+			actx:       snapshot,
+			result:     result,
+			durationMS: time.Since(started).Milliseconds(),
+		}
 	}()
 }
 
@@ -540,6 +561,19 @@ func (e *WorkflowExecutor) onNodeComplete(done execResult) {
 		if message == "" {
 			message = fmt.Sprintf("动作执行失败：%s", done.action.Type)
 		}
+		stepStatus := "failed"
+		lowerMsg := strings.ToLower(message)
+		if strings.Contains(strings.ToLower(done.action.Type), "message") || strings.Contains(lowerMsg, "telegram") || strings.Contains(message, "通知") {
+			stepStatus = "warn"
+		}
+		e.stepTraces = append(e.stepTraces, StepTrace{
+			ID:         done.id,
+			Name:       name,
+			Type:       done.action.Type,
+			Status:     stepStatus,
+			DurationMS: done.durationMS,
+			Error:      message,
+		})
 		e.state.Errors[done.id] = message
 		e.setNodeMetadata(done.id, NodeFailed, node.attempt, message)
 		node.state = NodeFailed
@@ -589,6 +623,14 @@ func (e *WorkflowExecutor) onNodeComplete(done execResult) {
 	e.mergeMu.Unlock()
 
 	e.ctx.AppendHistory(ActionExecution{Action: name, Result: true, Message: message})
+	e.stepTraces = append(e.stepTraces, StepTrace{
+		ID:         done.id,
+		Name:       name,
+		Type:       done.action.Type,
+		Status:     "success",
+		DurationMS: done.durationMS,
+		Error:      message,
+	})
 	node.state = NodeSuccess
 	e.setNodeMetadata(done.id, NodeSuccess, node.attempt, message)
 	e.completed = append(e.completed, done.id)

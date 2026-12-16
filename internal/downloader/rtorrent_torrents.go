@@ -76,6 +76,31 @@ func (r *RTorrent) AddTorrentBytes(
 	return err
 }
 
+// AddMagnet 通过 `load.start` / `load.normal` 将磁力链接提交给 rTorrent。
+func (r *RTorrent) AddMagnet(
+	ctx context.Context,
+	magnet, savePath, label string,
+	paused bool,
+) error {
+	magnet = strings.TrimSpace(magnet)
+	if magnet == "" {
+		return errors.New("磁力链接不能为空")
+	}
+	method := "load.start"
+	if paused {
+		method = "load.normal"
+	}
+	params := []string{"", magnet}
+	if savePath = strings.TrimSpace(savePath); savePath != "" {
+		params = append(params, `d.directory.set="`+savePath+`"`)
+	}
+	if label = strings.TrimSpace(label); label != "" {
+		params = append(params, `d.custom1.set="`+label+`"`)
+	}
+	_, err := r.call(ctx, method, params)
+	return err
+}
+
 // ObserveTasks 读取一批 Hash 的受限状态快照。
 func (r *RTorrent) ObserveTasks(
 	ctx context.Context,

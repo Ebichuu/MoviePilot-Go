@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -259,6 +260,43 @@ func (s *Store) FailWorkflow(ctx context.Context, id int, result, lastTime strin
 		SET state = $2, result = $3, last_time = $4
 		WHERE id = $1 AND state <> $5`,
 		id, workflow.StateFailed, result, lastTime, workflow.StatePaused,
+	)
+	return err
+}
+
+// WorkflowRunRecord 是单次工作流执行的持久化运行历史记录（含逐步执行明细）。
+type WorkflowRunRecord struct {
+	WorkflowID  int64
+	Trigger     string
+	Status      string
+	StatusLabel string
+	StartedAt   time.Time
+	DurationMS  int64
+	Error       string
+	Steps       []workflow.StepTrace
+}
+
+// RecordWorkflowRun 将单次工作流执行及其步骤轨迹写入 workflow_runs 表。
+func (s *Store) RecordWorkflowRun(ctx context.Context, run WorkflowRunRecord) error {
+	if s == nil || s.db == nil || s.db.Pool == nil || run.WorkflowID <= 0 {
+		return nil
+	}
+	steps := run.Steps
+	if steps == nil {
+		steps = []workflow.StepTrace{}
+	}
+	stepsJSON, err := json.Marshal(steps)
+	if err != nil {
+		stepsJSON = []byte("[]")
+	}
+	trigger := strings.TrimSpace(run.Trigger)
+	if trigger == "" {
+		trigger = "manual"
+	}
+	_, err = s.db.Pool.Exec(ctx, `
+		INSERT INTO workflow_runs (workflow_id, trigger_source, status, status_label, started_at, duration_ms, error_message, steps)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)`,
+		run.WorkflowID, trigger, run.Status, run.StatusLabel, run.StartedAt, run.DurationMS, strings.TrimSpace(run.Error), stepsJSON,
 	)
 	return err
 }

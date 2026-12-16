@@ -76,12 +76,22 @@ async function loadResources() {
   }
 }
 
+function extractResourceId(enclosure: string, fallback: string): string {
+  const s = (enclosure || '').trim()
+  const marker = `/api/v1/resource/download/${siteId}/`
+  if (s.includes(marker)) {
+    return decodeURIComponent(s.slice(s.indexOf(marker) + marker.length))
+  }
+  return s || fallback
+}
+
 async function openDetails(r: SiteResource) {
   detailTarget.value = r
   detailFiles.value = []
   try {
+    const loc = extractResourceId(r.enclosure, r.title)
     const res = await apiGet<{ files?: Array<{ path: string; size_bytes: number }> }>(
-      `/resource/files/${siteId}/${encodeURIComponent(r.enclosure || r.title)}`,
+      `/resource/files/${siteId}/${encodeURIComponent(loc)}`,
     )
     detailFiles.value = res?.files || []
   } catch {

@@ -19,7 +19,9 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/media"
+	sitesvc "github.com/moviepilot-go/moviepilot-go/internal/site"
 	"github.com/moviepilot-go/moviepilot-go/internal/storage"
+	"github.com/moviepilot-go/moviepilot-go/internal/subscription"
 )
 
 // testDownloaderClient 对应 `POST /api/v1/download/clients/test`：保存前实时测试下载器连通性。
@@ -261,10 +263,16 @@ func probeHTTPOrTCP(ctx context.Context, rawHost string) (time.Duration, error) 
 	return time.Since(started), nil
 }
 
-// ruleTestBatch 对应 `POST /api/v1/system/ruletest/batch`：批量试算候选资源，输出淘汰原因与优先级得分。
+// ruleTestBatch 对应 `POST /api/v1/system/ruletest/batch`：
+// 调用真实 V2 过滤与优先级引擎（subscription.EvaluateBestVersionUpgrade + UserFilterRuleGroups + CustomFilterRules），
+// 同时支持规则页未保存草稿（rule_string）与附加条件（包含词、排除词、清晰度、做种数、体积）的批量实时试算。
 func (d Dependencies) ruleTestBatch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		RuleString  string   `json:"rule_string"`
+		GroupName   string   `json:"group_name"`
+		GroupNames  []string `json:"group_names"`
+		MediaType   string   `json:"media_type"`
+		Category    string   `json:"category"`
 		Include     string   `json:"include"`
 		Exclude     string   `json:"exclude"`
 		MinSeeders  int      `json:"min_seeders"`
@@ -273,6 +281,7 @@ func (d Dependencies) ruleTestBatch(w http.ResponseWriter, r *http.Request) {
 		Resolutions []string `json:"resolutions"`
 		Candidates  []struct {
 			Title     string `json:"title"`
+			Subtitle  string `json:"subtitle"`
 			Site      string `json:"site"`
 			SizeBytes int64  `json:"size_bytes"`
 			Episodes  int    `json:"episodes"`
@@ -285,6 +294,47 @@ func (d Dependencies) ruleTestBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ctx := r.Context()
+	parseOpts := d.mediaParseOptions(ctx, nil)
+
+	// 1. 加载真实持久化的规则组与自定义过滤规则
+	var groups []subscription.V2FilterRuleGroup
+	var customRules []subscription.V2CustomFilterRule
+	var defaultSearchGroups []string
+	if store := d.userConfigStore(); store != nil {
+		_, _ = store.GetSetting(ctx, ruleTestGroupsSetting, &groups)
+		_, _ = store.GetSetting(ctx, ruleTestCustomRulesSetting, &customRules)
+		var rawSearchGroups any
+		if found, err := store.GetSetting(ctx, "SearchFilterRuleGroups", &rawSearchGroups); err == nil && found {
+			defaultSearchGroups = ParseSettingLines(rawSearchGroups)
+		}
+	}
+
+	// 2. 确定参与求值的规则组集合：优先使用传入的 rule_string（实时编辑试算），其次 group_name/group_names，再次全局搜索规则组
+	requestedGroups := make([]string, 0)
+	if trimmedRule := strings.TrimSpace(req.RuleString); trimmedRule != "" {
+		const previewGroupName = "__mpgo_batch_preview__"
+		groups = append([]subscription.V2FilterRuleGroup{{
+			Name:       previewGroupName,
+			RuleString: trimmedRule,
+			MediaType:  strings.TrimSpace(req.MediaType),
+			Category:   strings.TrimSpace(req.Category),
+		}}, groups...)
+		requestedGroups = append(requestedGroups, previewGroupName)
+	} else {
+		if gn := strings.TrimSpace(req.GroupName); gn != "" {
+			requestedGroups = append(requestedGroups, gn)
+		}
+		for _, gn := range req.GroupNames {
+			if t := strings.TrimSpace(gn); t != "" {
+				requestedGroups = append(requestedGroups, t)
+			}
+		}
+		if len(requestedGroups) == 0 && len(defaultSearchGroups) > 0 {
+			requestedGroups = append(requestedGroups, defaultSearchGroups...)
+		}
+	}
+
 	var incRe, excRe *regexp.Regexp
 	if strings.TrimSpace(req.Include) != "" {
 		incRe, _ = regexp.Compile("(?i)" + strings.TrimSpace(req.Include))
@@ -292,7 +342,6 @@ func (d Dependencies) ruleTestBatch(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Exclude) != "" {
 		excRe, _ = regexp.Compile("(?i)" + strings.TrimSpace(req.Exclude))
 	}
-
 	resSet := map[string]bool{}
 	for _, rs := range req.Resolutions {
 		if trimmed := strings.ToLower(strings.TrimSpace(rs)); trimmed != "" {
@@ -300,13 +349,66 @@ func (d Dependencies) ruleTestBatch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	now := time.Now()
 	results := make([]map[string]any, 0, len(req.Candidates))
-	for _, cand := range req.Candidates {
-		parsed := media.Parse(cand.Title, media.Options{})
+	for idx, cand := range req.Candidates {
+		parsed := media.ParseWithSubtitle(cand.Title, cand.Subtitle, parseOpts)
 		matched := true
 		reasons := make([]string, 0)
-		score := 50
+		score := 0
+		var priorityRank any
+		matchedLevel := ""
 
+		var dlFactor, ulFactor *float64
+		promoLower := strings.ToLower(strings.TrimSpace(cand.Promo))
+		if strings.Contains(promoLower, "free") || strings.Contains(cand.Promo, "免费") {
+			zero := 0.0
+			dlFactor = &zero
+		}
+		if strings.Contains(promoLower, "2x") {
+			two := 2.0
+			ulFactor = &two
+		}
+
+		// A. 真实过滤规则引擎求值
+		if len(requestedGroups) > 0 {
+			mediaFacts := subscription.V2FilterMedia{
+				MediaType: strings.TrimSpace(req.MediaType),
+				Category:  strings.TrimSpace(req.Category),
+			}
+			if mediaFacts.MediaType == "" && (parsed.Type == media.TypeMovie || parsed.Type == media.TypeTV) {
+				mediaFacts.MediaType = string(parsed.Type)
+			}
+			c := subscription.Candidate{
+				Key: fmt.Sprintf("batch-%d", idx),
+				Resource: sitesvc.Resource{
+					Title:                cand.Title,
+					Description:          cand.Subtitle,
+					Site:                 cand.Site,
+					SizeBytes:            cand.SizeBytes,
+					Seeders:              cand.Seeders,
+					DownloadVolumeFactor: dlFactor,
+					UploadVolumeFactor:   ulFactor,
+				},
+				Parsed: parsed,
+			}
+			eval, evalErr := subscription.EvaluateBestVersionUpgrade(
+				c, nil, groups, requestedGroups, customRules, mediaFacts, now,
+			)
+			if evalErr != nil {
+				matched = false
+				reasons = append(reasons, "规则表达式无效："+evalErr.Error())
+			} else if !eval.Matched || eval.PriOrder <= 0 {
+				matched = false
+				reasons = append(reasons, "未命中过滤规则组表达式")
+			} else {
+				score = eval.PriOrder
+				priorityRank = eval.Rank
+				matchedLevel = eval.MatchedLevel
+			}
+		}
+
+		// B. 附加条件校验（包含词 / 排除词 / 做种数 / 体积 / 清晰度）
 		if excRe != nil && excRe.MatchString(cand.Title) {
 			matched = false
 			reasons = append(reasons, "命中排除词")
@@ -340,39 +442,29 @@ func (d Dependencies) ruleTestBatch(w http.ResponseWriter, r *http.Request) {
 				reasons = append(reasons, fmt.Sprintf("清晰度 %s 不在允许列表", defaultNonEmpty(parsed.Resolution, "未知")))
 			}
 		}
-
-		// 计算排序参考得分
-		switch strings.ToLower(parsed.Resolution) {
-		case "2160p", "4k":
-			score += 30
-		case "1080p":
-			score += 20
-		case "720p":
-			score += 10
-		}
-		if strings.Contains(strings.ToLower(cand.Promo), "free") || strings.Contains(cand.Promo, "免费") {
-			score += 12
-		}
-		if cand.Seeders >= 20 {
-			score += 8
-		}
 		if !matched {
 			score = 0
 		}
 
 		results = append(results, map[string]any{
-			"title":      cand.Title,
-			"site":       cand.Site,
-			"matched":    matched,
-			"reason":     strings.Join(reasons, "；"),
-			"score":      score,
-			"resolution": parsed.Resolution,
-			"source":     parsed.ResourceType,
-			"codec":      parsed.VideoEncode,
-			"team":       parsed.ResourceTeam,
+			"title":         cand.Title,
+			"site":          cand.Site,
+			"matched":       matched,
+			"reason":        strings.Join(reasons, "；"),
+			"score":         score,
+			"priority":      priorityRank,
+			"matched_level": matchedLevel,
+			"resolution":    parsed.Resolution,
+			"source":        parsed.ResourceType,
+			"codec":         parsed.VideoEncode,
+			"team":          parsed.ResourceTeam,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"engine":  "v2_filter_rule_engine",
+		"groups":  requestedGroups,
+		"results": results,
+	})
 }
 
 // mediaRecognizePreview 对应 `POST /api/v1/media/recognize/preview`：自定义识别词无副作用分步预览。
@@ -481,12 +573,25 @@ func (d Dependencies) storageListEnriched(w http.ResponseWriter, r *http.Request
 		req.Count = 50
 	}
 
+	provider := d.storageProvider()
+	if provider == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"storage": storageName,
+			"path":    req.Path,
+			"total":   0,
+			"page":    req.Page,
+			"count":   req.Count,
+			"items":   []any{},
+		})
+		return
+	}
+	if !d.ensureManageStoragePath(w, r, storageName, strings.TrimSpace(req.Path)) {
+		return
+	}
+
 	var items []storage.Item
-	if d.Storage != nil {
-		list, err := d.Storage.List(r.Context(), storageName, strings.TrimSpace(req.Path), req.Sort, "")
-		if err == nil {
-			items = list
-		}
+	if list, err := provider.List(r.Context(), storageName, strings.TrimSpace(req.Path), req.Sort, ""); err == nil {
+		items = list
 	}
 
 	// 建立同目录 .nfo 存在集合

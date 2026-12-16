@@ -8,8 +8,41 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/zeebo/bencode"
+
 	"github.com/moviepilot-go/moviepilot-go/internal/auth"
+	"github.com/moviepilot-go/moviepilot-go/internal/database"
+	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
+	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
 )
+
+type stubTodayTasks struct {
+	tasks []NamedDownloadTask
+}
+
+func (s stubTodayTasks) ListDownloading(context.Context, string) ([]NamedDownloadTask, error) {
+	return s.tasks, nil
+}
+
+type stubTodayOwners struct {
+	owners map[string]database.DownloadIntentOwner
+}
+
+func (s stubTodayOwners) ListDownloadIntentOwners(context.Context, []string) (map[string]database.DownloadIntentOwner, error) {
+	return s.owners, nil
+}
+
+type stubManualDLStore struct {
+	downloaders []downloadconfig.Downloader
+}
+
+func (s stubManualDLStore) LoadDownloaders(context.Context) ([]downloadconfig.Downloader, bool, error) {
+	return s.downloaders, len(s.downloaders) > 0, nil
+}
+
+func (s stubManualDLStore) GetSetting(context.Context, string, any) (bool, error) {
+	return false, nil
+}
 
 func TestPhase1To4EndpointsSmoke(t *testing.T) {
 	activeClaims := auth.Claims{Username: "alice", SuperUser: false}
@@ -149,6 +182,143 @@ func TestPhase1To4EndpointsSmoke(t *testing.T) {
 		deps.mediaServerExistsBatch(rec2, req2)
 		if rec2.Code != http.StatusOK {
 			t.Fatalf("exists_batch status = %d", rec2.Code)
+		}
+	})
+
+	t.Run("dashboard/today isolates download tasks per user", func(t *testing.T) {
+		aliceClaims := auth.Claims{Username: "alice", SuperUser: false}
+		aliceClaims.Subject = "10"
+		deps := Dependencies{
+			DownloadTasks: stubTodayTasks{
+				tasks: []NamedDownloadTask{
+					{Downloader: "qb", Task: downloader.Task{Hash: "AAA", Title: "Alice Movie", Label: "mp-alice", State: "downloading", ProgressPercent: 50, DownSpeedBytes: 100}},
+					{Downloader: "qb", Task: downloader.Task{Hash: "BBB", Title: "Bob Movie", Label: "mp-bob", State: "downloading", ProgressPercent: 60, DownSpeedBytes: 200}},
+					{Downloader: "qb", Task: downloader.Task{Hash: "CCC", Title: "Admin Untagged", Label: "", Tags: "MOVIEPILOT", State: "downloading", ProgressPercent: 70, DownSpeedBytes: 300}},
+				},
+			},
+			DownloadOwners: stubTodayOwners{
+				owners: map[string]database.DownloadIntentOwner{
+					"mp-alice": {UserID: 10, Username: "alice"},
+					"mp-bob":   {UserID: 20, Username: "bob"},
+				},
+			},
+		}
+		req := withUser(httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/today", nil), aliceClaims)
+		rec := httptest.NewRecorder()
+		deps.dashboardToday(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d", rec.Code)
+		}
+		var out struct {
+			Pipeline struct {
+				DownloadingCount int   `json:"downloading_count"`
+				DownloadSpeed    int64 `json:"download_speed"`
+			} `json:"pipeline"`
+			Downloading []struct {
+				Hash string `json:"hash"`
+			} `json:"downloading"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.Pipeline.DownloadingCount != 1 || out.Pipeline.DownloadSpeed != 100 || len(out.Downloading) != 1 || out.Downloading[0].Hash != "AAA" {
+			t.Fatalf("ordinary user leaked other users' downloads: %+v", out)
+		}
+	})
+
+	t.Run("ruletest/batch executes real V2 rule_string priority engine", func(t *testing.T) {
+		deps := Dependencies{}
+		payload := `{"rule_string":"4K > 1080P","candidates":[
+			{"title":"Frieren.S02E10.2160p.WEB-DL.H265","seeders":10},
+			{"title":"Frieren.S02E10.1080p.WEB-DL.H264","seeders":10},
+			{"title":"Frieren.S02E10.720p.HDTV","seeders":10}
+		]}`
+		req := withUser(httptest.NewRequest(http.MethodPost, "/api/v1/system/ruletest/batch", bytes.NewBufferString(payload)), activeClaims)
+		rec := httptest.NewRecorder()
+		deps.ruleTestBatch(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Engine  string `json:"engine"`
+			Results []struct {
+				Matched bool `json:"matched"`
+				Score   int  `json:"score"`
+			} `json:"results"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.Engine != "v2_filter_rule_engine" || len(out.Results) != 3 {
+			t.Fatalf("unexpected engine/results: %+v", out)
+		}
+		if !out.Results[0].Matched || !out.Results[1].Matched || out.Results[2].Matched {
+			t.Fatalf("expected 4K & 1080P matched and 720P rejected: %+v", out.Results)
+		}
+		if out.Results[0].Score <= out.Results[1].Score {
+			t.Fatalf("expected 4K priority score (%d) > 1080P (%d)", out.Results[0].Score, out.Results[1].Score)
+		}
+	})
+
+	t.Run("addManualDownload pushes to real downloader and reports real failure", func(t *testing.T) {
+		var receivedAdd bool
+		qbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v2/auth/login":
+				_, _ = w.Write([]byte("Ok."))
+			case "/api/v2/torrents/add":
+				receivedAdd = true
+				_, _ = w.Write([]byte("Ok."))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer qbServer.Close()
+
+		deps := Dependencies{
+			DownloadRequests: stubManualDLStore{
+				downloaders: []downloadconfig.Downloader{
+					{
+						ID:      "11111111-1111-1111-1111-111111111111",
+						Name:    "TestQB",
+						Type:    "qbittorrent",
+						Enabled: true,
+						Default: true,
+						Config: map[string]any{
+							"host":     qbServer.URL,
+							"username": "admin",
+							"password": "pw",
+						},
+					},
+				},
+			},
+		}
+		body := `{"magnet":"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Sample","downloader":"TestQB","tags":["手动"]}`
+		req := withUser(httptest.NewRequest(http.MethodPost, "/api/v1/download/manual", bytes.NewBufferString(body)), adminClaims)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		deps.addManualDownload(rec, req)
+		if rec.Code != http.StatusOK || !receivedAdd {
+			t.Fatalf("expected real qBittorrent /api/v2/torrents/add call, code=%d receivedAdd=%v body=%s", rec.Code, receivedAdd, rec.Body.String())
+		}
+	})
+
+	t.Run("parseTorrentFileList parses multi-file UTF-8 torrent metainfo", func(t *testing.T) {
+		raw, err := bencode.EncodeBytes(map[string]any{
+			"info": map[string]any{
+				"name.utf-8": "测试剧集",
+				"files": []map[string]any{
+					{"length": 1024, "path.utf-8": []string{"Season 1", "E01.mkv"}},
+					{"length": 2048, "path.utf-8": []string{"Season 1", "E02.mkv"}},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, name, err := parseTorrentFileList(raw)
+		if err != nil || name != "测试剧集" || len(files) != 2 || files[0].Path != "Season 1/E01.mkv" || files[1].SizeBytes != 2048 {
+			t.Fatalf("unexpected parsed files: name=%q files=%+v err=%v", name, files, err)
 		}
 	})
 }

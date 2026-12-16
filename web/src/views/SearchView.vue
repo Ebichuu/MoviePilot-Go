@@ -132,31 +132,71 @@ async function runSearch() {
   if (token) sp.set('token', token)
 
   try {
+    const seenKeys = new Set<string>()
+    const appendItems = (batch: SearchResultItem[], siteNameHint?: string) => {
+      let added = 0
+      for (const item of batch) {
+        if (!item?.torrent_info) continue
+        const key = `${item.torrent_info.site || item.torrent_info.site_name || ''}|${item.torrent_info.enclosure || item.torrent_info.title}`
+        if (seenKeys.has(key)) continue
+        seenKeys.add(key)
+        results.value.push(item)
+        added++
+      }
+      if (siteNameHint && added > 0) {
+        const idx = siteStatuses.value.findIndex((s) => s.site === siteNameHint)
+        if (idx >= 0) {
+          siteStatuses.value[idx].count = (siteStatuses.value[idx].count || 0) + added
+        }
+      }
+    }
+
     const es = new EventSource(`/api/v1/search/title/stream?${sp.toString()}`)
     currentES = es
     es.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data)
+        let siteNameHint = ''
         if (msg?.type === 'site_status' || msg?.site) {
-          const siteName = msg.site || msg.site_name || `站点 ${msg.site_id || ''}`
-          const idx = siteStatuses.value.findIndex((s) => s.site === siteName)
+          siteNameHint = msg.site || msg.site_name || `站点 ${msg.site_id || ''}`
+          const idx = siteStatuses.value.findIndex((s) => s.site === siteNameHint)
+          const prevCount = idx >= 0 ? siteStatuses.value[idx].count || 0 : 0
           const entry: SiteProgress = {
             site_id: msg.site_id,
-            site: siteName,
+            site: siteNameHint,
             status: msg.status || 'ok',
             status_label: msg.status_label,
             message: msg.message,
-            count: msg.count,
+            count: typeof msg.count === 'number' ? msg.count : prevCount,
           }
           if (idx >= 0) siteStatuses.value[idx] = entry
           else siteStatuses.value.push(entry)
         }
-        if (Array.isArray(msg?.results)) {
-          results.value = msg.results
+        if (Array.isArray(msg?.items) && msg.items.length > 0) {
+          appendItems(msg.items, siteNameHint)
+        } else if (Array.isArray(msg?.results)) {
+          appendItems(msg.results, siteNameHint)
         } else if (Array.isArray(msg?.data)) {
-          results.value = msg.data
+          appendItems(msg.data, siteNameHint)
         } else if (msg?.torrent_info) {
-          results.value.push(msg)
+          appendItems([msg], siteNameHint)
+        }
+        if (Array.isArray(msg?.site_statuses)) {
+          for (const st of msg.site_statuses as SiteProgress[]) {
+            if (!st?.site) continue
+            const idx = siteStatuses.value.findIndex((s) => s.site === st.site)
+            if (idx >= 0) {
+              siteStatuses.value[idx] = { ...siteStatuses.value[idx], ...st }
+            } else {
+              siteStatuses.value.push(st)
+            }
+          }
+        }
+        if (msg?.type === 'error') {
+          if (msg.message) toast.show(String(msg.message))
+          searching.value = false
+          stopStream()
+          return
         }
         if (msg?.done || msg?.type === 'done' || msg?.type === 'complete') {
           searching.value = false

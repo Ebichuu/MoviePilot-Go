@@ -1,10 +1,12 @@
 package httpapi
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/moviepilot-go/moviepilot-go/internal/database"
@@ -95,58 +97,110 @@ func (d Dependencies) subscribeCalendar(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	// 2. 从活跃订阅拉取 TMDB 分集播出日期（限制并发与数量防止超时）
+	// 2. 从全部活跃订阅并发拉取 TMDB 分集播出日期（按 tmdbID:season 去重 + 有界并发池，不截断订阅数量）
 	claims, _ := claimsFromContext(ctx)
 	if d.Store != nil {
 		if subs, subErr := d.Store.ListSubscriptions(ctx, claims.Username, claims.SuperUser); subErr == nil {
 			client, hasClient := d.tmdbClient()
-			for i, s := range subs {
+			type seasonKey struct {
+				tmdbID int
+				season int
+			}
+			type activeSubMeta struct {
+				sub     database.Subscription
+				tmdbID  int
+				season  int
+				poster  string
+				quality string
+			}
+			activeSubs := make([]activeSubMeta, 0)
+			uniqueSeasons := map[seasonKey]struct{}{}
+			for _, s := range subs {
 				if !strings.EqualFold(s.V2State, "R") {
 					continue
 				}
 				tmdbID, _ := anyToInt(s.Config["tmdbid"])
-				poster, _ := s.Config["poster"].(string)
-				quality, _ := s.Config["resolution"].(string)
 				seasonNum := 0
 				if s.Season != nil {
 					seasonNum = *s.Season
 				}
-				if hasClient && tmdbID > 0 && seasonNum > 0 && i < 20 {
-					if raw, rawErr := client.Raw(ctx, fmt.Sprintf("tv/%d/season/%d", tmdbID, seasonNum), nil); rawErr == nil {
-						if rawEps, ok := raw["episodes"].([]any); ok {
-							for _, ep := range normalizeTMDBEpisodeSlice(rawEps, seasonNum) {
-								airDate, _ := ep["air_date"].(string)
-								airDate = strings.TrimSpace(airDate)
-								if airDate < startDate || airDate > endDate {
-									continue
-								}
-								epNum, _ := anyToInt(ep["episode_number"])
-								epText := fmt.Sprintf("S%02dE%02d", seasonNum, epNum)
-								dedup := airDate + "|" + s.Name + "|" + epText
-								if seen[dedup] {
-									continue
-								}
-								seen[dedup] = true
-								st := "upcoming"
-								if airDate <= todayStr {
-									st = "aired"
-								}
-								byDate[airDate] = append(byDate[airDate], calendarDayItem{
-									SubscribeID: s.ID,
-									MediaKey:    fmt.Sprintf("tmdb:%d", tmdbID),
-									Title:       s.Name,
-									Poster:      poster,
-									Type:        defaultNonEmpty(s.MediaType, "电视剧"),
-									Season:      seasonNum,
-									Episode:     epNum,
-									EpisodeText: epText,
-									AirDate:     airDate,
-									Status:      st,
-									Quality:     quality,
-								})
+				if tmdbID <= 0 || seasonNum <= 0 {
+					continue
+				}
+				poster, _ := s.Config["poster"].(string)
+				quality, _ := s.Config["resolution"].(string)
+				activeSubs = append(activeSubs, activeSubMeta{
+					sub:     s,
+					tmdbID:  tmdbID,
+					season:  seasonNum,
+					poster:  poster,
+					quality: quality,
+				})
+				uniqueSeasons[seasonKey{tmdbID: tmdbID, season: seasonNum}] = struct{}{}
+			}
+
+			seasonEpisodes := map[seasonKey][]map[string]any{}
+			if hasClient && len(uniqueSeasons) > 0 {
+				var mu sync.Mutex
+				var wg sync.WaitGroup
+				sem := make(chan struct{}, 6)
+				for sk := range uniqueSeasons {
+					wg.Add(1)
+					go func(k seasonKey) {
+						defer wg.Done()
+						select {
+						case sem <- struct{}{}:
+							defer func() { <-sem }()
+						case <-ctx.Done():
+							return
+						}
+						fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+						defer cancel()
+						if raw, rawErr := client.Raw(fetchCtx, fmt.Sprintf("tv/%d/season/%d", k.tmdbID, k.season), nil); rawErr == nil {
+							if rawEps, ok := raw["episodes"].([]any); ok {
+								norm := normalizeTMDBEpisodeSlice(rawEps, k.season)
+								mu.Lock()
+								seasonEpisodes[k] = norm
+								mu.Unlock()
 							}
 						}
+					}(sk)
+				}
+				wg.Wait()
+			}
+
+			for _, m := range activeSubs {
+				eps := seasonEpisodes[seasonKey{tmdbID: m.tmdbID, season: m.season}]
+				for _, ep := range eps {
+					airDate, _ := ep["air_date"].(string)
+					airDate = strings.TrimSpace(airDate)
+					if airDate < startDate || airDate > endDate {
+						continue
 					}
+					epNum, _ := anyToInt(ep["episode_number"])
+					epText := fmt.Sprintf("S%02dE%02d", m.season, epNum)
+					dedup := airDate + "|" + m.sub.Name + "|" + epText
+					if seen[dedup] {
+						continue
+					}
+					seen[dedup] = true
+					st := "upcoming"
+					if airDate <= todayStr {
+						st = "aired"
+					}
+					byDate[airDate] = append(byDate[airDate], calendarDayItem{
+						SubscribeID: m.sub.ID,
+						MediaKey:    fmt.Sprintf("tmdb:%d", m.tmdbID),
+						Title:       m.sub.Name,
+						Poster:      m.poster,
+						Type:        defaultNonEmpty(m.sub.MediaType, "电视剧"),
+						Season:      m.season,
+						Episode:     epNum,
+						EpisodeText: epText,
+						AirDate:     airDate,
+						Status:      st,
+						Quality:     m.quality,
+					})
 				}
 			}
 		}

@@ -137,6 +137,7 @@ async function runBatchTrial() {
   if (lines.length === 0) return
   try {
     const res = await apiPost<{ results?: TrialOutcome[] }>('/system/ruletest/batch', {
+      group_name: g?.name || '',
       rule_string: g?.rule_string || '',
       include: g?.include || '',
       exclude: g?.exclude || '',

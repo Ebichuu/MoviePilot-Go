@@ -362,19 +362,9 @@ type downloadTorrentView struct {
 }
 
 func (d Dependencies) listDownloads(w http.ResponseWriter, r *http.Request) {
-	claims, ok := claimsFromContext(r.Context())
-	if !ok {
+	if _, ok := claimsFromContext(r.Context()); !ok {
 		writeError(w, http.StatusForbidden, "用户身份无效")
 		return
-	}
-	user, found := d.authorizedUser(r)
-	if !found {
-		id, _ := strconv.ParseInt(claims.Subject, 10, 64)
-		user = auth.User{
-			ID:        id,
-			Username:  claims.Username,
-			SuperUser: claims.SuperUser,
-		}
 	}
 	if d.DownloadTasks == nil {
 		writeError(w, http.StatusInternalServerError, "下载任务查询暂不可用")
@@ -386,38 +376,65 @@ func (d Dependencies) listDownloads(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "查询下载任务失败")
 		return
 	}
-	labels := downloadTaskLabels(tasks)
-	ownerStore := d.downloadIntentOwnerStore()
-	if len(labels) > 0 && ownerStore == nil {
+	visible, err := d.filterVisibleDownloadTasks(r, tasks)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "查询下载任务失败")
 		return
 	}
-	owners := map[string]database.DownloadIntentOwner{}
-	if len(labels) > 0 {
-		owners, err = ownerStore.ListDownloadIntentOwners(r.Context(), labels)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "查询下载任务失败")
-			return
-		}
-	}
 
 	tmdbDomain := d.effectiveTMDBImageDomain(r.Context())
-	items := make([]downloadTorrentView, 0, len(tasks))
+	items := make([]downloadTorrentView, 0, len(visible))
+	for _, entry := range visible {
+		items = append(items, projectDownloadTorrentWithDomain(entry.task, entry.owner, tmdbDomain))
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+type visibleDownloadTask struct {
+	task  NamedDownloadTask
+	owner database.DownloadIntentOwner
+}
+
+func (d Dependencies) filterVisibleDownloadTasks(r *http.Request, tasks []NamedDownloadTask) ([]visibleDownloadTask, error) {
+	claims, _ := claimsFromContext(r.Context())
+	user, found := d.authorizedUser(r)
+	if !found {
+		id, _ := strconv.ParseInt(claims.Subject, 10, 64)
+		user = auth.User{
+			ID:        id,
+			Username:  claims.Username,
+			SuperUser: claims.SuperUser,
+		}
+	}
+	labels := downloadTaskLabels(tasks)
+	ownerStore := d.downloadIntentOwnerStore()
+	if len(labels) > 0 && ownerStore == nil {
+		return nil, errors.New("下载归属存储不可用")
+	}
+	owners := map[string]database.DownloadIntentOwner{}
+	if len(labels) > 0 {
+		var err error
+		owners, err = ownerStore.ListDownloadIntentOwners(r.Context(), labels)
+		if err != nil {
+			return nil, err
+		}
+	}
+	visible := make([]visibleDownloadTask, 0, len(tasks))
 	for _, named := range tasks {
 		if strings.TrimSpace(named.Task.Label) == "" {
 			if !user.SuperUser || !hasV2MoviePilotTag(named.Task.Tags) {
 				continue
 			}
-			items = append(items, projectDownloadTorrentWithDomain(named, database.DownloadIntentOwner{}, tmdbDomain))
+			visible = append(visible, visibleDownloadTask{task: named})
 			continue
 		}
-		owner, found := owners[named.Task.Label]
-		if !found || (!user.SuperUser && owner.UserID != user.ID) {
+		owner, ok := owners[named.Task.Label]
+		if !ok || (!user.SuperUser && owner.UserID != user.ID) {
 			continue
 		}
-		items = append(items, projectDownloadTorrentWithDomain(named, owner, tmdbDomain))
+		visible = append(visible, visibleDownloadTask{task: named, owner: owner})
 	}
-	writeJSON(w, http.StatusOK, items)
+	return visible, nil
 }
 
 func (d Dependencies) downloadIntentOwnerStore() DownloadIntentOwnerStore {

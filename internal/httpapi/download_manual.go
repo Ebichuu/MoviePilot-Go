@@ -2,12 +2,19 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/zeebo/bencode"
+
+	"github.com/moviepilot-go/moviepilot-go/internal/downloadconfig"
+	"github.com/moviepilot-go/moviepilot-go/internal/downloader"
 )
 
 type manualDownloadRequest struct {
@@ -106,32 +113,38 @@ func (d Dependencies) addManualDownload(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// 若运行时实现了 ManualDownloadAdder 则直接推送至下载器，否则返回清晰的已校验反馈
+	// 1. 若测试/运行时注入了自定义 ManualDownloadAdder 则优先使用
 	type manualAdder interface {
 		AddManualDownload(r *http.Request, downloaderID, magnet string, torrent []byte, savePath string, tags []string, paused bool) (string, error)
 	}
+	var submittedHash string
 	if adder, ok := d.DownloadSubmissions.(manualAdder); ok {
 		hash, addErr := adder.AddManualDownload(r, selectedDownloader.ID, req.Magnet, bytes.Clone(torrentBytes), savePath, req.Tags, req.Paused)
 		if addErr != nil {
 			writeJSON(w, http.StatusOK, Response{Success: false, Message: "添加下载任务失败：" + addErr.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, Response{
-			Success: true,
-			Message: "已添加下载任务",
-			Data: map[string]any{
-				"hash":       hash,
-				"title":      title,
-				"downloader": selectedDownloader.Name,
-				"save_path":  savePath,
-				"tags":       req.Tags,
-			},
-		})
-		return
+		submittedHash = hash
+	} else {
+		// 2. 真实提交给已配置的下载器（qBittorrent / Transmission / rTorrent），绝不伪造成功
+		timeout := d.Config.RequestTimeout
+		if timeout <= 0 {
+			timeout = 15 * time.Second
+		}
+		pushCtx, cancel := context.WithTimeout(r.Context(), timeout)
+		defer cancel()
+		if pushErr := submitManualDownloadToDownloader(pushCtx, selectedDownloader, req.Magnet, torrentBytes, savePath, req.Tags, req.Paused, timeout); pushErr != nil {
+			writeJSON(w, http.StatusOK, Response{Success: false, Message: "添加下载任务失败：" + pushErr.Error()})
+			return
+		}
+		if req.Magnet != "" {
+			submittedHash = extractMagnetInfoHash(req.Magnet)
+		}
 	}
 
 	if d.PublishEvent != nil {
 		d.PublishEvent("download.manual_submitted", claims.Username, map[string]any{
+			"hash":       submittedHash,
 			"title":      title,
 			"downloader": selectedDownloader.Name,
 			"save_path":  savePath,
@@ -140,14 +153,115 @@ func (d Dependencies) addManualDownload(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, Response{
 		Success: true,
-		Message: "已提交手动下载任务",
+		Message: "已添加下载任务",
 		Data: map[string]any{
+			"hash":       submittedHash,
 			"title":      title,
 			"downloader": selectedDownloader.Name,
 			"save_path":  savePath,
 			"tags":       req.Tags,
 		},
 	})
+}
+
+func submitManualDownloadToDownloader(
+	ctx context.Context,
+	setting downloadconfig.Downloader,
+	magnet string,
+	torrentBytes []byte,
+	savePath string,
+	tags []string,
+	paused bool,
+	timeout time.Duration,
+) error {
+	rt, err := setting.Runtime()
+	if err != nil {
+		return errors.New("下载器连接配置无效")
+	}
+	authCfg := rt.Authentication()
+	cleanedTags := make([]string, 0, len(tags)+1)
+	hasMP := false
+	for _, t := range tags {
+		if trimmed := strings.TrimSpace(t); trimmed != "" {
+			if strings.EqualFold(trimmed, "MOVIEPILOT") {
+				hasMP = true
+			}
+			cleanedTags = append(cleanedTags, trimmed)
+		}
+	}
+	if !hasMP {
+		cleanedTags = append(cleanedTags, "MOVIEPILOT")
+	}
+	labelStr := strings.Join(cleanedTags, ",")
+
+	switch strings.ToLower(strings.TrimSpace(setting.Type)) {
+	case "qbittorrent", "":
+		client, err := downloader.NewQBittorrent(downloader.QBittorrentConfig{
+			URL:             rt.Host,
+			Username:        authCfg.Username(),
+			Password:        authCfg.Password(),
+			APIKey:          authCfg.APIKey(),
+			Timeout:         timeout,
+			MaxConnsPerHost: 4,
+			ForceResume:     rt.ForceResume(),
+		})
+		if err != nil {
+			return fmt.Errorf("初始化 qBittorrent 失败: %w", err)
+		}
+		if len(torrentBytes) > 0 {
+			return client.AddTorrentBytes(ctx, torrentBytes, savePath, labelStr, paused)
+		}
+		return client.Add(ctx, downloader.Candidate{
+			DownloadURL: magnet,
+			SavePath:    savePath,
+			Paused:      paused,
+		}, labelStr)
+	case "transmission":
+		client, err := downloader.NewTransmission(downloader.TransmissionConfig{
+			URL:             rt.Host,
+			Username:        authCfg.Username(),
+			Password:        authCfg.Password(),
+			Timeout:         timeout,
+			MaxConnsPerHost: 4,
+		})
+		if err != nil {
+			return fmt.Errorf("初始化 Transmission 失败: %w", err)
+		}
+		if len(torrentBytes) > 0 {
+			return client.AddTorrentBytes(ctx, torrentBytes, savePath, labelStr, paused)
+		}
+		return client.AddMagnet(ctx, magnet, savePath, labelStr, paused)
+	case "rtorrent":
+		client, err := downloader.NewRTorrent(downloader.RTorrentConfig{
+			URL:             rt.Host,
+			Username:        authCfg.Username(),
+			Password:        authCfg.Password(),
+			Timeout:         timeout,
+			MaxConnsPerHost: 4,
+		})
+		if err != nil {
+			return fmt.Errorf("初始化 rTorrent 失败: %w", err)
+		}
+		if len(torrentBytes) > 0 {
+			return client.AddTorrentBytes(ctx, torrentBytes, savePath, labelStr, paused)
+		}
+		return client.AddMagnet(ctx, magnet, savePath, labelStr, paused)
+	default:
+		return fmt.Errorf("暂不支持的下载器类型: %s", setting.Type)
+	}
+}
+
+func extractMagnetInfoHash(magnet string) string {
+	lower := strings.ToLower(magnet)
+	idx := strings.Index(lower, "xt=urn:btih:")
+	if idx < 0 {
+		return ""
+	}
+	rest := magnet[idx+len("xt=urn:btih:"):]
+	if amp := strings.IndexByte(rest, '&'); amp >= 0 {
+		rest = rest[:amp]
+	}
+	return strings.ToUpper(strings.TrimSpace(rest))
 }
 
 func extractMagnetDisplayName(magnet string) string {

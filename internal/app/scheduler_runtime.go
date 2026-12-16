@@ -691,7 +691,7 @@ func (s *schedulerRuntime) runSchedulerInner(ctx context.Context, jobID string) 
 			runCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 			defer cancel()
 			s.beginCustomTask(taskID, 20, fmt.Sprintf("正在执行工作流: %s...", wf.Name))
-			ok, msg := s.workflows.RunWorkflow(runCtx, wfID, true)
+			ok, msg := s.workflows.RunWorkflowWithTrigger(runCtx, wfID, true, "timer")
 			if !ok && strings.TrimSpace(msg) != "" {
 				s.finishCustomTask(taskID, "工作流执行结束: "+msg)
 				return

@@ -35,6 +35,10 @@ const currentPath = ref('/')
 const keyword = ref('')
 const loading = ref(true)
 const items = ref<StorageFile[]>([])
+const total = ref(0)
+const page = ref(1)
+const pageSize = 50
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
 const selectedPaths = ref<string[]>([])
 
 // 手动整理弹窗
@@ -65,16 +69,18 @@ async function loadFiles() {
   loading.value = true
   selectedPaths.value = []
   try {
-    const res = await apiPost<{ items?: StorageFile[] }>('/storage/list_enriched', {
+    const res = await apiPost<{ items?: StorageFile[]; total?: number }>('/storage/list_enriched', {
       storage: currentStorage.value,
       path: currentPath.value,
       keyword: keyword.value.trim(),
-      page: 1,
-      count: 100,
+      page: page.value,
+      count: pageSize,
     })
     items.value = res?.items || []
+    total.value = typeof res?.total === 'number' ? res.total : items.value.length
   } catch {
     items.value = []
+    total.value = 0
   } finally {
     loading.value = false
   }
@@ -83,12 +89,14 @@ async function loadFiles() {
 function enterFolder(f: StorageFile) {
   if (f.type !== 'dir') return
   currentPath.value = f.path || (currentPath.value.replace(/\/+$/, '') + '/' + f.name)
+  page.value = 1
   loadFiles()
 }
 
 function switchStorage(id: string) {
   currentStorage.value = id
   currentPath.value = '/'
+  page.value = 1
   loadFiles()
 }
 
@@ -189,7 +197,7 @@ onMounted(loadFiles)
         type="search"
         placeholder="筛选当前目录文件名…"
         class="end"
-        @keyup.enter="loadFiles"
+        @keyup.enter="page = 1; loadFiles()"
       />
       <button type="button" class="btn" @click="loadFiles">刷新</button>
     </div>
@@ -199,7 +207,7 @@ onMounted(loadFiles)
       <div class="row wrap" style="gap: 4px">
         <template v-for="(b, idx) in breadcrumbs" :key="b.path">
           <span v-if="idx > 0" class="sub">/</span>
-          <button type="button" class="link" @click="currentPath = b.path; loadFiles()">
+          <button type="button" class="link" @click="currentPath = b.path; page = 1; loadFiles()">
             {{ b.label }}
           </button>
         </template>
@@ -257,6 +265,12 @@ onMounted(loadFiles)
         </button>
       </div>
     </section>
+
+    <div v-if="total > pageSize" class="between" style="margin-top: 16px">
+      <button type="button" class="btn" :disabled="page <= 1" @click="page--; loadFiles()">上一页</button>
+      <span class="sub">第 {{ page }} / {{ totalPages }} 页 · 共 {{ total }} 项</span>
+      <button type="button" class="btn" :disabled="page >= totalPages" @click="page++; loadFiles()">下一页</button>
+    </div>
 
     <!-- 手动整理弹窗 -->
     <AppDialog :open="orgOpen" title="手动整理文件" @close="orgOpen = false">

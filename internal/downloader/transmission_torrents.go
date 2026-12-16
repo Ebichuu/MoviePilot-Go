@@ -114,6 +114,38 @@ func (t *Transmission) AddTorrentBytes(
 	return err
 }
 
+// AddMagnet 将磁力链接提交给 Transmission。
+func (t *Transmission) AddMagnet(
+	ctx context.Context,
+	magnet, savePath, label string,
+	paused bool,
+) error {
+	magnet = strings.TrimSpace(magnet)
+	if magnet == "" {
+		return errors.New("磁力链接不能为空")
+	}
+	arguments := map[string]any{
+		"filename": magnet,
+		"paused":   paused,
+	}
+	if savePath = strings.TrimSpace(savePath); savePath != "" {
+		arguments["download-dir"] = savePath
+	}
+	if label = strings.TrimSpace(label); label != "" {
+		parts := make([]string, 0)
+		for _, p := range strings.Split(label, ",") {
+			if trimmed := strings.TrimSpace(p); trimmed != "" {
+				parts = append(parts, trimmed)
+			}
+		}
+		if len(parts) > 0 {
+			arguments["labels"] = parts
+		}
+	}
+	_, err := t.call(ctx, "torrent-add", arguments)
+	return err
+}
+
 // ObserveTasks 读取一批 Hash 的受限状态快照。
 func (t *Transmission) ObserveTasks(
 	ctx context.Context,

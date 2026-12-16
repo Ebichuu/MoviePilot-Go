@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"os"
 	"runtime"
+	rtmetrics "runtime/metrics"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +33,14 @@ var (
 	metricsHistMu  sync.Mutex
 	metricsHistory = make([]metricsSample, 0, 30)
 
+	cpuSampleMu      sync.Mutex
+	prevProcTotal    uint64
+	prevProcIdle     uint64
+	hasPrevProcCPU   bool
+	prevGoCPUSeconds float64
+	prevGoCPUTime    time.Time
+	hasPrevGoCPU     bool
+
 	pluginStateMu    sync.RWMutex
 	pluginDisabled   = map[string]bool{}
 	pluginLogEntries = map[string][]string{}
@@ -38,8 +49,111 @@ var (
 	workflowRunCache = map[int64][]map[string]any{}
 )
 
+func readLinuxProcStatCPU() (total, idle uint64, ok bool) {
+	raw, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return 0, 0, false
+	}
+	firstLine, _, _ := strings.Cut(string(raw), "\n")
+	fields := strings.Fields(firstLine)
+	if len(fields) < 5 || fields[0] != "cpu" {
+		return 0, 0, false
+	}
+	var sum uint64
+	var idleVal uint64
+	for i := 1; i < len(fields); i++ {
+		v, err := strconv.ParseUint(fields[i], 10, 64)
+		if err != nil {
+			continue
+		}
+		sum += v
+		if i == 4 || i == 5 { // idle + iowait
+			idleVal += v
+		}
+	}
+	if sum == 0 {
+		return 0, 0, false
+	}
+	return sum, idleVal, true
+}
+
+func readGoRuntimeCPUSeconds() (float64, bool) {
+	samples := []rtmetrics.Sample{{Name: "/cpu/classes/total:cpu-seconds"}}
+	rtmetrics.Read(samples)
+	if samples[0].Value.Kind() == rtmetrics.KindFloat64 {
+		return samples[0].Value.Float64(), true
+	}
+	return 0, false
+}
+
+// sampleRealCPUPercent 优先通过 Linux `/proc/stat` 差分计算真实系统 CPU 利用率；
+// 在非 Linux 或无 `/proc/stat` 环境回退至 Go `runtime/metrics` 进程 CPU 时间差分。
+func sampleRealCPUPercent() float64 {
+	cpuSampleMu.Lock()
+	defer cpuSampleMu.Unlock()
+
+	if runtime.GOOS == "linux" {
+		if total, idle, ok := readLinuxProcStatCPU(); ok {
+			if !hasPrevProcCPU {
+				prevProcTotal = total
+				prevProcIdle = idle
+				hasPrevProcCPU = true
+				time.Sleep(100 * time.Millisecond)
+				if total2, idle2, ok2 := readLinuxProcStatCPU(); ok2 && total2 > total {
+					dt := float64(total2 - total)
+					di := float64(idle2 - idle)
+					prevProcTotal = total2
+					prevProcIdle = idle2
+					pct := (dt - di) / dt * 100.0
+					return clampCPUPercent(pct)
+				}
+				return 0
+			}
+			if total > prevProcTotal {
+				dt := float64(total - prevProcTotal)
+				di := float64(0)
+				if idle >= prevProcIdle {
+					di = float64(idle - prevProcIdle)
+				}
+				prevProcTotal = total
+				prevProcIdle = idle
+				return clampCPUPercent((dt - di) / dt * 100.0)
+			}
+		}
+	}
+
+	if curSec, ok := readGoRuntimeCPUSeconds(); ok {
+		now := time.Now()
+		if !hasPrevGoCPU {
+			prevGoCPUSeconds = curSec
+			prevGoCPUTime = now
+			hasPrevGoCPU = true
+			return 0
+		}
+		wall := now.Sub(prevGoCPUTime).Seconds()
+		deltaCPU := curSec - prevGoCPUSeconds
+		prevGoCPUSeconds = curSec
+		prevGoCPUTime = now
+		if wall > 0 && deltaCPU >= 0 {
+			cores := float64(max(1, runtime.NumCPU()))
+			return clampCPUPercent((deltaCPU / (wall * cores)) * 100.0)
+		}
+	}
+	return 0
+}
+
+func clampCPUPercent(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0
+	}
+	if v > 100 {
+		v = 100
+	}
+	return math.Round(v*10) / 10
+}
+
 // dashboardMetricsHistory 对应 `GET /api/v1/dashboard/metrics/history`：
-// 返回最近 30 个资源采样点、CPU 核心数、协程数与运行时长，供系统页原生 SVG 折线图渲染。
+// 返回最近 30 个真实资源采样点、CPU 核心数、协程数与运行时长，供系统页原生 SVG 折线图渲染。
 func (d Dependencies) dashboardMetricsHistory(w http.ResponseWriter, r *http.Request) {
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
@@ -60,14 +174,11 @@ func (d Dependencies) dashboardMetricsHistory(w http.ResponseWriter, r *http.Req
 
 	sample := metricsSample{
 		Time:       time.Now().Format("15:04:05"),
-		CPUPercent: float64(runtime.NumGoroutine()) * 0.15,
+		CPUPercent: sampleRealCPUPercent(),
 		MemMB:      float64(int(memMB*10)) / 10,
 		MemPercent: float64(int(memPct*10)) / 10,
 		DownBps:    downBps,
 		UpBps:      upBps,
-	}
-	if sample.CPUPercent > 100 {
-		sample.CPUPercent = 100
 	}
 
 	metricsHistMu.Lock()

@@ -200,15 +200,29 @@ async function runUpgradeTrial() {
 
 async function submitRematch(undo = false) {
   try {
-    await apiPost('/media/rematch', {
-      media_key: mediaKey.value,
-      new_tmdbid: undo ? 0 : Number(rematchTmdb.value),
-      new_type: isMovie.value ? '电影' : '电视剧',
-      undo,
-      rename_files: rematchRename.value,
-    })
-    toast.show(undo ? '已撤销重新识别' : '已提交重新识别任务')
+    const res = await apiPost<{ success?: boolean; message?: string; data?: { new_media_key?: string; media_key?: string } }>(
+      '/media/rematch',
+      {
+        media_key: mediaKey.value,
+        new_tmdbid: undo ? 0 : Number(rematchTmdb.value),
+        new_type: isMovie.value ? '电影' : '电视剧',
+        undo,
+        rename_files: rematchRename.value,
+      },
+      { rawEnvelope: true },
+    )
+    if (res && res.success === false) {
+      toast.show(res.message || '操作失败')
+      return
+    }
+    toast.show(res?.message || (undo ? '已撤销重新识别' : '已完成重新识别'))
     rematchOpen.value = false
+    const nextKey = undo ? res?.data?.media_key : res?.data?.new_media_key
+    if (nextKey && nextKey !== mediaKey.value) {
+      await router.replace({ path: `/media/${encodeURIComponent(nextKey)}`, query: route.query })
+    } else {
+      await loadMedia()
+    }
   } catch (err) {
     toast.show(err instanceof Error ? err.message : '操作失败')
   }

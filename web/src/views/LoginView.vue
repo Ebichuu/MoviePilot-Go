@@ -48,13 +48,15 @@ async function checkMfaStatus() {
   const name = username.value.trim()
   if (!name) return
   try {
-    const status = await apiGet<{ otp_enabled?: boolean; passkey_enabled?: boolean }>(
-      `/mfa/status/${encodeURIComponent(name)}`,
-      undefined,
-      { skipAuth: true },
-    )
-    needOtp.value = Boolean(status?.otp_enabled)
-    passkeyEnabled.value = Boolean(status?.passkey_enabled)
+    const resp = await apiGet<{
+      success?: boolean
+      data?: {
+        otp?: { enabled?: boolean }
+        passkey?: { enabled?: boolean; count?: number }
+      }
+    }>(`/mfa/status/${encodeURIComponent(name)}`, undefined, { skipAuth: true, rawEnvelope: true })
+    needOtp.value = Boolean(resp?.data?.otp?.enabled ?? resp?.success)
+    passkeyEnabled.value = Boolean(resp?.data?.passkey?.enabled)
   } catch {
     // ignore if endpoint unavailable
   }
@@ -119,22 +121,28 @@ async function loginWithPasskey() {
   submitting.value = true
   try {
     const start = await apiPost<{
-      challenge_id?: string
-      publicKey?: {
+      options?: string | {
         challenge: string
         rpId?: string
-        allowCredentials?: Array<{ id: string; type: PublicKeyCredentialType }>
+        timeout?: number
+        userVerification?: UserVerificationRequirement
+        allowCredentials?: Array<{ id: string; type: PublicKeyCredentialType; transports?: AuthenticatorTransport[] }>
       }
+      transaction_token?: string
     }>('/mfa/passkey/authenticate/start', { username: username.value.trim() }, { skipAuth: true })
-    const pk = start.publicKey
-    if (!pk?.challenge) throw new Error('通行密钥初始化失败')
+    const rawOpts = typeof start?.options === 'string' ? JSON.parse(start.options) : start?.options
+    const pk = rawOpts?.publicKey || rawOpts
+    if (!pk?.challenge || !start?.transaction_token) throw new Error('通行密钥初始化失败')
     const cred = (await navigator.credentials.get({
       publicKey: {
         challenge: base64UrlToBytes(pk.challenge) as BufferSource,
         rpId: pk.rpId,
-        allowCredentials: (pk.allowCredentials || []).map((c) => ({
+        timeout: pk.timeout,
+        userVerification: pk.userVerification,
+        allowCredentials: (pk.allowCredentials || []).map((c: { id: string; type?: PublicKeyCredentialType; transports?: AuthenticatorTransport[] }) => ({
           id: base64UrlToBytes(c.id) as BufferSource,
           type: c.type || 'public-key',
+          transports: c.transports,
         })),
       },
     })) as PublicKeyCredential | null
@@ -143,15 +151,17 @@ async function loginWithPasskey() {
     const finish = await apiPost<{ access_token?: string }>(
       '/mfa/passkey/authenticate/finish',
       {
-        challenge_id: start.challenge_id,
-        id: cred.id,
-        rawId: bytesToBase64Url(cred.rawId),
-        type: cred.type,
-        response: {
-          authenticatorData: bytesToBase64Url(resp.authenticatorData),
-          clientDataJSON: bytesToBase64Url(resp.clientDataJSON),
-          signature: bytesToBase64Url(resp.signature),
-          userHandle: resp.userHandle ? bytesToBase64Url(resp.userHandle) : null,
+        transaction_token: start.transaction_token,
+        credential: {
+          id: cred.id,
+          rawId: bytesToBase64Url(cred.rawId),
+          type: cred.type,
+          response: {
+            authenticatorData: bytesToBase64Url(resp.authenticatorData),
+            clientDataJSON: bytesToBase64Url(resp.clientDataJSON),
+            signature: bytesToBase64Url(resp.signature),
+            userHandle: resp.userHandle ? bytesToBase64Url(resp.userHandle) : null,
+          },
         },
       },
       { skipAuth: true, rawEnvelope: true },

@@ -6,18 +6,39 @@ import AppDialog from '@/components/AppDialog.vue'
 import { apiDelete, apiGet, apiPost, apiPut } from '@/api/client'
 import { useToastStore } from '@/stores/toast'
 
+interface WorkflowActionNode {
+  id: string
+  type: string
+  name: string
+  description?: string
+  data?: Record<string, unknown>
+  position?: Record<string, unknown>
+  [key: string]: unknown
+}
+
+interface WorkflowFlowEdge {
+  id: string
+  source: string
+  target: string
+  [key: string]: unknown
+}
+
 interface WorkflowItem {
   id: number
   name: string
   description?: string
   timer?: string
   trigger_type?: string
+  event_type?: string | null
+  event_conditions?: Record<string, unknown>
+  execution_config?: Record<string, unknown>
   state: string
   result?: string
   run_count?: number
   last_time?: string
   next_run?: string
-  actions?: Array<{ id: string; type: string; name: string }>
+  actions?: WorkflowActionNode[]
+  flows?: WorkflowFlowEdge[]
 }
 
 interface WorkflowRun {
@@ -37,18 +58,26 @@ const loading = ref(true)
 const workflows = ref<WorkflowItem[]>([])
 const availableActions = ref<Array<{ type: string; name: string }>>([])
 
-// 编辑工作流弹窗
+// 编辑工作流弹窗（完整保留旧工作流的 actions.data / 重试 / 分支 flows / event_conditions / execution_config）
 const editOpen = ref(false)
 const scheduleKind = ref<'daily' | 'weekly' | 'interval' | 'cron'>('daily')
 const dailyTime = ref('08:00')
 const intervalHours = ref(6)
-const wfForm = ref({
+const editingOriginal = ref<WorkflowItem | null>(null)
+const wfForm = ref<{
+  id: number
+  name: string
+  description: string
+  timer: string
+  trigger_type: string
+  steps: Array<WorkflowActionNode & { _dataText?: string }>
+}>({
   id: 0,
   name: '',
   description: '',
   timer: '0 8 * * *',
   trigger_type: 'timer',
-  steps: [{ id: 'step-1', type: 'fetch_medias', name: '检查订阅更新' }],
+  steps: [{ id: 'step-1', type: 'FetchMediasAction', name: '获取媒体数据', data: {}, _dataText: '{}' }],
 })
 
 // 运行历史弹窗
@@ -86,39 +115,54 @@ async function loadWorkflows() {
 }
 
 function openCreate() {
+  editingOriginal.value = null
   scheduleKind.value = 'daily'
+  const firstAct = availableActions.value[0] || { type: 'FetchMediasAction', name: '获取媒体数据' }
   wfForm.value = {
     id: 0,
     name: '',
     description: '',
     timer: '0 8 * * *',
     trigger_type: 'timer',
-    steps: [{ id: 'step-1', type: availableActions.value[0]?.type || 'fetch_medias', name: availableActions.value[0]?.name || '拉取待处理任务' }],
+    steps: [{ id: 'step-1', type: firstAct.type, name: firstAct.name, data: {}, _dataText: '{}' }],
   }
   editOpen.value = true
 }
 
 function openEdit(wf: WorkflowItem) {
+  editingOriginal.value = JSON.parse(JSON.stringify(wf)) as WorkflowItem
   scheduleKind.value = 'cron'
+  const clonedActions = (wf.actions && wf.actions.length > 0)
+    ? wf.actions.map((a, i) => {
+        const copy = JSON.parse(JSON.stringify(a)) as WorkflowActionNode
+        return {
+          ...copy,
+          id: copy.id || `step-${i + 1}`,
+          type: copy.type,
+          name: copy.name || copy.type,
+          _dataText: JSON.stringify(copy.data ?? {}, null, 2),
+        }
+      })
+    : [{ id: 'step-1', type: availableActions.value[0]?.type || 'FetchMediasAction', name: '获取媒体数据', data: {}, _dataText: '{}' }]
   wfForm.value = {
     id: wf.id,
     name: wf.name,
     description: wf.description || '',
     timer: wf.timer || '0 8 * * *',
     trigger_type: wf.trigger_type || 'timer',
-    steps: (wf.actions && wf.actions.length > 0)
-      ? wf.actions.map((a, i) => ({ id: a.id || `step-${i + 1}`, type: a.type, name: a.name || a.type }))
-      : [{ id: 'step-1', type: 'fetch_medias', name: '检查订阅更新' }],
+    steps: clonedActions,
   }
   editOpen.value = true
 }
 
 function addStep() {
-  const act = availableActions.value[0] || { type: 'send_message', name: '发送 Telegram 通知' }
+  const act = availableActions.value[0] || { type: 'SendMessageAction', name: '发送消息' }
   wfForm.value.steps.push({
-    id: `step-${wfForm.value.steps.length + 1}`,
+    id: `step-${Date.now().toString(36)}-${wfForm.value.steps.length + 1}`,
     type: act.type,
     name: act.name,
+    data: {},
+    _dataText: '{}',
   })
 }
 
@@ -128,18 +172,71 @@ async function saveWorkflow() {
     return
   }
   const timer = buildCron()
-  const flows = wfForm.value.steps.slice(0, -1).map((s, i) => ({
-    id: `flow-${i + 1}`,
-    source: s.id,
-    target: wfForm.value.steps[i + 1].id,
-  }))
-  const payload = {
+
+  // 解析并完整保留每个步骤的原始扩展字段（data / position / retry / continue_on_error 等）
+  const actions: WorkflowActionNode[] = []
+  for (const s of wfForm.value.steps) {
+    const { _dataText, ...rest } = s
+    let parsedData = rest.data
+    if (typeof _dataText === 'string' && _dataText.trim() !== '') {
+      try {
+        const obj = JSON.parse(_dataText)
+        if (obj && typeof obj === 'object') parsedData = obj
+      } catch {
+        toast.show(`步骤「${s.name || s.id}」的动作参数 JSON 格式无效`)
+        return
+      }
+    }
+    actions.push({
+      ...rest,
+      data: parsedData ?? {},
+    })
+  }
+
+  // 保留原有分支连线 flows（含 sourceHandle / condition / 并行分支等），仅在新增或删除节点时增量补链
+  const stepIdSet = new Set(actions.map((a) => a.id))
+  const orig = editingOriginal.value
+  let flows: WorkflowFlowEdge[] = []
+  if (orig && Array.isArray(orig.flows) && orig.flows.length > 0) {
+    flows = orig.flows.filter((f) => stepIdSet.has(f.source) && stepIdSet.has(f.target))
+    const connected = new Set<string>()
+    for (const f of flows) {
+      connected.add(f.source)
+      connected.add(f.target)
+    }
+    for (let i = 1; i < actions.length; i++) {
+      const cur = actions[i]
+      if (!connected.has(cur.id)) {
+        flows.push({
+          id: `flow-${actions[i - 1].id}-${cur.id}`,
+          source: actions[i - 1].id,
+          target: cur.id,
+        })
+        connected.add(cur.id)
+      }
+    }
+  } else {
+    flows = actions.slice(0, -1).map((s, i) => ({
+      id: `flow-${i + 1}`,
+      source: s.id,
+      target: actions[i + 1].id,
+    }))
+  }
+
+  const payload: Record<string, unknown> = {
+    ...(orig
+      ? {
+          event_type: orig.event_type,
+          event_conditions: orig.event_conditions,
+          execution_config: orig.execution_config,
+        }
+      : {}),
     id: wfForm.value.id || undefined,
     name: wfForm.value.name.trim(),
     description: wfForm.value.description.trim(),
     timer,
     trigger_type: wfForm.value.trigger_type,
-    actions: wfForm.value.steps,
+    actions,
     flows,
   }
   try {
@@ -303,17 +400,27 @@ onMounted(loadWorkflows)
             <b>执行步骤 ({{ wfForm.steps.length }})</b>
             <button type="button" class="btn" @click="addStep">+ 添加步骤</button>
           </div>
-          <div v-for="(s, idx) in wfForm.steps" :key="s.id" class="row" style="margin-bottom: 8px">
-            <span class="tag">{{ idx + 1 }}</span>
-            <input v-model="s.name" class="grow" placeholder="步骤名称" />
-            <button
-              v-if="wfForm.steps.length > 1"
-              type="button"
-              class="btn danger"
-              @click="wfForm.steps.splice(idx, 1)"
-            >
-              删
-            </button>
+          <div v-for="(s, idx) in wfForm.steps" :key="s.id" class="step-edit-box">
+            <div class="row wrap" style="gap: 8px; margin-bottom: 6px">
+              <span class="tag">{{ idx + 1 }}</span>
+              <select v-if="availableActions.length > 0" v-model="s.type" aria-label="动作类型">
+                <option v-if="!availableActions.some((a) => a.type === s.type)" :value="s.type">{{ s.type }}</option>
+                <option v-for="a in availableActions" :key="a.type" :value="a.type">{{ a.name }} ({{ a.type }})</option>
+              </select>
+              <input v-model="s.name" class="grow" placeholder="步骤名称" />
+              <button
+                v-if="wfForm.steps.length > 1"
+                type="button"
+                class="btn danger"
+                @click="wfForm.steps.splice(idx, 1)"
+              >
+                删
+              </button>
+            </div>
+            <details>
+              <summary style="cursor: pointer; font-size: 12px; color: var(--sub)">动作参数（JSON，保留原有分支/重试配置）</summary>
+              <textarea v-model="s._dataText" rows="3" class="mono" style="width: 100%; margin-top: 6px; font-size: 12px"></textarea>
+            </details>
           </div>
         </div>
 
@@ -362,4 +469,5 @@ onMounted(loadWorkflows)
 <style scoped>
 .wf-card { padding: 16px 20px; }
 .run-box { background: var(--raised); padding: 12px 14px; border-radius: 12px; }
+.step-edit-box { background: var(--raised); padding: 10px 12px; border-radius: 10px; margin-bottom: 8px; }
 </style>
